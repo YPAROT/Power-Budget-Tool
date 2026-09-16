@@ -23,4 +23,10 @@ if(BUILD_TESTING)
   add_executable(pbt_domain_tests tests/unit/domain_tests.cpp)
   target_link_libraries(pbt_domain_tests PRIVATE pbt_domain Qt6::Test)
   add_test(NAME pbt_domain_tests COMMAND pbt_domain_tests)
+  add_executable(pbt_persistence_tests tests/integration/persistence_tests.cpp)
+  target_link_libraries(pbt_persistence_tests PRIVATE pbt_persistence Qt6::Test)
+  add_test(NAME pbt_persistence_tests COMMAND pbt_persistence_tests)
+  set_tests_properties(pbt_domain_tests pbt_persistence_tests PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+  )
 endif()
