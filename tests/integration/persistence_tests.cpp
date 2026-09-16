@@ -49,7 +49,14 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.snapshots.front().comment,std::string("Reference"));
     QCOMPARE(loaded.profiles.begin()->second.globalLossMax->value,20.0);
     QCOMPARE(loaded.presentation.components.size(),size_t(2));
-    QCOMPARE(loaded.presentation.components.begin()->second.position.x,12.5);
+    bool hasSourcePosition=false,hasLoadPosition=false;
+    for(const auto& [id,layout]:loaded.presentation.components){
+        Q_UNUSED(id);
+        hasSourcePosition=hasSourcePosition||layout.position.x==12.5;
+        hasLoadPosition=hasLoadPosition||layout.position.x==220.0;
+    }
+    QVERIFY(hasSourcePosition);
+    QVERIFY(hasLoadPosition);
     QCOMPARE(loaded.presentation.nets.begin()->second.waypoints.size(),size_t(2));
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
