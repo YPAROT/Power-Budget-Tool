@@ -1,16 +1,421 @@
 #include "persistence/json_project_store.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+
 #include <algorithm>
-namespace pbt::persistence {using namespace domain;static QString q(const std::string&s){return QString::fromStdString(s);}static std::string s(const QJsonValue&v){return v.toString().toStdString();}
-static QJsonObject componentSpec(const ComponentSpec&sp){QJsonObject o;std::visit([&](const auto&x){using T=std::decay_t<decltype(x)>;if constexpr(std::is_same_v<T,SourceSpec>){o={{"type","source"},{"vout",x.outputVoltage.value}};}else if constexpr(std::is_same_v<T,ConstantPowerLoadSpec>){o={{"type","load"},{"power",x.requestedPower.value}};}else if constexpr(std::is_same_v<T,LinearConverterSpec>){o={{"type","linear"},{"vout",x.outputVoltage.value}};}else if constexpr(std::is_same_v<T,FixedEfficiencyConverterSpec>){o={{"type","fixed"},{"vout",x.outputVoltage.value},{"efficiency",x.efficiency.value}};}else{o={{"type","curve"},{"vout",x.outputVoltage.value}};QJsonArray a;for(auto p:x.curve)a.append(QJsonObject{{"power",p.outputPower.value},{"efficiency",p.efficiency.value}});o["curve"]=a;}},sp);return o;}
-static std::optional<ComponentSpec> readSpec(const QJsonObject&o){auto t=o["type"].toString();if(t=="source")return SourceSpec{{o["vout"].toDouble()}};if(t=="load")return ConstantPowerLoadSpec{{o["power"].toDouble()}};if(t=="linear")return LinearConverterSpec{{o["vout"].toDouble()}};if(t=="fixed")return FixedEfficiencyConverterSpec{{o["vout"].toDouble()},{o["efficiency"].toDouble()}};if(t=="curve"){std::vector<EfficiencyPoint>c;for(auto v:o["curve"].toArray()){auto p=v.toObject();c.push_back({{p["power"].toDouble()},{p["efficiency"].toDouble()}});}return EfficiencyCurveConverterSpec{{o["vout"].toDouble()},c};}return{};}
-static QJsonArray idArray(const auto&v){QJsonArray a;for(auto&x:v)a.append(q(x.value()));return a;}
-static QJsonObject toJson(const Project&p){QJsonObject root{{"formatVersion",QJsonObject{{"major",1},{"minor",0}}},{"name",q(p.name)}};QJsonArray cs;for(auto&[id,c]:p.schematic.components()){QJsonObject o{{"id",q(id.value())},{"name",q(c.name)},{"enabled",c.enabled},{"spec",componentSpec(c.spec)}};if(c.input)o["input"]=q(c.input->value());if(c.output)o["output"]=q(c.output->value());cs.append(o);}QJsonArray ns;for(auto&[id,n]:p.schematic.nets()){QJsonObject o{{"id",q(id.value())},{"name",q(n.name)},{"consumers",idArray(n.consumers)}};if(n.producer)o["producer"]=q(n.producer->value());ns.append(o);}QJsonArray bs;for(auto&[id,b]:p.schematic.containers()){QJsonObject o{{"id",q(id.value())},{"name",q(b.name)},{"components",idArray(b.components)}};if(b.parent)o["parent"]=q(b.parent->value());bs.append(o);}root["schematic"]=QJsonObject{{"components",cs},{"nets",ns},{"containers",bs}};QJsonArray ms;for(auto&[id,m]:p.modes){QJsonObject st;for(auto&[cid,on]:m.states)st[q(cid.value())]=on;ms.append(QJsonObject{{"id",q(id.value())},{"name",q(m.name)},{"states",st}});}root["modes"]=ms;QJsonArray ss;for(auto&[id,x]:p.scenarios){QJsonArray tl;for(auto z:x.timeline)tl.append(QJsonObject{{"mode",q(z.mode.value())},{"duration",z.duration.value}});ss.append(QJsonObject{{"id",q(id.value())},{"name",q(x.name)},{"margin",x.marginFactor},{"timeline",tl}});}root["scenarios"]=ss;root["profiles"]=QJsonArray{};root["snapshots"]=QJsonArray{};return root;}
-bool JsonProjectStore::save(const Project&p,const QString&path,QString*e){QSaveFile f(path);if(!f.open(QIODevice::WriteOnly)){if(e)*e=f.errorString();return false;}if(f.write(QJsonDocument(toJson(p)).toJson())<0||!f.commit()){if(e)*e=f.errorString();return false;}return true;}
-LoadResult JsonProjectStore::load(const QString&path){QFile f(path);if(!f.open(QIODevice::ReadOnly))return{{},f.errorString()};QJsonParseError e;auto d=QJsonDocument::fromJson(f.readAll(),&e);if(e.error!=QJsonParseError::NoError||!d.isObject())return{{},e.errorString()};auto root=d.object();if(root["formatVersion"].toObject()["major"].toInt()!=1)return{{},"Version majeure non prise en charge"};Project p;p.name=s(root["name"]);auto sch=root["schematic"].toObject();for(auto v:sch["components"].toArray()){auto o=v.toObject();auto sp=readSpec(o["spec"].toObject());if(!sp)return{{},"Type de composant inconnu"};Component c{ComponentId{s(o["id"])},s(o["name"]),o["enabled"].toBool(true),*sp};if(o.contains("input"))c.input=PortId{s(o["input"])};if(o.contains("output"))c.output=PortId{s(o["output"])};if(!p.schematic.addComponent(c).accepted)return{{},"Composant invalide"};}for(auto v:sch["nets"].toArray()){auto o=v.toObject();Net n{NetId{s(o["id"])},s(o["name"])};auto id=n.id;if(!p.schematic.addNet(n).accepted)return{{},"Rail invalide"};if(o.contains("producer")&&!p.schematic.connectProducer(id,PortId{s(o["producer"])}).accepted)return{{},"Producteur invalide"};for(auto x:o["consumers"].toArray())if(!p.schematic.connectConsumer(id,PortId{s(x)}).accepted)return{{},"Consommateur invalide"};}std::vector<Container>pending;for(auto v:sch["containers"].toArray()){auto o=v.toObject();Container b{ContainerId{s(o["id"])},s(o["name"])};if(o.contains("parent"))b.parent=ContainerId{s(o["parent"])};for(auto x:o["components"].toArray())b.components.emplace_back(s(x));pending.push_back(b);}while(!pending.empty()){auto before=pending.size();std::erase_if(pending,[&](auto&b){return p.schematic.addContainer(b).accepted;});if(before==pending.size())return{{},"Hiérarchie de conteneurs invalide"};}for(auto v:root["modes"].toArray()){auto o=v.toObject();OperatingMode m{ModeId{s(o["id"])},s(o["name"])};auto st=o["states"].toObject();for(auto it=st.begin();it!=st.end();++it)m.states[ComponentId{it.key().toStdString()}]=it.value().toBool();p.modes[m.id]=m;}for(auto v:root["scenarios"].toArray()){auto o=v.toObject();OperationalScenario x{ScenarioId{s(o["id"])},s(o["name"]),o["margin"].toDouble(1)};for(auto v:o["timeline"].toArray()){auto z=v.toObject();x.timeline.push_back({ModeId{s(z["mode"])},{z["duration"].toDouble()}});}p.scenarios[x.id]=x;}return{std::move(p),{}};}
-QString JsonProjectStore::autosavePath(const QString&p){return p+".autosave.pbt.json";}bool JsonProjectStore::saveAutosave(const Project&p,const QString&path,QString*e){return save(p,autosavePath(path),e);}bool JsonProjectStore::hasAutosave(const QString&p){return QFileInfo::exists(autosavePath(p));}bool JsonProjectStore::discardAutosave(const QString&p){auto a=autosavePath(p);return!QFileInfo::exists(a)||QFile::remove(a);}}
+#include <type_traits>
+
+namespace pbt::persistence {
+namespace {
+
+using namespace domain;
+
+constexpr int formatMajor = 1;
+constexpr int formatMinor = 1;
+
+QString toQString(const std::string& value) { return QString::fromStdString(value); }
+std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
+
+QJsonObject pointToJson(const Point& point) {
+    return {{"x", point.x}, {"y", point.y}};
+}
+
+Point pointFromJson(const QJsonValue& value) {
+    const auto object = value.toObject();
+    return {object["x"].toDouble(), object["y"].toDouble()};
+}
+
+QJsonObject componentSpecToJson(const ComponentSpec& spec) {
+    QJsonObject object;
+    std::visit(
+        [&](const auto& value) {
+            using T = std::decay_t<decltype(value)>;
+            if constexpr (std::is_same_v<T, SourceSpec>) {
+                object = {{"type", "source"}, {"vout", value.outputVoltage.value}};
+            } else if constexpr (std::is_same_v<T, ConstantPowerLoadSpec>) {
+                object = {{"type", "load"}, {"power", value.requestedPower.value}};
+            } else if constexpr (std::is_same_v<T, LinearConverterSpec>) {
+                object = {{"type", "linear"}, {"vout", value.outputVoltage.value}};
+            } else if constexpr (std::is_same_v<T, FixedEfficiencyConverterSpec>) {
+                object = {{"type", "fixed"},
+                          {"vout", value.outputVoltage.value},
+                          {"efficiency", value.efficiency.value}};
+            } else {
+                object = {{"type", "curve"}, {"vout", value.outputVoltage.value}};
+                QJsonArray curve;
+                for (const auto& point : value.curve) {
+                    curve.append(QJsonObject{{"power", point.outputPower.value},
+                                             {"efficiency", point.efficiency.value}});
+                }
+                object["curve"] = curve;
+            }
+        },
+        spec);
+    return object;
+}
+
+std::optional<ComponentSpec> componentSpecFromJson(const QJsonObject& object) {
+    const auto type = object["type"].toString();
+    if (type == "source") {
+        return SourceSpec{{object["vout"].toDouble()}};
+    }
+    if (type == "load") {
+        return ConstantPowerLoadSpec{{object["power"].toDouble()}};
+    }
+    if (type == "linear") {
+        return LinearConverterSpec{{object["vout"].toDouble()}};
+    }
+    if (type == "fixed") {
+        return FixedEfficiencyConverterSpec{{object["vout"].toDouble()},
+                                            {object["efficiency"].toDouble()}};
+    }
+    if (type == "curve") {
+        std::vector<EfficiencyPoint> curve;
+        for (const auto& value : object["curve"].toArray()) {
+            const auto point = value.toObject();
+            curve.push_back({{point["power"].toDouble()}, {point["efficiency"].toDouble()}});
+        }
+        return EfficiencyCurveConverterSpec{{object["vout"].toDouble()}, std::move(curve)};
+    }
+    return std::nullopt;
+}
+
+template<class Values>
+QJsonArray idsToJson(const Values& values) {
+    QJsonArray result;
+    for (const auto& value : values) {
+        result.append(toQString(value.value()));
+    }
+    return result;
+}
+
+template<class Id, class Value>
+QJsonObject valueMapToJson(const std::map<Id, Value>& values) {
+    QJsonObject result;
+    for (const auto& [id, value] : values) {
+        result[toQString(id.value())] = value.value;
+    }
+    return result;
+}
+
+QJsonObject projectToJson(const Project& project) {
+    QJsonObject root{{"formatVersion", QJsonObject{{"major", formatMajor}, {"minor", formatMinor}}},
+                     {"name", toQString(project.name)}};
+
+    QJsonArray components;
+    for (const auto& [id, component] : project.schematic.components()) {
+        QJsonObject object{{"id", toQString(id.value())},
+                           {"name", toQString(component.name)},
+                           {"enabled", component.enabled},
+                           {"spec", componentSpecToJson(component.spec)}};
+        if (component.input) {
+            object["input"] = toQString(component.input->value());
+        }
+        if (component.output) {
+            object["output"] = toQString(component.output->value());
+        }
+        components.append(object);
+    }
+
+    QJsonArray nets;
+    for (const auto& [id, net] : project.schematic.nets()) {
+        QJsonObject object{{"id", toQString(id.value())},
+                           {"name", toQString(net.name)},
+                           {"consumers", idsToJson(net.consumers)}};
+        if (net.producer) {
+            object["producer"] = toQString(net.producer->value());
+        }
+        nets.append(object);
+    }
+
+    QJsonArray containers;
+    for (const auto& [id, container] : project.schematic.containers()) {
+        QJsonObject object{{"id", toQString(id.value())},
+                           {"name", toQString(container.name)},
+                           {"components", idsToJson(container.components)}};
+        if (container.parent) {
+            object["parent"] = toQString(container.parent->value());
+        }
+        containers.append(object);
+    }
+    root["schematic"] = QJsonObject{{"components", components},
+                                     {"nets", nets},
+                                     {"containers", containers}};
+
+    QJsonArray modes;
+    for (const auto& [id, mode] : project.modes) {
+        QJsonObject states;
+        for (const auto& [componentId, enabled] : mode.states) {
+            states[toQString(componentId.value())] = enabled;
+        }
+        modes.append(QJsonObject{{"id", toQString(id.value())},
+                                 {"name", toQString(mode.name)},
+                                 {"states", states}});
+    }
+    root["modes"] = modes;
+
+    QJsonArray scenarios;
+    for (const auto& [id, scenario] : project.scenarios) {
+        QJsonArray timeline;
+        for (const auto& segment : scenario.timeline) {
+            timeline.append(QJsonObject{{"mode", toQString(segment.mode.value())},
+                                        {"duration", segment.duration.value}});
+        }
+        scenarios.append(QJsonObject{{"id", toQString(id.value())},
+                                     {"name", toQString(scenario.name)},
+                                     {"margin", scenario.marginFactor},
+                                     {"timeline", timeline}});
+    }
+    root["scenarios"] = scenarios;
+
+    QJsonArray profiles;
+    for (const auto& [id, profile] : project.profiles) {
+        QJsonObject object{{"id", toQString(id.value())},
+                           {"name", toQString(profile.name)},
+                           {"sourceCurrentMax", valueMapToJson(profile.sourceCurrentMax)},
+                           {"sourcePowerMax", valueMapToJson(profile.sourcePowerMax)},
+                           {"componentLossMax", valueMapToJson(profile.componentLossMax)},
+                           {"containerLossMax", valueMapToJson(profile.containerLossMax)}};
+        if (profile.globalLossMax) {
+            object["globalLossMax"] = profile.globalLossMax->value;
+        }
+        profiles.append(object);
+    }
+    root["profiles"] = profiles;
+
+    QJsonArray snapshots;
+    for (const auto& snapshot : project.snapshots) {
+        snapshots.append(QJsonObject{{"id", toQString(snapshot.id.value())},
+                                     {"name", toQString(snapshot.name)},
+                                     {"timestamp", toQString(snapshot.timestamp)},
+                                     {"comment", toQString(snapshot.comment)},
+                                     {"profile", toQString(snapshot.profile.value())}});
+    }
+    root["snapshots"] = snapshots;
+
+    QJsonObject componentLayouts;
+    for (const auto& [id, layout] : project.presentation.components) {
+        componentLayouts[toQString(id.value())] = QJsonObject{{"position", pointToJson(layout.position)}};
+    }
+    QJsonObject containerLayouts;
+    for (const auto& [id, layout] : project.presentation.containers) {
+        containerLayouts[toQString(id.value())] = QJsonObject{{"position", pointToJson(layout.position)},
+                                                               {"extraMargin", layout.extraMargin}};
+    }
+    QJsonObject netLayouts;
+    for (const auto& [id, layout] : project.presentation.nets) {
+        QJsonArray waypoints;
+        for (const auto& waypoint : layout.waypoints) {
+            waypoints.append(pointToJson(waypoint));
+        }
+        netLayouts[toQString(id.value())] = QJsonObject{{"waypoints", waypoints}};
+    }
+    root["presentation"] = QJsonObject{{"components", componentLayouts},
+                                        {"containers", containerLayouts},
+                                        {"nets", netLayouts}};
+    return root;
+}
+
+template<class Id, class Value>
+void readValueMap(const QJsonValue& value, std::map<Id, Value>& destination) {
+    const auto object = value.toObject();
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        destination[Id{it.key().toStdString()}] = Value{it.value().toDouble()};
+    }
+}
+
+LoadResult loadProject(const QJsonObject& root) {
+    const auto version = root["formatVersion"].toObject();
+    if (version["major"].toInt(-1) != formatMajor) {
+        return {{}, "Version majeure non prise en charge"};
+    }
+
+    Project project;
+    project.name = toString(root["name"]);
+    const auto schematic = root["schematic"].toObject();
+
+    for (const auto& value : schematic["components"].toArray()) {
+        const auto object = value.toObject();
+        const auto spec = componentSpecFromJson(object["spec"].toObject());
+        if (!spec) {
+            return {{}, "Type de composant inconnu"};
+        }
+        Component component{ComponentId{toString(object["id"])},
+                            toString(object["name"]),
+                            object["enabled"].toBool(true),
+                            *spec};
+        if (object.contains("input")) {
+            component.input = PortId{toString(object["input"])};
+        }
+        if (object.contains("output")) {
+            component.output = PortId{toString(object["output"])};
+        }
+        if (!project.schematic.addComponent(component).accepted) {
+            return {{}, "Composant invalide"};
+        }
+    }
+
+    for (const auto& value : schematic["nets"].toArray()) {
+        const auto object = value.toObject();
+        Net net{NetId{toString(object["id"])}, toString(object["name"])};
+        const auto netId = net.id;
+        if (!project.schematic.addNet(net).accepted) {
+            return {{}, "Rail invalide"};
+        }
+        if (object.contains("producer") &&
+            !project.schematic.connectProducer(netId, PortId{toString(object["producer"])}).accepted) {
+            return {{}, "Producteur invalide"};
+        }
+        for (const auto& consumer : object["consumers"].toArray()) {
+            if (!project.schematic.connectConsumer(netId, PortId{toString(consumer)}).accepted) {
+                return {{}, "Consommateur invalide"};
+            }
+        }
+    }
+
+    std::vector<Container> pendingContainers;
+    for (const auto& value : schematic["containers"].toArray()) {
+        const auto object = value.toObject();
+        Container container{ContainerId{toString(object["id"])}, toString(object["name"])};
+        if (object.contains("parent")) {
+            container.parent = ContainerId{toString(object["parent"])};
+        }
+        for (const auto& component : object["components"].toArray()) {
+            container.components.emplace_back(toString(component));
+        }
+        pendingContainers.push_back(std::move(container));
+    }
+    while (!pendingContainers.empty()) {
+        const auto previousSize = pendingContainers.size();
+        std::erase_if(pendingContainers, [&](const auto& container) {
+            return project.schematic.addContainer(container).accepted;
+        });
+        if (previousSize == pendingContainers.size()) {
+            return {{}, "Hiérarchie de conteneurs invalide"};
+        }
+    }
+
+    for (const auto& value : root["modes"].toArray()) {
+        const auto object = value.toObject();
+        OperatingMode mode{ModeId{toString(object["id"])}, toString(object["name"])};
+        const auto states = object["states"].toObject();
+        for (auto it = states.begin(); it != states.end(); ++it) {
+            mode.states[ComponentId{it.key().toStdString()}] = it.value().toBool();
+        }
+        project.modes[mode.id] = std::move(mode);
+    }
+
+    for (const auto& value : root["scenarios"].toArray()) {
+        const auto object = value.toObject();
+        OperationalScenario scenario{ScenarioId{toString(object["id"])},
+                                     toString(object["name"]),
+                                     object["margin"].toDouble(1.0)};
+        for (const auto& item : object["timeline"].toArray()) {
+            const auto segment = item.toObject();
+            scenario.timeline.push_back({ModeId{toString(segment["mode"])},
+                                         {segment["duration"].toDouble()}});
+        }
+        project.scenarios[scenario.id] = std::move(scenario);
+    }
+
+    for (const auto& value : root["profiles"].toArray()) {
+        const auto object = value.toObject();
+        AnalysisProfile profile{ProfileId{toString(object["id"])}, toString(object["name"])};
+        readValueMap(object["sourceCurrentMax"], profile.sourceCurrentMax);
+        readValueMap(object["sourcePowerMax"], profile.sourcePowerMax);
+        readValueMap(object["componentLossMax"], profile.componentLossMax);
+        readValueMap(object["containerLossMax"], profile.containerLossMax);
+        if (object.contains("globalLossMax")) {
+            profile.globalLossMax = PowerW{object["globalLossMax"].toDouble()};
+        }
+        project.profiles[profile.id] = std::move(profile);
+    }
+
+    for (const auto& value : root["snapshots"].toArray()) {
+        const auto object = value.toObject();
+        project.snapshots.push_back({SnapshotId{toString(object["id"])},
+                                     toString(object["name"]),
+                                     toString(object["timestamp"]),
+                                     toString(object["comment"]),
+                                     ProfileId{toString(object["profile"])}});
+    }
+
+    const auto presentation = root["presentation"].toObject();
+    const auto componentLayouts = presentation["components"].toObject();
+    for (auto it = componentLayouts.begin(); it != componentLayouts.end(); ++it) {
+        project.presentation.components[ComponentId{it.key().toStdString()}] =
+            {pointFromJson(it.value().toObject()["position"])};
+    }
+    const auto containerLayouts = presentation["containers"].toObject();
+    for (auto it = containerLayouts.begin(); it != containerLayouts.end(); ++it) {
+        const auto object = it.value().toObject();
+        project.presentation.containers[ContainerId{it.key().toStdString()}] =
+            {pointFromJson(object["position"]), object["extraMargin"].toDouble()};
+    }
+    const auto netLayouts = presentation["nets"].toObject();
+    for (auto it = netLayouts.begin(); it != netLayouts.end(); ++it) {
+        NetLayout layout;
+        for (const auto& waypoint : it.value().toObject()["waypoints"].toArray()) {
+            layout.waypoints.push_back(pointFromJson(waypoint));
+        }
+        project.presentation.nets[NetId{it.key().toStdString()}] = std::move(layout);
+    }
+
+    return {std::move(project), {}};
+}
+
+} // namespace
+
+bool JsonProjectStore::save(const Project& project, const QString& path, QString* error) {
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error) {
+            *error = file.errorString();
+        }
+        return false;
+    }
+    if (file.write(QJsonDocument(projectToJson(project)).toJson()) < 0 || !file.commit()) {
+        if (error) {
+            *error = file.errorString();
+        }
+        return false;
+    }
+    return true;
+}
+
+LoadResult JsonProjectStore::load(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {{}, file.errorString()};
+    }
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        return {{}, error.errorString()};
+    }
+    return loadProject(document.object());
+}
+
+QString JsonProjectStore::autosavePath(const QString& projectPath) {
+    return projectPath + ".autosave.pbt.json";
+}
+
+bool JsonProjectStore::saveAutosave(const Project& project, const QString& path, QString* error) {
+    return save(project, autosavePath(path), error);
+}
+
+bool JsonProjectStore::hasAutosave(const QString& path) {
+    return QFileInfo::exists(autosavePath(path));
+}
+
+bool JsonProjectStore::discardAutosave(const QString& path) {
+    const auto autosave = autosavePath(path);
+    return !QFileInfo::exists(autosave) || QFile::remove(autosave);
+}
+
+} // namespace pbt::persistence

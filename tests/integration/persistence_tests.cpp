@@ -10,8 +10,48 @@ private slots:
     void rejectsFutureMajor();
     void autosaveLifecycle();
 };
-static Project sample(){Project p;p.name="Mission";auto source=makeSource("Bus",{28}),load=makeLoad("Payload",{12});auto n=makeNet("28V");auto so=*source.output,li=*load.input;p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(n);p.schematic.connectProducer(n.id,so);p.schematic.connectConsumer(n.id,li);OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true}}};p.modes[m.id]=m;p.scenarios.emplace(newId<ScenarioTag>(),OperationalScenario{newId<ScenarioTag>(),"Ops",1.2,{{m.id,{10}}}});return p;}
-void PersistenceTests::roundTrip(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");auto p=sample();QString error;QVERIFY2(JsonProjectStore::save(p,path,&error),qPrintable(error));auto r=JsonProjectStore::load(path);QVERIFY2(r.project.has_value(),qPrintable(r.error));QCOMPARE(r.project->name,std::string("Mission"));QCOMPARE(r.project->schematic.components().size(),size_t(2));QCOMPARE(r.project->schematic.nets().size(),size_t(1));QCOMPARE(r.project->modes.size(),size_t(1));}
+static Project sample(){
+    Project p;
+    p.name="Mission";
+    auto source=makeSource("Bus",{28}),load=makeLoad("Payload",{12});
+    auto n=makeNet("28V");
+    auto so=*source.output,li=*load.input;
+    p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(n);
+    p.schematic.connectProducer(n.id,so);p.schematic.connectConsumer(n.id,li);
+    OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true}}};
+    p.modes[m.id]=m;
+    const auto scenarioId=newId<ScenarioTag>();
+    p.scenarios.emplace(scenarioId,OperationalScenario{scenarioId,"Ops",1.2,{{m.id,{10}}}});
+    AnalysisProfile profile{newId<ProfileTag>(),"Flight"};
+    profile.sourceCurrentMax[source.id]={2.5};
+    profile.sourcePowerMax[source.id]={50};
+    profile.componentLossMax[load.id]={15};
+    profile.globalLossMax=PowerW{20};
+    p.profiles[profile.id]=profile;
+    p.snapshots.push_back({newId<SnapshotTag>(),"Baseline","2026-09-16T10:00:00Z","Reference",profile.id});
+    p.presentation.components[source.id]={Point{12.5,42}};
+    p.presentation.components[load.id]={Point{220,42}};
+    p.presentation.nets[n.id]={{{100,20},{150,20}}};
+    return p;
+}
+void PersistenceTests::roundTrip(){
+    QTemporaryDir d;auto path=d.filePath("x.pbt.json");auto p=sample();QString error;
+    QVERIFY2(JsonProjectStore::save(p,path,&error),qPrintable(error));
+    auto r=JsonProjectStore::load(path);QVERIFY2(r.project.has_value(),qPrintable(r.error));
+    const auto& loaded=*r.project;
+    QCOMPARE(loaded.name,std::string("Mission"));
+    QCOMPARE(loaded.schematic.components().size(),size_t(2));
+    QCOMPARE(loaded.schematic.nets().size(),size_t(1));
+    QCOMPARE(loaded.modes.size(),size_t(1));
+    QCOMPARE(loaded.scenarios.size(),size_t(1));
+    QCOMPARE(loaded.profiles.size(),size_t(1));
+    QCOMPARE(loaded.snapshots.size(),size_t(1));
+    QCOMPARE(loaded.snapshots.front().comment,std::string("Reference"));
+    QCOMPARE(loaded.profiles.begin()->second.globalLossMax->value,20.0);
+    QCOMPARE(loaded.presentation.components.size(),size_t(2));
+    QCOMPARE(loaded.presentation.components.begin()->second.position.x,12.5);
+    QCOMPARE(loaded.presentation.nets.begin()->second.waypoints.size(),size_t(2));
+}
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 void PersistenceTests::autosaveLifecycle(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");QString e;QVERIFY(JsonProjectStore::saveAutosave(sample(),path,&e));QVERIFY(JsonProjectStore::hasAutosave(path));QVERIFY(JsonProjectStore::discardAutosave(path));QVERIFY(!JsonProjectStore::hasAutosave(path));}
 QTEST_APPLESS_MAIN(PersistenceTests)
