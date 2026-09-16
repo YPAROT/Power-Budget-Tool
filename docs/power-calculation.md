@@ -1,0 +1,96 @@
+# Règles de calcul de puissance
+
+## Conventions
+
+- Toutes les puissances internes sont exprimées en watts.
+- Toutes les durées internes sont exprimées en secondes.
+- Une puissance consommée est positive.
+- `P_in` désigne la puissance reçue, `P_out` la puissance fournie à l'aval et `P_loss = P_in - P_out` la puissance dissipée.
+- Un composant désactivé contribue par des puissances nulles.
+
+## Calcul par composant
+
+### Charge constante
+
+```text
+P_in = P_requested
+P_out = 0
+P_loss = P_in
+```
+
+### Convertisseur linéaire
+
+Pour des tensions signées et non nulles `V_in` et `V_out`, de même signe et telles que `|V_in| >= |V_out|`, le courant d'entrée est supposé égal au courant de sortie en valeur absolue :
+
+```text
+P_out = somme des P_in des consommateurs aval actifs
+I = P_out / |V_out|
+P_in = |V_in| × I
+P_loss = (|V_in| - |V_out|) × I
+```
+
+Cette relation implique un rendement équivalent `|V_out| / |V_in|`. La polarité reste une donnée du modèle même si le calcul énergétique utilise les modules. Le modèle ne tient pas compte d'un courant de repos ; son ajout nécessitera une extension explicite de la spécification.
+
+### Convertisseur à rendement constant
+
+Pour un rendement `η` dans `]0, 1]` :
+
+```text
+P_out = somme des P_in des consommateurs aval actifs
+P_in = P_out / η
+P_loss = P_in - P_out
+```
+
+### Convertisseur à courbe de rendement
+
+Le rendement est évalué en fonction de `P_out`, avec interpolation linéaire entre les points et saturation aux valeurs extrêmes. Les mêmes équations que le convertisseur constant sont ensuite appliquées.
+
+### Loi personnalisée
+
+La loi produit `P_in` à partir de `P_out`. Le résultat doit être fini, positif ou nul, et supérieur ou égal à `P_out`. Une valeur qui ne respecte pas ces règles invalide le calcul.
+
+## Ordre de calcul
+
+1. Construire un instantané du graphe et appliquer le mode demandé.
+2. Valider les références, directions, paramètres et connexions obligatoires.
+3. Détecter les cycles sur les dépendances de puissance.
+4. Trier les composants actifs dans l'ordre topologique inverse, des charges vers les sources.
+5. Additionner les demandes des branches partageant une même sortie.
+6. Calculer chaque composant une seule fois dans cet ordre.
+7. Produire un résultat immutable accompagné des avertissements éventuels.
+
+Le moteur ne modifie pas le schéma et ne dépend pas de l'ordre d'insertion des composants.
+
+## Situations invalides
+
+Le calcul échoue avec diagnostics dans les cas suivants :
+
+- identifiant ou port référencé inexistant ;
+- connexion entre directions incompatibles ;
+- plusieurs sources sur une même entrée ;
+- cycle dans le graphe de dépendance ;
+- puissance demandée négative ou non finie ;
+- tension d'entrée ou de sortie nulle ou non finie ;
+- polarités d'entrée et de sortie opposées pour un convertisseur linéaire ;
+- module de la tension d'entrée d'un convertisseur linéaire inférieur au module de sa tension de sortie ;
+- rendement nul, négatif, supérieur à 1 ou non fini ;
+- courbe vide, abscisses dupliquées ou points invalides ;
+- valeur invalide retournée par une loi personnalisée ;
+- paramètre numérique invalide lors de son édition.
+
+Un port de sortie sans consommateur est autorisé et porte une puissance nulle. Un composant actif sans alimentation prend l'état `Unpowered`, contribue pour zéro et est signalé visuellement sans warning textuel. Une erreur locale rend le résultat global `Incomplete` mais n'empêche pas le calcul des branches indépendantes.
+
+## Cycles
+
+La V2 ne résout pas les boucles par itération numérique dans son premier moteur. Tout cycle entre composants actifs est une erreur. Cette limitation garantit un calcul déterministe et explicable.
+
+## Modes, scénarios opérationnels et chronologies
+
+Chaque mode est calculé indépendamment. Chaque scénario opérationnel est ensuite évalué séparément à partir de sa propre chronologie. Pour un segment de durée `t` :
+
+```text
+E_nominal = P_source_total × t
+E_avec_marge = E_nominal × facteur_de_marge
+```
+
+L'énergie totale d'un scénario est la somme des énergies de ses segments. Le facteur de marge du scénario doit être fini et supérieur ou égal à 1.

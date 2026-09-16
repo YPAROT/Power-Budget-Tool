@@ -1,0 +1,6 @@
+/build/
+/build-*/
+*.autosave.pbt.json
+.qtcreator/
+CMakeLists.txt.user*
+

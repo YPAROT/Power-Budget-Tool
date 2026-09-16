@@ -1,0 +1,15 @@
+# Décisions d'architecture
+
+Une ADR décrit une décision durable, son contexte, les options considérées et ses conséquences. Elle est ajoutée avant ou avec le changement concerné.
+
+Format de nom : `NNNN-titre-court.md`.
+
+États autorisés : `Proposée`, `Acceptée`, `Remplacée`.
+
+Décisions initiales :
+
+- [0001 — Repartir sur une V2 indépendante](0001-v2-independante.md)
+- [0002 — Séparer domaine et interface Qt](0002-domaine-independant-de-qt.md)
+- [0003 — Calcul acyclique déterministe](0003-calcul-acyclique-deterministe.md)
+- [0004 — Permettre plusieurs scénarios opérationnels](0004-scenarios-operationnels.md)
+- [0005 — Graphe électrique et outillage initial](0005-graphe-electrique-et-outillage.md)

@@ -1,0 +1,99 @@
+# Power Budget Tool V2
+
+Power Budget Tool V2 est une future application de bureau destinée à modéliser un réseau de distribution électrique, calculer son budget de puissance et évaluer son énergie consommée selon différents modes de fonctionnement.
+
+Le projet contient désormais un premier cœur métier compilable, son moteur de calcul, une sauvegarde JSON initiale et le socle de l'éditeur graphique.
+
+## Objectifs
+
+- Construire et modifier un schéma électrique directement dans l'application.
+- Séparer le modèle électrique de sa représentation graphique.
+- Calculer de façon déterministe les puissances d'entrée, de sortie et dissipées.
+- Décrire des modes ON/OFF et plusieurs scénarios opérationnels composés de chronologies d'utilisation.
+- Sauvegarder les projets dans un nouveau format lisible et versionné.
+- Disposer d'un cœur métier testable sans interface graphique.
+
+La V1 reste une référence pour comprendre le besoin. Son architecture et son format `.pbp` ne sont pas des contraintes de compatibilité pour la V2.
+
+## Vocabulaire
+
+- **Schéma** : ensemble des composants, ports et connexions électriques d'un projet.
+- **Composant** : élément consommant ou transformant une puissance.
+- **Port** : point d'entrée ou de sortie électrique d'un composant.
+- **Connexion** : liaison explicite entre un port de sortie et un ou plusieurs ports d'entrée.
+- **Mode** : état ON/OFF nommé des composants du schéma.
+- **Scénario opérationnel** : déroulement d'une activité ou phase de mission, décrit par une chronologie nommée.
+- **Chronologie** : suite ordonnée de modes associés à des durées, appartenant à un scénario opérationnel.
+- **Diagnostic** : erreur ou avertissement produit par la validation ou le calcul.
+
+## Composants prévus
+
+- Charge à puissance constante.
+- Convertisseur linéaire défini par ses tensions d'entrée et de sortie.
+- Convertisseur à rendement constant.
+- Convertisseur à courbe de rendement.
+- Composant à loi de conversion personnalisée.
+
+Le modèle doit rester extensible sans imposer de dépendance de l'interface graphique au type concret de chaque composant.
+
+## Architecture
+
+La V2 utilisera C++20, Qt 6 et CMake. Les dépendances vont de l'extérieur vers le domaine :
+
+```text
+app -> presentation -> application -> domain
+                    -> persistence -> domain
+```
+
+Le domaine ne dépend ni de Qt Widgets, ni de Qt Graphics View, ni du format de sauvegarde. Les détails sont décrits dans [docs/architecture.md](docs/architecture.md).
+
+## Arborescence cible
+
+```text
+PowerBudgetTool-v2/
+├── CMakeLists.txt
+├── README.md
+├── AGENTS.md
+├── cmake/
+├── docs/
+│   ├── architecture.md
+│   ├── domain-model.md
+│   ├── power-calculation.md
+│   ├── reference-scenarios.md
+│   └── decisions/
+├── src/
+│   ├── domain/
+│   ├── application/
+│   ├── persistence/
+│   ├── presentation/
+│   └── app/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── fixtures/
+└── resources/
+```
+
+## État du projet
+
+Étape actuelle : cœur métier et socle applicatif en cours d'implémentation.
+
+Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
+
+## Compilation
+
+Prérequis : compilateur C++20, CMake 3.25 ou supérieur et Qt 6.8 ou supérieur avec Core, Widgets et Test.
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+## Documents de référence
+
+- [Architecture](docs/architecture.md)
+- [Modèle de domaine](docs/domain-model.md)
+- [Calcul de puissance](docs/power-calculation.md)
+- [Scénarios de référence](docs/reference-scenarios.md)
+- [Décisions d'architecture](docs/decisions/README.md)
