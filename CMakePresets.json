@@ -1,12 +1,26 @@
 {
   "version": 6,
-  "configurePresets": [{
-    "name": "default",
-    "displayName": "Power Budget Tool V2",
-    "generator": "Ninja",
-    "binaryDir": "${sourceDir}/build",
-    "cacheVariables": { "BUILD_TESTING": "ON", "CMAKE_CXX_STANDARD": "20" }
-  }],
-  "buildPresets": [{ "name": "default", "configurePreset": "default" }],
-  "testPresets": [{ "name": "default", "configurePreset": "default", "output": { "outputOnFailure": true } }]
+  "configurePresets": [
+    {
+      "name": "default",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "BUILD_TESTING": "ON", "CMAKE_CXX_STANDARD": "20" }
+    },
+    {
+      "name": "windows-qt-mingw-debug",
+      "displayName": "Windows - Qt 6.10.1 MinGW 64-bit (Debug)",
+      "inherits": "default",
+      "environment": { "PATH": "C:/Qt/Tools/mingw1310_64/bin;C:/Qt/Tools/Ninja;C:/Qt/Tools/CMake_64/bin;C:/Qt/6.10.1/mingw_64/bin;$penv{PATH}" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.1/mingw_64",
+        "CMAKE_CXX_COMPILER": "C:/Qt/Tools/mingw1310_64/bin/g++.exe",
+        "CMAKE_MAKE_PROGRAM": "C:/Qt/Tools/Ninja/ninja.exe"
+      }
+    }
+  ],
+  "buildPresets": [{ "name": "windows-qt-mingw-debug", "configurePreset": "windows-qt-mingw-debug" }],
+  "testPresets": [{ "name": "windows-qt-mingw-debug", "configurePreset": "windows-qt-mingw-debug", "output": { "outputOnFailure": true } }]
 }
