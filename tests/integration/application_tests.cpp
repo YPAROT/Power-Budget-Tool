@@ -141,14 +141,14 @@ void ApplicationTests::editsAndDeletesConnectionWithUndo() {
     const auto netId = net.id;
     QVERIFY(service.addConnection(net, sourceOutput, loadInput).accepted);
     QVERIFY(service.setNetWaypoints(netId, {{50, 20}, {150, 20}}).accepted);
-    QCOMPARE(service.project().presentation.nets.at(netId).waypoints.size(), size_t(2));
+    auto branchId=service.project().schematic.nets().at(netId).branches.front().id;QCOMPARE(service.project().presentation.nets.at(netId).branches.at(branchId).waypoints.size(), size_t(2));
 
     QVERIFY(service.deleteNet(netId).accepted);
     QVERIFY(!service.project().schematic.nets().contains(netId));
     QVERIFY(!service.project().presentation.nets.contains(netId));
     QVERIFY(service.undo());
     QVERIFY(service.project().schematic.nets().contains(netId));
-    QCOMPARE(service.project().presentation.nets.at(netId).waypoints.size(), size_t(2));
+    QCOMPARE(service.project().presentation.nets.at(netId).branches.at(branchId).waypoints.size(), size_t(2));
 }
 
 QTEST_APPLESS_MAIN(ApplicationTests)

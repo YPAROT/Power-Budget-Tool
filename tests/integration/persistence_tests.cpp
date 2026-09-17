@@ -32,7 +32,7 @@ static Project sample(){
     p.snapshots.push_back({newId<SnapshotTag>(),"Baseline","2026-09-16T10:00:00Z","Reference",profile.id});
     p.presentation.components[source.id]={Point{12.5,42}};
     p.presentation.components[load.id]={Point{220,42}};
-    p.presentation.nets[n.id]={{{100,20},{150,20}}};
+    p.presentation.nets[n.id].branches[p.schematic.nets().at(n.id).branches.front().id].waypoints={{100,20},{150,20}};
     return p;
 }
 void PersistenceTests::roundTrip(){
@@ -58,7 +58,7 @@ void PersistenceTests::roundTrip(){
     }
     QVERIFY(hasSourcePosition);
     QVERIFY(hasLoadPosition);
-    QCOMPARE(loaded.presentation.nets.begin()->second.waypoints.size(),size_t(2));
+    QCOMPARE(loaded.presentation.nets.begin()->second.branches.begin()->second.waypoints.size(),size_t(2));
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 void PersistenceTests::autosaveLifecycle(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");QString e;QVERIFY(JsonProjectStore::saveAutosave(sample(),path,&e));QVERIFY(JsonProjectStore::hasAutosave(path));QVERIFY(JsonProjectStore::discardAutosave(path));QVERIFY(!JsonProjectStore::hasAutosave(path));}

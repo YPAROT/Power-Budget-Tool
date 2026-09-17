@@ -15,8 +15,8 @@ namespace {
 
 using namespace domain;
 
-constexpr int formatMajor = 1;
-constexpr int formatMinor = 1;
+constexpr int formatMajor = 2;
+constexpr int formatMinor = 0;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
 std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
@@ -124,9 +124,8 @@ QJsonObject projectToJson(const Project& project) {
 
     QJsonArray nets;
     for (const auto& [id, net] : project.schematic.nets()) {
-        QJsonObject object{{"id", toQString(id.value())},
-                           {"name", toQString(net.name)},
-                           {"consumers", idsToJson(net.consumers)}};
+        QJsonArray branches;for(const auto& branch:net.branches){QJsonObject b{{"id",toQString(branch.id.value())}};if(branch.consumer)b["consumer"]=toQString(branch.consumer->value());branches.append(b);}
+        QJsonObject object{{"id", toQString(id.value())},{"name", toQString(net.name)},{"branches",branches}};
         if (net.producer) {
             object["producer"] = toQString(net.producer->value());
         }
@@ -209,11 +208,7 @@ QJsonObject projectToJson(const Project& project) {
     }
     QJsonObject netLayouts;
     for (const auto& [id, layout] : project.presentation.nets) {
-        QJsonArray waypoints;
-        for (const auto& waypoint : layout.waypoints) {
-            waypoints.append(pointToJson(waypoint));
-        }
-        netLayouts[toQString(id.value())] = QJsonObject{{"waypoints", waypoints}};
+        QJsonObject object;if(layout.danglingProducer)object["danglingProducer"]=pointToJson(*layout.danglingProducer);QJsonObject branches;for(const auto&[branchId,branch]:layout.branches){QJsonArray waypoints;for(const auto& waypoint:branch.waypoints)waypoints.append(pointToJson(waypoint));QJsonObject b{{"waypoints",waypoints}};if(branch.danglingConsumer)b["danglingConsumer"]=pointToJson(*branch.danglingConsumer);branches[toQString(branchId.value())]=b;}object["branches"]=branches;netLayouts[toQString(id.value())]=object;
     }
     root["presentation"] = QJsonObject{{"components", componentLayouts},
                                         {"containers", containerLayouts},
@@ -271,11 +266,7 @@ LoadResult loadProject(const QJsonObject& root) {
             !project.schematic.connectProducer(netId, PortId{toString(object["producer"])}).accepted) {
             return {{}, "Producteur invalide"};
         }
-        for (const auto& consumer : object["consumers"].toArray()) {
-            if (!project.schematic.connectConsumer(netId, PortId{toString(consumer)}).accepted) {
-                return {{}, "Consommateur invalide"};
-            }
-        }
+        for(const auto& value:object["branches"].toArray()){auto branch=value.toObject();std::optional<PortId> consumer;if(branch.contains("consumer"))consumer=PortId{toString(branch["consumer"])};if(!project.schematic.addBranch(netId,BranchId{toString(branch["id"])},consumer).accepted)return{{},"Branche invalide"};}
     }
 
     std::vector<Container> pendingContainers;
@@ -359,10 +350,7 @@ LoadResult loadProject(const QJsonObject& root) {
     }
     const auto netLayouts = presentation["nets"].toObject();
     for (auto it = netLayouts.begin(); it != netLayouts.end(); ++it) {
-        NetLayout layout;
-        for (const auto& waypoint : it.value().toObject()["waypoints"].toArray()) {
-            layout.waypoints.push_back(pointFromJson(waypoint));
-        }
+        NetLayout layout;auto object=it.value().toObject();if(object.contains("danglingProducer"))layout.danglingProducer=pointFromJson(object["danglingProducer"]);auto branches=object["branches"].toObject();for(auto bit=branches.begin();bit!=branches.end();++bit){BranchLayout branch;auto b=bit.value().toObject();for(const auto& waypoint:b["waypoints"].toArray())branch.waypoints.push_back(pointFromJson(waypoint));if(b.contains("danglingConsumer"))branch.danglingConsumer=pointFromJson(b["danglingConsumer"]);layout.branches[BranchId{bit.key().toStdString()}]=std::move(branch);}
         project.presentation.nets[NetId{it.key().toStdString()}] = std::move(layout);
     }
 

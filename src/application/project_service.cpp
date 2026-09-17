@@ -80,7 +80,7 @@ OperationResult ProjectService::setNetWaypoints(const NetId& id, std::vector<Poi
         if (!project.schematic.nets().contains(id)) {
             return OperationResult{false, {error("net.missing", "Rail absent", id.value())}};
         }
-        project.presentation.nets[id].waypoints = std::move(waypoints);
+        const auto& net=project.schematic.nets().at(id);if(net.branches.empty())return OperationResult{false,{error("branch.missing","Branche absente",id.value())}};project.presentation.nets[id].branches[net.branches.front().id].waypoints = std::move(waypoints);
         return OperationResult{};
     });
 }

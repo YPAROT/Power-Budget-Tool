@@ -82,7 +82,7 @@ L'éditeur permet actuellement d'ajouter les cinq composants du premier cœur (s
 
 Les connexions sont sélectionnables et supprimables. Un double-clic sur un rail ajoute un point de passage ; celui-ci peut être déplacé, supprimé avec la touche Suppr ou retiré par double-clic. Le routage orthogonal et ses points sont conservés dans le projet.
 
-La sauvegarde `.pbt.json` conserve le schéma, la disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. L'édition détaillée des courbes de rendement, les conteneurs et les scénarios seront exposés progressivement dans l'interface.
+La sauvegarde `.pbt.json` version majeure 2 conserve le schéma, les branches identifiées, la disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. Les fichiers de développement en version majeure 1 ne sont plus compatibles.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
 
