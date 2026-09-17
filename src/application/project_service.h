@@ -54,9 +54,11 @@ public:
     domain::OperationResult moveScenarioSegment(const domain::ScenarioId&, std::size_t, std::size_t);
     domain::OperationResult removeScenarioSegment(const domain::ScenarioId&, std::size_t);
     domain::OperationResult deleteScenario(const domain::ScenarioId&);
-    domain::OperationResult setPowerSeriesStyle(const domain::ScenarioId&,
-                                                domain::PowerSeriesKey,
-                                                domain::PowerSeriesStyle);
+    domain::OperationResult setPowerEntityStyle(const domain::ScenarioId&,
+                                                domain::PowerEntityKey,
+                                                domain::PowerEntityStyle);
+    domain::OperationResult setPowerMetricVisible(const domain::ScenarioId&,
+                                                  domain::PowerSeriesMetric, bool);
     domain::OperationResult createProfile(domain::ProfileId, std::string name);
     domain::OperationResult updateProfile(domain::AnalysisProfile);
     domain::OperationResult deleteProfile(const domain::ProfileId&);

@@ -27,7 +27,7 @@ Les identifiants sont générés lors de la création et conservés lors de la s
 - l'absence de connexion en double ;
 - l'application atomique d'une modification valide.
 
-Un rail est une entité électrique globale regroupant des connexions. Une connexion est une entité autonome avec deux extrémités symétriques : elle ne stocke ni « source » ni « charge ». Le rôle électrique de chaque extrémité est déduit du port raccordé. Toutes les connexions complètes d'un rail partagent la même sortie productrice. Une sortie peut appartenir à plusieurs connexions, tandis qu'une entrée ne peut appartenir qu'à une connexion. Le retour commun 0 V est implicite.
+Un rail est une entité électrique globale regroupant des connexions. Son label est toujours non vide et unique. Un label automatique correspond à la tension signée suivie de `V`, ou à `Rail` tant qu'aucune sortie ne fixe sa tension ; un suffixe numérique résout les collisions. Un label manuel n'est jamais réécrit lors d'une évolution électrique. Une connexion est une entité autonome avec deux extrémités symétriques : elle ne stocke ni « source » ni « charge ». Le rôle électrique de chaque extrémité est déduit du port raccordé. Toutes les connexions complètes d'un rail partagent la même sortie productrice. Une sortie peut appartenir à plusieurs connexions, tandis qu'une entrée ne peut appartenir qu'à une connexion. Le retour commun 0 V est implicite.
 
 ## Composant
 
@@ -113,6 +113,6 @@ Un calcul réussi retourne un instantané contenant au minimum :
 
 Chaque résultat de scénario conserve l'`AnalysisResult` complet de chacun de ses segments : puissance système, résultats des sources, composants, conteneurs et rails, énergie, statut, diagnostics et violations de seuil structurées. La puissance système est la somme des puissances fournies par les sources actives.
 
-Les préférences d'affichage ne sont pas électriques. Elles sont indexées par scénario et par une clé stable `type d'entité + identifiant + mesure`, avec visibilité et couleur RGB.
+Les préférences d'affichage ne sont pas électriques. Elles sont indexées par scénario et par une clé stable `type d'entité + identifiant`, avec visibilité et couleur RGB. Trois indicateurs globaux contrôlent Pin, Pout et Pertes pour tous les composants et conteneurs sélectionnés.
 
 Un diagnostic contient un code stable, une sévérité, un message lisible et, si possible, l'identifiant de l'entité concernée. Les messages ne servent pas de clé logique.

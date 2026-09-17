@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 
+class QCheckBox;
 class QComboBox;
 class QGraphicsScene;
 class QGraphicsView;
@@ -23,11 +24,14 @@ public:
 
 private:
     void rebuildSelectors();
-    void rebuildSeries();
+    void rebuildEntities();
+    void rebuildMeasures();
     void rebuildChart();
-    void changeSeries(QTreeWidgetItem*, int column);
+    void changeEntity(QTreeWidgetItem*, int column);
+    void changeMeasure(domain::PowerSeriesMetric, bool visible);
     void exportXlsx();
-    domain::PowerSeriesStyle styleFor(const domain::PowerSeriesKey&) const;
+    domain::PowerEntityStyle styleFor(const domain::PowerEntityKey&) const;
+    std::vector<domain::PowerSeriesKey> visibleSeries() const;
     QString seriesName(const domain::PowerSeriesKey&) const;
     double seriesValue(const domain::PowerSeriesKey&, const domain::AnalysisResult&) const;
     std::optional<double> seriesLimit(const domain::PowerSeriesKey&) const;
@@ -35,11 +39,14 @@ private:
     application::ProjectService& service_;
     QComboBox* scenarioSelector_{};
     QComboBox* profileSelector_{};
-    QTreeWidget* seriesTree_{};
+    QTreeWidget* entityTree_{};
+    QCheckBox* inputMeasure_{};
+    QCheckBox* outputMeasure_{};
+    QCheckBox* lossMeasure_{};
     QGraphicsScene* chartScene_{};
     QGraphicsView* chartView_{};
     QLabel* violations_{};
-    std::map<QTreeWidgetItem*,domain::PowerSeriesKey> itemKeys_;
+    std::map<QTreeWidgetItem*,domain::PowerEntityKey> itemKeys_;
     std::optional<domain::ScenarioId> scenario_;
     std::optional<domain::ProfileId> profile_;
     bool rebuilding_{};
