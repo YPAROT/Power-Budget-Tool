@@ -23,7 +23,10 @@ private slots:
     void deletesComponentAndReferencesAtomically();
     void editsRailLabelAndPositionWithUndo();
     void createsParentFromComponentsAndContainers();
+    void editsPowerSeriesStyleWithUndo();
 };
+
+void ApplicationTests::editsPowerSeriesStyleWithUndo(){ProjectService service;auto scenarioId=newId<ScenarioTag>();QVERIFY(service.createScenario(scenarioId,"Mission").accepted);PowerSeriesKey key{PowerSeriesEntity::System,"",PowerSeriesMetric::Power};QVERIFY(service.setPowerSeriesStyle(scenarioId,key,{true,{12,34,56}}).accepted);const auto& style=service.project().presentation.scenarioCharts.at(scenarioId).series.at(key);QVERIFY(style.visible);QCOMPARE(style.color.red,12);QVERIFY(service.undo());QVERIFY(!service.project().presentation.scenarioCharts.contains(scenarioId));QVERIFY(!service.setPowerSeriesStyle(scenarioId,key,{true,{-1,0,0}}).accepted);}
 
 void ApplicationTests::editsComponentAndSupportsUndoRedo() {
     ProjectService service;

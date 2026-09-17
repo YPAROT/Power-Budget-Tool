@@ -16,7 +16,7 @@ namespace {
 using namespace domain;
 
 constexpr int formatMajor = 4;
-constexpr int formatMinor = 0;
+constexpr int formatMinor = 1;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
 std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
@@ -29,6 +29,11 @@ Point pointFromJson(const QJsonValue& value) {
     const auto object = value.toObject();
     return {object["x"].toDouble(), object["y"].toDouble()};
 }
+
+QString seriesEntityToJson(PowerSeriesEntity value){switch(value){case PowerSeriesEntity::System:return"system";case PowerSeriesEntity::Source:return"source";case PowerSeriesEntity::Component:return"component";case PowerSeriesEntity::Container:return"container";case PowerSeriesEntity::Rail:return"rail";}return"system";}
+QString seriesMetricToJson(PowerSeriesMetric value){switch(value){case PowerSeriesMetric::Power:return"power";case PowerSeriesMetric::Input:return"input";case PowerSeriesMetric::Output:return"output";case PowerSeriesMetric::Loss:return"loss";}return"power";}
+std::optional<PowerSeriesEntity> seriesEntityFromJson(const QString& value){if(value=="system")return PowerSeriesEntity::System;if(value=="source")return PowerSeriesEntity::Source;if(value=="component")return PowerSeriesEntity::Component;if(value=="container")return PowerSeriesEntity::Container;if(value=="rail")return PowerSeriesEntity::Rail;return{};}
+std::optional<PowerSeriesMetric> seriesMetricFromJson(const QString& value){if(value=="power")return PowerSeriesMetric::Power;if(value=="input")return PowerSeriesMetric::Input;if(value=="output")return PowerSeriesMetric::Output;if(value=="loss")return PowerSeriesMetric::Loss;return{};}
 
 QJsonObject componentSpecToJson(const ComponentSpec& spec) {
     QJsonObject object;
@@ -202,10 +207,12 @@ QJsonObject projectToJson(const Project& project) {
     }
     QJsonObject railLayouts;
     for(const auto&[id,layout]:project.presentation.rails){QJsonObject object;if(layout.labelPosition)object["labelPosition"]=pointToJson(*layout.labelPosition);railLayouts[toQString(id.value())]=object;}
+    QJsonObject scenarioCharts;for(const auto&[scenarioId,layout]:project.presentation.scenarioCharts){QJsonArray series;for(const auto&[key,style]:layout.series)series.append(QJsonObject{{"entity",seriesEntityToJson(key.entity)},{"entityId",toQString(key.entityId)},{"metric",seriesMetricToJson(key.metric)},{"visible",style.visible},{"color",QJsonObject{{"r",style.color.red},{"g",style.color.green},{"b",style.color.blue}}}});scenarioCharts[toQString(scenarioId.value())]=series;}
     root["presentation"] = QJsonObject{{"components", componentLayouts},
                                         {"containers", containerLayouts},
                                         {"connections", connectionLayouts},
-                                        {"rails", railLayouts}};
+                                        {"rails", railLayouts},
+                                        {"scenarioCharts",scenarioCharts}};
     return root;
 }
 
@@ -343,6 +350,9 @@ LoadResult loadProject(const QJsonObject& root) {
     }
     const auto railLayouts=presentation["rails"].toObject();
     for(auto it=railLayouts.begin();it!=railLayouts.end();++it){RailLayout layout;auto object=it.value().toObject();if(object.contains("labelPosition"))layout.labelPosition=pointFromJson(object["labelPosition"]);project.presentation.rails[RailId{it.key().toStdString()}]=layout;}
+    const auto scenarioCharts=presentation["scenarioCharts"].toObject();for(auto it=scenarioCharts.begin();it!=scenarioCharts.end();++it){ScenarioChartLayout layout;for(const auto& value:it.value().toArray()){const auto object=value.toObject();const auto entity=seriesEntityFromJson(object["entity"].toString());const auto metric=seriesMetricFromJson(object["metric"].toString());if(!entity||!metric)continue;const auto color=object["color"].toObject();PowerSeriesKey key{*entity,object["entityId"].toString().toStdString(),*metric};layout.series[key]={object["visible"].toBool(),{color["r"].toInt(),color["g"].toInt(),color["b"].toInt()}};}project.presentation.scenarioCharts[ScenarioId{it.key().toStdString()}]=std::move(layout);}
+    std::erase_if(project.presentation.scenarioCharts,[&](const auto& entry){return!project.scenarios.contains(entry.first);});
+    for(auto&[scenarioId,layout]:project.presentation.scenarioCharts){(void)scenarioId;std::erase_if(layout.series,[&](const auto& entry){const auto& key=entry.first;const auto& color=entry.second.color;if(color.red<0||color.red>255||color.green<0||color.green>255||color.blue<0||color.blue>255)return true;switch(key.entity){case PowerSeriesEntity::System:return!key.entityId.empty()||key.metric!=PowerSeriesMetric::Power;case PowerSeriesEntity::Source:{const auto id=ComponentId{key.entityId};return!project.schematic.components().contains(id)||!std::holds_alternative<SourceSpec>(project.schematic.components().at(id).spec)||key.metric!=PowerSeriesMetric::Power;}case PowerSeriesEntity::Component:return!project.schematic.components().contains(ComponentId{key.entityId})||key.metric==PowerSeriesMetric::Power;case PowerSeriesEntity::Container:return!project.schematic.containers().contains(ContainerId{key.entityId})||key.metric==PowerSeriesMetric::Power;case PowerSeriesEntity::Rail:return!project.schematic.nets().contains(RailId{key.entityId})||key.metric!=PowerSeriesMetric::Power;}return true;});}
 
     const auto modeValidation = validateModes(project);
     if (!modeValidation.accepted) {

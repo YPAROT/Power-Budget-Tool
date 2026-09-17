@@ -20,6 +20,8 @@ class QPointF;
 
 namespace pbt::presentation {
 
+class PowerAnalysisWindow;
+
 class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
@@ -57,6 +59,7 @@ private:
     void toggleComponent(const domain::ComponentId&);
     void rebuildScenariosPanel();
     void rebuildTimeline();
+    void openPowerAnalysis();
     void selectScenario(int index);
     void createScenario();
     void renameScenario();
@@ -103,6 +106,7 @@ private:
     QLabel* scenarioResult_{};
     QGraphicsScene* timelineScene_{};
     QGraphicsView* timelineView_{};
+    PowerAnalysisWindow* powerAnalysisWindow_{};
     QPushButton* renameScenarioButton_{};
     QPushButton* deleteScenarioButton_{};
     QComboBox* profileSelector_{};

@@ -7,6 +7,9 @@
 - Une puissance consommée est positive.
 - `P_in` désigne la puissance reçue, `P_out` la puissance fournie à l'aval et `P_loss = P_in - P_out` la puissance dissipée.
 - Un composant désactivé contribue par des puissances nulles.
+- La puissance totale du système est la somme des puissances fournies par toutes les sources actives.
+
+Les dépassements de profil sont retournés sous forme structurée : mesure, identifiant de l'entité, valeur observée et limite. La limite globale s'applique à la puissance totale du système ; les limites de dissipation restent attachées aux pertes du composant ou du conteneur concerné.
 
 ## Calcul par composant
 

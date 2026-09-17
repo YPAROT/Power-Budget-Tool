@@ -111,6 +111,8 @@ Un calcul réussi retourne un instantané contenant au minimum :
 - les puissances par connexion et par rail utiles à l'affichage ;
 - l'état de mode utilisé.
 
-Chaque résultat de scénario conserve aussi puissance source, dissipation globale instantanée, énergie, statut et diagnostics pour chacun de ses segments.
+Chaque résultat de scénario conserve l'`AnalysisResult` complet de chacun de ses segments : puissance système, résultats des sources, composants, conteneurs et rails, énergie, statut, diagnostics et violations de seuil structurées. La puissance système est la somme des puissances fournies par les sources actives.
+
+Les préférences d'affichage ne sont pas électriques. Elles sont indexées par scénario et par une clé stable `type d'entité + identifiant + mesure`, avec visibilité et couleur RGB.
 
 Un diagnostic contient un code stable, une sévérité, un message lisible et, si possible, l'identifiant de l'entité concernée. Les messages ne servent pas de clé logique.

@@ -1,4 +1,5 @@
 #include "presentation/main_window.h"
+#include "presentation/power_analysis_window.h"
 
 #include "persistence/json_project_store.h"
 
@@ -302,10 +303,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     scenarioTable_ = new QTableWidget(0,2,scenariosWidget);scenarioTable_->setHorizontalHeaderLabels({"Mode","Durée (s)"});scenarioTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);scenarioTable_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
     auto* segmentButtons = new QHBoxLayout;auto* addSegmentButton=new QPushButton("Ajouter",scenariosWidget);auto* removeSegmentButton=new QPushButton("Retirer",scenariosWidget);auto* upSegmentButton=new QPushButton("Monter",scenariosWidget);auto* downSegmentButton=new QPushButton("Descendre",scenariosWidget);for(auto*button:{addSegmentButton,removeSegmentButton,upSegmentButton,downSegmentButton})segmentButtons->addWidget(button);
     scenarioResult_=new QLabel(scenariosWidget);scenarioResult_->setWordWrap(true);
-    timelineScene_=new QGraphicsScene(this);timelineView_=new QGraphicsView(timelineScene_,scenariosWidget);timelineView_->setInteractive(false);timelineView_->setMinimumHeight(220);timelineView_->setMaximumHeight(270);timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scenariosLayout->addWidget(scenarioSelector_);scenariosLayout->addLayout(scenarioButtons);scenariosLayout->addLayout(marginRow);scenariosLayout->addWidget(scenarioTable_);scenariosLayout->addLayout(segmentButtons);scenariosLayout->addWidget(scenarioResult_);scenariosLayout->addWidget(new QLabel("Chronologie",scenariosWidget));scenariosLayout->addWidget(timelineView_);
+    timelineScene_=new QGraphicsScene(this);timelineView_=new QGraphicsView(timelineScene_,scenariosWidget);timelineView_->setInteractive(false);timelineView_->setMinimumHeight(105);timelineView_->setMaximumHeight(145);timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);auto* analysisButton=new QPushButton("Analyse de puissance…",scenariosWidget);
+    scenariosLayout->addWidget(scenarioSelector_);scenariosLayout->addLayout(scenarioButtons);scenariosLayout->addLayout(marginRow);scenariosLayout->addWidget(scenarioTable_);scenariosLayout->addLayout(segmentButtons);scenariosLayout->addWidget(scenarioResult_);scenariosLayout->addWidget(new QLabel("Chronologie",scenariosWidget));scenariosLayout->addWidget(timelineView_);scenariosLayout->addWidget(analysisButton);
     scenariosDock->setWidget(scenariosWidget);addDockWidget(Qt::LeftDockWidgetArea,scenariosDock);tabifyDockWidget(modesDock,scenariosDock);
-    connect(scenarioSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectScenario(index);});connect(createScenarioButton,&QPushButton::clicked,this,[this]{createScenario();});connect(renameScenarioButton_,&QPushButton::clicked,this,[this]{renameScenario();});connect(deleteScenarioButton_,&QPushButton::clicked,this,[this]{deleteScenario();});connect(addSegmentButton,&QPushButton::clicked,this,[this]{addScenarioSegment();});connect(removeSegmentButton,&QPushButton::clicked,this,[this]{removeScenarioSegment();});connect(upSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(-1);});connect(downSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(1);});connect(scenarioMargin_,&QDoubleSpinBox::valueChanged,this,[this](double value){if(!activeScenario_)return;auto result=service_.setScenarioMargin(*activeScenario_,value);if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});
+    connect(scenarioSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectScenario(index);});connect(createScenarioButton,&QPushButton::clicked,this,[this]{createScenario();});connect(renameScenarioButton_,&QPushButton::clicked,this,[this]{renameScenario();});connect(deleteScenarioButton_,&QPushButton::clicked,this,[this]{deleteScenario();});connect(addSegmentButton,&QPushButton::clicked,this,[this]{addScenarioSegment();});connect(removeSegmentButton,&QPushButton::clicked,this,[this]{removeScenarioSegment();});connect(upSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(-1);});connect(downSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(1);});connect(analysisButton,&QPushButton::clicked,this,[this]{openPowerAnalysis();});connect(scenarioMargin_,&QDoubleSpinBox::valueChanged,this,[this](double value){if(!activeScenario_)return;auto result=service_.setScenarioMargin(*activeScenario_,value);if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});
 
     auto* profilesDock=new QDockWidget("Profils d'analyse",this);auto* profilesWidget=new QWidget(profilesDock);auto* profilesLayout=new QVBoxLayout(profilesWidget);profileSelector_=new QComboBox(profilesWidget);auto* profileButtons=new QHBoxLayout;auto* createProfileButton=new QPushButton("Créer",profilesWidget);renameProfileButton_=new QPushButton("Renommer",profilesWidget);deleteProfileButton_=new QPushButton("Supprimer",profilesWidget);profileButtons->addWidget(createProfileButton);profileButtons->addWidget(renameProfileButton_);profileButtons->addWidget(deleteProfileButton_);auto* globalRow=new QHBoxLayout;globalLossEnabled_=new QCheckBox("Pertes globales max.",profilesWidget);globalLossLimit_=new QDoubleSpinBox(profilesWidget);globalLossLimit_->setRange(0,1.0e12);globalLossLimit_->setDecimals(3);globalRow->addWidget(globalLossEnabled_);globalRow->addWidget(globalLossLimit_);profileTable_=new QTableWidget(0,4,profilesWidget);profileTable_->setHorizontalHeaderLabels({"Composant","I source max. (A)","P source max. (W)","Pertes max. (W)"});profileTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);for(int column=1;column<4;++column)profileTable_->horizontalHeader()->setSectionResizeMode(column,QHeaderView::ResizeToContents);containerProfileTable_=new QTableWidget(0,2,profilesWidget);containerProfileTable_->setHorizontalHeaderLabels({"Conteneur","Pertes max. (W)"});containerProfileTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);containerProfileTable_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);profilesLayout->addWidget(profileSelector_);profilesLayout->addLayout(profileButtons);profilesLayout->addLayout(globalRow);profilesLayout->addWidget(profileTable_);profilesLayout->addWidget(new QLabel("Limites des conteneurs",profilesWidget));profilesLayout->addWidget(containerProfileTable_);profilesDock->setWidget(profilesWidget);addDockWidget(Qt::RightDockWidgetArea,profilesDock);tabifyDockWidget(inspectorDock,profilesDock);
     connect(profileSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectProfile(index);});connect(createProfileButton,&QPushButton::clicked,this,[this]{createProfile();});connect(renameProfileButton_,&QPushButton::clicked,this,[this]{renameProfile();});connect(deleteProfileButton_,&QPushButton::clicked,this,[this]{deleteProfile();});connect(profileTable_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem* item){updateProfileThreshold(item);});connect(containerProfileTable_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem* item){updateContainerProfileThreshold(item);});auto updateGlobal=[this]{if(!activeProfile_)return;auto profile=service_.project().profiles.at(*activeProfile_);profile.globalLossMax=globalLossEnabled_->isChecked()?std::optional<PowerW>{{globalLossLimit_->value()}}:std::nullopt;auto result=service_.updateProfile(std::move(profile));if(!result.accepted)QMessageBox::warning(this,"Profils",firstDiagnostic(result));refreshScene();};connect(globalLossEnabled_,&QCheckBox::toggled,this,[updateGlobal](bool){updateGlobal();});connect(globalLossLimit_,&QDoubleSpinBox::editingFinished,this,updateGlobal);
@@ -477,6 +478,7 @@ void MainWindow::updatePosition(const ComponentId& id, double x, double y) {
 }
 
 void MainWindow::refreshScene() {
+    globalLossEnabled_->setText("Puissance système max.");
     const QSignalBlocker sceneBlocker(scene_);
     if (activeMode_ && !service_.project().modes.contains(*activeMode_)) activeMode_.reset();
     const auto selectedId = inspectedComponent_;
@@ -581,6 +583,7 @@ void MainWindow::refreshScene() {
     rebuildTimeline();
     rebuildProfilesPanel();
     rebuildContainersPanel();
+    if(powerAnalysisWindow_&&powerAnalysisWindow_->isVisible())powerAnalysisWindow_->refresh();
 }
 
 void MainWindow::updateInspectorFromSelection() {
@@ -811,29 +814,28 @@ void MainWindow::rebuildScenariosPanel(){const QSignalBlocker selectorBlocker(sc
 
 void MainWindow::rebuildTimeline(){
     timelineScene_->clear();
-    if(!activeScenario_||!service_.project().scenarios.contains(*activeScenario_)){timelineScene_->addText("Aucun scénario sélectionné");timelineScene_->setSceneRect(0,0,320,190);return;}
+    if(!activeScenario_||!service_.project().scenarios.contains(*activeScenario_)){timelineScene_->addText("Aucun scénario sélectionné");timelineScene_->setSceneRect(0,0,320,75);return;}
     const auto& scenario=service_.project().scenarios.at(*activeScenario_);
     double total=0;for(const auto& segment:scenario.timeline)total+=segment.duration.value;
     const double scale=total>0?std::max(1.0,700.0/total):1.0;
     const auto scenarioResults=Calculator{}.calculateScenarios(service_.project(),activeProfile_);const auto calculated=std::ranges::find_if(scenarioResults,[&](const auto& value){return value.scenario==*activeScenario_;});
-    double maxLoss=0;double threshold=0;if(activeProfile_){const auto& profile=service_.project().profiles.at(*activeProfile_);if(profile.globalLossMax)threshold=profile.globalLossMax->value;}if(calculated!=scenarioResults.end())for(const auto& segment:calculated->segments)maxLoss=std::max(maxLoss,segment.globalLoss.value);const double yMaximum=std::max({1.0,maxLoss,threshold})*1.1;const double graphTop=15,graphBottom=115,blockTop=135;
-    timelineScene_->addLine(0,graphBottom,std::max(700.0,total*scale),graphBottom,QPen(Qt::black));auto* axisLabel=timelineScene_->addText(QString("%1 W").arg(yMaximum,0,'g',4));axisLabel->setPos(0,graphTop-15);
-    if(threshold>0){const double y=graphBottom-(threshold/yMaximum)*(graphBottom-graphTop);auto* line=timelineScene_->addLine(0,y,std::max(700.0,total*scale),y,QPen(Qt::darkYellow,2,Qt::DashLine));line->setToolTip(QString("Seuil global : %1 W").arg(threshold,0,'g',8));}
-    QPainterPath lossPath;bool first=true;double x=0;std::size_t index=0;
+    double x=0;std::size_t index=0;
     for(const auto& segment:scenario.timeline){
         const auto mode=service_.project().modes.find(segment.mode);
         const QString modeName=mode==service_.project().modes.end()?"Mode absent":QString::fromStdString(mode->second.name);
-        ScenarioSegmentResult result;result.mode=segment.mode;result.duration=segment.duration;result.status=AnalysisStatus::Incomplete;if(calculated!=scenarioResults.end()&&index<calculated->segments.size())result=calculated->segments[index];
+        ScenarioSegmentResult result;result.mode=segment.mode;result.duration=segment.duration;result.analysis.status=AnalysisStatus::Incomplete;if(calculated!=scenarioResults.end()&&index<calculated->segments.size())result=calculated->segments[index];
         const double width=std::max(70.0,segment.duration.value*scale);
         QColor color("#b7cfea");
-        if(result.status==AnalysisStatus::Incomplete)color=QColor("#ef9a9a");else if(result.status==AnalysisStatus::Warning)color=QColor("#ffe082");
-        const QString status=result.status==AnalysisStatus::Incomplete?"⛔ Incomplet":result.status==AnalysisStatus::Warning?"⚠ Warning":"Valide";const QString tooltip=QString("%1\nDurée : %2 s\nPuissance : %3 W\nDissipation : %4 W\nÉnergie : %5 J\nStatut : %6").arg(modeName).arg(segment.duration.value,0,'g',8).arg(result.totalSourcePower.value,0,'g',8).arg(result.globalLoss.value,0,'g',8).arg(result.energyJ,0,'g',8).arg(status);
-        auto* block=timelineScene_->addRect(x,blockTop,width,55,QPen(result.status==AnalysisStatus::Incomplete?Qt::red:result.status==AnalysisStatus::Warning?Qt::darkYellow:Qt::darkBlue),QBrush(color));block->setToolTip(tooltip);
-        auto* text=timelineScene_->addText(QString("%1\n%2 s — %3").arg(modeName).arg(segment.duration.value,0,'g',6).arg(status));text->setTextWidth(width-8);text->setPos(x+4,blockTop+3);text->setAcceptedMouseButtons(Qt::NoButton);
-        const double y=graphBottom-(result.globalLoss.value/yMaximum)*(graphBottom-graphTop);if(first){lossPath.moveTo(x,graphBottom);lossPath.lineTo(x,y);first=false;}else lossPath.lineTo(x,y);lossPath.lineTo(x+width,y);block->setToolTip(tooltip);x+=width;++index;
+        if(result.analysis.status==AnalysisStatus::Incomplete)color=QColor("#ef9a9a");else if(result.analysis.status==AnalysisStatus::Warning)color=QColor("#ffe082");
+        const QString status=result.analysis.status==AnalysisStatus::Incomplete?"⛔ Incomplet":result.analysis.status==AnalysisStatus::Warning?"⚠ Warning":"Valide";const QString tooltip=QString("%1\nDurée : %2 s\nPuissance système : %3 W\nÉnergie : %4 J\nStatut : %5").arg(modeName).arg(segment.duration.value,0,'g',8).arg(result.analysis.totalSourcePower.value,0,'g',8).arg(result.energyJ,0,'g',8).arg(status);
+        auto* block=timelineScene_->addRect(x,5,width,55,QPen(result.analysis.status==AnalysisStatus::Incomplete?Qt::red:result.analysis.status==AnalysisStatus::Warning?Qt::darkYellow:Qt::darkBlue),QBrush(color));block->setToolTip(tooltip);
+        auto* text=timelineScene_->addText(QString("%1\n%2 s — %3").arg(modeName).arg(segment.duration.value,0,'g',6).arg(status));text->setTextWidth(width-8);text->setPos(x+4,8);text->setAcceptedMouseButtons(Qt::NoButton);
+        x+=width;++index;
     }
-    auto* curve=timelineScene_->addPath(lossPath,QPen(QColor("#4054a8"),3));curve->setToolTip("Dissipation globale instantanée");timelineScene_->setSceneRect(0,0,std::max(x,320.0),200);
+    timelineScene_->setSceneRect(0,0,std::max(x,320.0),70);
 }
+
+void MainWindow::openPowerAnalysis(){if(!powerAnalysisWindow_)powerAnalysisWindow_=new PowerAnalysisWindow(service_,this);powerAnalysisWindow_->refresh(activeScenario_,activeProfile_);powerAnalysisWindow_->show();powerAnalysisWindow_->raise();powerAnalysisWindow_->activateWindow();}
 
 void MainWindow::selectScenario(int index){if(index<0){activeScenario_.reset();rebuildScenariosPanel();rebuildTimeline();return;}activeScenario_=ScenarioId{scenarioSelector_->itemData(index).toString().toStdString()};rebuildScenariosPanel();rebuildTimeline();}
 

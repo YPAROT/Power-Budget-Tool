@@ -37,17 +37,18 @@ Chaque modification est représentable par une commande réversible. Une command
 
 ### Persistance
 
-La persistance traduit un document versionné vers le modèle et inversement. Elle conserve séparément :
+La persistance traduit un document JSON versionné vers le modèle et inversement. Elle conserve séparément :
 
 - le schéma électrique ;
 - la disposition graphique ;
 - les modes ;
 - les scénarios opérationnels et leurs chronologies ;
+- les réglages de visibilité et de couleur des séries d'analyse ;
 - la version du format.
 
 Le chargeur valide d'abord la syntaxe et les références, puis demande au domaine de valider les règles métier. Une version inconnue ou une référence absente produit un diagnostic et n'ouvre pas un projet partiel silencieusement.
 
-Le choix exact du format et son schéma seront définis dans une ADR avant implémentation. JSON est le choix par défaut envisagé, mais il n'est pas encore contractuel.
+L'export tabulaire produit un classeur XLSX minimal directement en ZIP/OOXML. Cette écriture locale évite une dépendance tierce et reste séparée du calcul métier.
 
 ### Présentation
 
