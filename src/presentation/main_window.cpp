@@ -75,12 +75,13 @@ private:
 
 class ConnectionItem final : public QGraphicsPathItem {
 public:
-    ConnectionItem(const QPainterPath& path, std::function<void(QPointF)> addWaypoint)
-        : QGraphicsPathItem(path), addWaypoint_(std::move(addWaypoint)) {
+    ConnectionItem(const QPainterPath& path, std::function<void(QPointF)> addWaypoint,std::function<void(bool)> selected)
+        : QGraphicsPathItem(path), addWaypoint_(std::move(addWaypoint)),selected_(std::move(selected)) {
         setFlag(ItemIsSelectable);
     }
 
 protected:
+    void mousePressEvent(QGraphicsSceneMouseEvent*event)override{selected_(event->modifiers().testFlag(Qt::ControlModifier));QGraphicsPathItem::mousePressEvent(event);}
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override {
         addWaypoint_(event->scenePos());
         event->accept();
@@ -88,6 +89,7 @@ protected:
 
 private:
     std::function<void(QPointF)> addWaypoint_;
+    std::function<void(bool)> selected_;
 };
 
 class WaypointItem final : public QGraphicsEllipseItem {
@@ -432,9 +434,9 @@ void MainWindow::dropConnection(const PortId& start, const QPointF& position) {
     refreshScene();
 }
 
-void MainWindow::dropProducer(const NetId&id,const QPointF&position){std::optional<PortId>target;for(auto*item:scene_->items(position))if(item->data(1).toString()=="port"&&item->data(2).toString()=="output"){target=PortId{item->data(0).toString().toStdString()};break;}auto result=service_.dropProducer(id,target,{position.x(),position.y()});if(!result.accepted)QMessageBox::warning(this,"Connexion",firstDiagnostic(result));selectedNet_=id;refreshScene();}
+void MainWindow::dropProducer(const NetId&id,const QPointF&position){std::optional<PortId>target;for(auto*item:scene_->items(position))if(item->data(1).toString()=="port"&&item->data(2).toString()=="output"){target=PortId{item->data(0).toString().toStdString()};break;}auto result=service_.dropProducer(id,target,{position.x(),position.y()});if(!result.accepted)QMessageBox::warning(this,"Connexion",firstDiagnostic(result));refreshScene();}
 
-void MainWindow::dropConsumer(const NetId&id,const BranchId&branch,const QPointF&position){std::optional<PortId>target;for(auto*item:scene_->items(position))if(item->data(1).toString()=="port"&&item->data(2).toString()=="input"){target=PortId{item->data(0).toString().toStdString()};break;}auto result=service_.dropConsumer(id,branch,target,{position.x(),position.y()});if(!result.accepted)QMessageBox::warning(this,"Connexion",firstDiagnostic(result));selectedNet_=id;refreshScene();}
+void MainWindow::dropConsumer(const NetId&id,const BranchId&branch,const QPointF&position){std::optional<PortId>target;for(auto*item:scene_->items(position))if(item->data(1).toString()=="port"&&item->data(2).toString()=="input"){target=PortId{item->data(0).toString().toStdString()};break;}auto result=service_.dropConsumer(id,branch,target,{position.x(),position.y()});if(!result.accepted)QMessageBox::warning(this,"Connexion",firstDiagnostic(result));selectedConnection_=branch;refreshScene();}
 
 void MainWindow::updatePosition(const ComponentId& id, double x, double y) {
     service_.mutate([&](Project& project) {
@@ -487,11 +489,11 @@ void MainWindow::refreshScene() {
 
     for (const auto& [netId, net] : service_.project().schematic.nets()) {
         QPointF start;bool danglingProducer=!net.producer;if(net.producer){const auto producer=service_.project().schematic.ports().find(*net.producer);if(producer==service_.project().schematic.ports().end()||!items.contains(producer->second.owner))continue;start=items[producer->second.owner]->sceneBoundingRect().center();start.setX(items[producer->second.owner]->sceneBoundingRect().right());}else{auto layout=service_.project().presentation.nets.find(netId);if(layout==service_.project().presentation.nets.end()||!layout->second.danglingProducer)continue;start={layout->second.danglingProducer->x,layout->second.danglingProducer->y};}
-        if(danglingProducer||(selectedNet_&&*selectedNet_==netId)){auto*handle=new EndpointItem(danglingProducer,[this,netId](QPointF p){dropProducer(netId,p);});handle->setPos(start);handle->setData(0,QString::fromStdString(netId.value()));handle->setData(1,"endpoint");scene_->addItem(handle);}
+        bool railSelected=selectedRail_&&*selectedRail_==netId;
         for (const auto& branch : net.branches) {
             std::vector<Point> waypoints;std::optional<Point> danglingEnd;if(const auto layout=service_.project().presentation.nets.find(netId);layout!=service_.project().presentation.nets.end()){auto bl=layout->second.branches.find(branch.id);if(bl!=layout->second.branches.end()){waypoints=bl->second.waypoints;danglingEnd=bl->second.danglingConsumer;}}
             bool danglingConsumer=!branch.consumer;QPointF end;if(branch.consumer){const auto consumer=service_.project().schematic.ports().find(*branch.consumer);if(consumer==service_.project().schematic.ports().end()||!items.contains(consumer->second.owner))continue;end=items[consumer->second.owner]->sceneBoundingRect().center();end.setX(items[consumer->second.owner]->sceneBoundingRect().left());}else{if(!danglingEnd)continue;end={danglingEnd->x,danglingEnd->y};}
-            if(danglingConsumer||(selectedNet_&&*selectedNet_==netId)){auto branchId=branch.id;auto*handle=new EndpointItem(danglingConsumer,[this,netId,branchId](QPointF p){dropConsumer(netId,branchId,p);});handle->setPos(end);handle->setData(0,QString::fromStdString(netId.value()));handle->setData(1,"endpoint");scene_->addItem(handle);}
+            bool connectionSelected=selectedConnection_&&*selectedConnection_==branch.id;if(danglingProducer||connectionSelected){auto*handle=new EndpointItem(danglingProducer,[this,netId](QPointF p){dropProducer(netId,p);});handle->setPos(start);handle->setData(0,QString::fromStdString(netId.value()));handle->setData(1,"endpoint");scene_->addItem(handle);}if(danglingConsumer||connectionSelected){auto branchId=branch.id;auto*handle=new EndpointItem(danglingConsumer,[this,netId,branchId](QPointF p){dropConsumer(netId,branchId,p);});handle->setPos(end);handle->setData(0,QString::fromStdString(netId.value()));handle->setData(1,"endpoint");scene_->addItem(handle);}
             QPainterPath path(start);
             QPointF cursor = start;
             std::vector<QPointF> targets;
@@ -509,15 +511,15 @@ void MainWindow::refreshScene() {
                 }
             }
             path.lineTo(end);
-            auto* connection = new ConnectionItem(path, [this, netId](QPointF point) {
+            auto branchId=branch.id;auto* connection = new ConnectionItem(path, [this, netId](QPointF point) {
                 addWaypoint(netId, point.x(), point.y());
-            });
-            connection->setPen(QPen(Qt::darkBlue, 3));
-            connection->setData(0, QString::fromStdString(netId.value()));
-            connection->setData(1, "net");
+            },[this,netId,branchId](bool rail){if(rail){selectedRail_=netId;selectedConnection_.reset();}else{selectedConnection_=branchId;selectedRail_.reset();}QTimer::singleShot(0,this,[this]{refreshScene();});});
+            connection->setPen(QPen(railSelected?Qt::darkMagenta:Qt::darkBlue,railSelected?5:3));
+            connection->setData(0, QString::fromStdString(branch.id.value()));
+            connection->setData(1, "connection");connection->setData(3,QString::fromStdString(netId.value()));
             connection->setZValue(-1);
             scene_->addItem(connection);
-            if(selectedNet_&&*selectedNet_==netId)connection->setSelected(true);
+            if(connectionSelected)connection->setSelected(true);
         }
     }
 
@@ -538,8 +540,7 @@ void MainWindow::refreshScene() {
 
 void MainWindow::updateInspectorFromSelection() {
     const auto selected = scene_->selectedItems();
-    for(auto*item:selected)if(item->data(1).toString()=="net"){auto id=NetId{item->data(0).toString().toStdString()};if(!selectedNet_||*selectedNet_!=id){selectedNet_=id;QTimer::singleShot(0,this,[this]{refreshScene();});}clearInspector();return;}
-    selectedNet_.reset();
+    for(auto*item:selected)if(item->data(1).toString()=="connection"){selectedConnection_=BranchId{item->data(0).toString().toStdString()};clearInspector();return;}
     if (selected.size() != 1 || selected.front()->data(1).toString() != "component") {
         clearInspector();
         return;

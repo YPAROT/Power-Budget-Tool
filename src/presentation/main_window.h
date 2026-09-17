@@ -72,7 +72,8 @@ private:
     QPushButton* deleteModeButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
     std::optional<domain::ModeId> activeMode_;
-    std::optional<domain::NetId> selectedNet_;
+    std::optional<domain::BranchId> selectedConnection_;
+    std::optional<domain::NetId> selectedRail_;
     QString currentFile_;
     int placementIndex_{};
 };
