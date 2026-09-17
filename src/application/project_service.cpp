@@ -57,6 +57,8 @@ OperationResult ProjectService::addComponent(Component component, Point position
     });
 }
 
+OperationResult ProjectService::deleteComponent(const ComponentId& id){return mutate([&](Project& project){if(!project.schematic.components().contains(id))return OperationResult{false,{error("component.missing","Composant absent",id.value())}};std::vector<ConnectionId> removedConnections;for(const auto&[railId,rail]:project.schematic.nets()){(void)railId;for(const auto& connection:rail.connections){auto belongs=[&](const std::optional<PortId>& endpoint){return endpoint&&project.schematic.ports().at(*endpoint).owner==id;};if(belongs(connection.endpointA)||belongs(connection.endpointB))removedConnections.push_back(connection.id);}}auto result=project.schematic.removeComponent(id);if(!result.accepted)return result;project.presentation.components.erase(id);for(auto connectionId:removedConnections)project.presentation.connections.erase(connectionId);for(auto&[modeId,mode]:project.modes){(void)modeId;mode.states.erase(id);}for(auto&[profileId,profile]:project.profiles){(void)profileId;profile.sourceCurrentMax.erase(id);profile.sourcePowerMax.erase(id);profile.componentLossMax.erase(id);}auto modeValidation=validateModes(project);if(!modeValidation.accepted)return modeValidation;return validateProfiles(project);});}
+
 OperationResult ProjectService::addConnection(Net net, const PortId& producer, const PortId& consumer) {
     return mutate([net = std::move(net), producer, consumer](Project& project) {
         const auto id = net.id;

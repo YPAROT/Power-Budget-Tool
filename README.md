@@ -88,6 +88,8 @@ Le panneau « Profils d'analyse » permet d'activer un jeu de seuils sans modifi
 
 Les conteneurs regroupent explicitement des composants et peuvent former une hiérarchie sans cycle. Leur cadre s'ajuste automatiquement à leurs descendants avec une marge configurable et affiche leurs puissances agrégées. Basculer un conteneur OFF ou ON applique le même état à tous ses descendants dans l'état nominal ou dans le mode actuellement sélectionné ; l'opération complète est annulable en une fois.
 
+Un composant sélectionné peut être supprimé avec l'action « Supprimer ». La commande retire atomiquement ses ports, ses connexions, les rails devenus vides, ses états dans les modes, son appartenance aux conteneurs, ses seuils d'analyse et ses données graphiques. L'ensemble peut être annulé ou rétabli en une seule opération.
+
 La sauvegarde `.pbt.json` version majeure 3 conserve séparément les rails, les connexions identifiées, leur disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. Les formats de développement majeurs 1 et 2 ne sont pas compatibles.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.

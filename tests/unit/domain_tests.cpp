@@ -16,6 +16,7 @@ private slots:
     void rejectsInvalidScenario();
     void rejectsInvalidProfile();
     void rejectsContainerCycle();
+    void removesComponentConnectionsAndEmptyRails();
 };
 static void join(Project& p,const NetId& rail,const PortId& a,const PortId& b){QVERIFY(p.schematic.addConnection(rail,{newId<ConnectionTag>(),a,b}).accepted);}
 static Project chain(Component converter,VoltageV sourceVoltage,PowerW loadPower){Project p;p.name="test";auto source=makeSource("source",sourceVoltage);auto load=makeLoad("load",loadPower);auto n1=makeNet("input"),n2=makeNet("output");auto so=*source.output,ci=*converter.input,co=*converter.output,li=*load.input;p.schematic.addComponent(source);p.schematic.addComponent(converter);p.schematic.addComponent(load);p.schematic.addNet(n1);p.schematic.addNet(n2);join(p,n1.id,so,ci);join(p,n2.id,li,co);return p;}
@@ -31,5 +32,6 @@ void DomainTests::connectionDirectionComesFromPorts(){Project p;auto source=make
 void DomainTests::rejectsInvalidScenario(){Project p;auto scenarioId=newId<ScenarioTag>();p.scenarios[scenarioId]={scenarioId,"Invalid",0.5,{{newId<ModeTag>(),{0}}}};QVERIFY(!validateScenarios(p).accepted);auto results=Calculator{}.calculateScenarios(p);QCOMPARE(results.size(),size_t(1));QCOMPARE(results.front().status,AnalysisStatus::Incomplete);QCOMPARE(results.front().nominalEnergyJ,0.0);}
 void DomainTests::rejectsInvalidProfile(){Project p;auto profileId=newId<ProfileTag>();AnalysisProfile profile{profileId,"Invalid"};profile.globalLossMax=PowerW{-1};p.profiles[profileId]=profile;QVERIFY(!validateProfiles(p).accepted);QCOMPARE(Calculator{}.calculate(p,std::nullopt,profileId).status,AnalysisStatus::Incomplete);}
 void DomainTests::rejectsContainerCycle(){Project p;auto first=Container{newId<ContainerTag>(),"First"},second=Container{newId<ContainerTag>(),"Second"};auto firstId=first.id,secondId=second.id;QVERIFY(p.schematic.addContainer(first).accepted);second.parent=firstId;QVERIFY(p.schematic.addContainer(second).accepted);first.parent=secondId;QVERIFY(!p.schematic.updateContainer(first).accepted);}
+void DomainTests::removesComponentConnectionsAndEmptyRails(){Project p;auto source=makeSource("S",{12}),load=makeLoad("L",{2});auto sourceId=source.id,loadId=load.id;auto rail=makeNet("rail");p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(rail);join(p,rail.id,*source.output,*load.input);Container container{newId<ContainerTag>(),"Box",{}, {loadId}};auto containerId=container.id;p.schematic.addContainer(container);QVERIFY(p.schematic.removeComponent(loadId).accepted);QVERIFY(!p.schematic.components().contains(loadId));QVERIFY(p.schematic.nets().empty());QVERIFY(p.schematic.containers().at(containerId).components.empty());QVERIFY(!p.schematic.removeComponent(loadId).accepted);QVERIFY(p.schematic.components().contains(sourceId));}
 QTEST_APPLESS_MAIN(DomainTests)
 #include "domain_tests.moc"

@@ -409,13 +409,14 @@ void MainWindow::deleteSelection() {
     }
     const auto kind = selected.front()->data(1).toString();
     const auto connectionId = ConnectionId{selected.front()->data(0).toString().toStdString()};
+    if(kind=="component"){auto componentId=ComponentId{selected.front()->data(0).toString().toStdString()};int connections=0;for(const auto&[railId,rail]:service_.project().schematic.nets()){(void)railId;for(const auto& connection:rail.connections)for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint&&service_.project().schematic.ports().at(*endpoint).owner==componentId){++connections;break;}}const auto answer=QMessageBox::question(this,"Supprimer le composant",QString("Supprimer ce composant et %1 connexion(s) associée(s) ?").arg(connections));if(answer!=QMessageBox::Yes)return;auto result=service_.deleteComponent(componentId);if(!result.accepted)QMessageBox::warning(this,"Composant",firstDiagnostic(result));else if(inspectedComponent_==componentId)inspectedComponent_.reset();refreshScene();return;}
     if (kind == "waypoint") {
         deleteWaypoint(connectionId, selected.front()->data(2).toInt());
         return;
     }
     if(kind=="container"){activeContainer_=ContainerId{selected.front()->data(0).toString().toStdString()};deleteContainer();return;}
     if (kind != "connection") {
-        QMessageBox::information(this, "Supprimer", "La suppression des composants sera ajoutée séparément.");
+        QMessageBox::information(this, "Supprimer", "Cet élément ne peut pas être supprimé ici.");
         return;
     }
     const auto answer = QMessageBox::question(this, "Supprimer le rail",

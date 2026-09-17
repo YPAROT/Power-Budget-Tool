@@ -22,6 +22,7 @@ public:
     void replaceProject(domain::Project);
     domain::OperationResult mutate(const std::function<domain::OperationResult(domain::Project&)>&);
     domain::OperationResult addComponent(domain::Component, domain::Point position);
+    domain::OperationResult deleteComponent(const domain::ComponentId&);
     domain::OperationResult addConnection(domain::Net, const domain::PortId& producer,
                                           const domain::PortId& consumer);
     domain::OperationResult deleteNet(const domain::NetId&);
