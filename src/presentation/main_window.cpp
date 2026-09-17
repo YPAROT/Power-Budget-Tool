@@ -3,6 +3,7 @@
 #include "persistence/json_project_store.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -13,6 +14,7 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
+#include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -21,8 +23,12 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 #include <functional>
 #include <map>
@@ -35,8 +41,8 @@ using namespace domain;
 
 class ComponentItem final : public QGraphicsRectItem {
 public:
-    explicit ComponentItem(std::function<void(QPointF)> moved)
-        : QGraphicsRectItem(0, 0, 150, 78), moved_(std::move(moved)) {
+    ComponentItem(std::function<void(QPointF)> moved, std::function<void()> toggled)
+        : QGraphicsRectItem(0, 0, 150, 78), moved_(std::move(moved)), toggled_(std::move(toggled)) {
         setFlags(ItemIsMovable | ItemIsSelectable);
     }
 
@@ -53,8 +59,14 @@ protected:
         }
     }
 
+    void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override {
+        QGraphicsRectItem::mouseDoubleClickEvent(event);
+        toggled_();
+    }
+
 private:
     std::function<void(QPointF)> moved_;
+    std::function<void()> toggled_;
     QPointF dragStart_;
 };
 
@@ -140,6 +152,38 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     inspectorDock->setWidget(inspector);
     addDockWidget(Qt::RightDockWidgetArea, inspectorDock);
     connect(applyButton_, &QPushButton::clicked, this, [this] { applyInspector(); });
+
+    auto* modesDock = new QDockWidget("Modes", this);
+    auto* modesWidget = new QWidget(modesDock);
+    auto* modesLayout = new QVBoxLayout(modesWidget);
+    modeSelector_ = new QComboBox(modesWidget);
+    auto* modeButtons = new QHBoxLayout;
+    auto* createModeButton = new QPushButton("Créer", modesWidget);
+    renameModeButton_ = new QPushButton("Renommer", modesWidget);
+    deleteModeButton_ = new QPushButton("Supprimer", modesWidget);
+    modeButtons->addWidget(createModeButton);
+    modeButtons->addWidget(renameModeButton_);
+    modeButtons->addWidget(deleteModeButton_);
+    modeTable_ = new QTableWidget(0, 2, modesWidget);
+    modeTable_->setHorizontalHeaderLabels({"Composant", "ON"});
+    modeTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    modeTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    modesLayout->addWidget(modeSelector_);
+    modesLayout->addLayout(modeButtons);
+    modesLayout->addWidget(modeTable_);
+    modesDock->setWidget(modesWidget);
+    addDockWidget(Qt::LeftDockWidgetArea, modesDock);
+    connect(modeSelector_, &QComboBox::currentIndexChanged, this, [this](int index) { selectMode(index); });
+    connect(createModeButton, &QPushButton::clicked, this, [this] { createMode(); });
+    connect(renameModeButton_, &QPushButton::clicked, this, [this] { renameMode(); });
+    connect(deleteModeButton_, &QPushButton::clicked, this, [this] { deleteMode(); });
+    connect(modeTable_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
+        if (item->column() != 1) return;
+        const auto id = ComponentId{item->data(Qt::UserRole).toString().toStdString()};
+        const auto result = service_.setComponentEnabled(id, item->checkState() == Qt::Checked, activeMode_);
+        if (!result.accepted) QMessageBox::warning(this, "Modes", firstDiagnostic(result));
+        refreshScene();
+    });
     clearInspector();
     refreshScene();
 }
@@ -151,12 +195,7 @@ void MainWindow::addSource() {
     const auto voltage = QInputDialog::getDouble(this, "Source", "Tension (V)", 28, -10000, 10000, 3, &ok);
     if (!ok || voltage == 0) return;
     auto component = makeSource(name.toStdString(), {voltage});
-    const auto id = component.id;
-    service_.mutate([&](Project& project) {
-        auto result = project.schematic.addComponent(component);
-        if (result.accepted) project.presentation.components[id] = {{40.0 + placementIndex_ * 20.0, 80.0}};
-        return result;
-    });
+    service_.addComponent(std::move(component), {40.0 + placementIndex_ * 20.0, 80.0});
     ++placementIndex_;
     refreshScene();
 }
@@ -168,12 +207,7 @@ void MainWindow::addLoad() {
     const auto power = QInputDialog::getDouble(this, "Charge", "Puissance (W)", 1, 0, 1e9, 3, &ok);
     if (!ok) return;
     auto component = makeLoad(name.toStdString(), {power});
-    const auto id = component.id;
-    service_.mutate([&](Project& project) {
-        auto result = project.schematic.addComponent(component);
-        if (result.accepted) project.presentation.components[id] = {{400.0 + placementIndex_ * 20.0, 80.0}};
-        return result;
-    });
+    service_.addComponent(std::move(component), {400.0 + placementIndex_ * 20.0, 80.0});
     ++placementIndex_;
     refreshScene();
 }
@@ -185,12 +219,7 @@ void MainWindow::addLinear() {
     const auto voltage = QInputDialog::getDouble(this, "Convertisseur linéaire", "Tension de sortie (V)", 5, -10000, 10000, 3, &ok);
     if (!ok || voltage == 0) return;
     auto component = makeLinearConverter(name.toStdString(), {voltage});
-    const auto id = component.id;
-    service_.mutate([&](Project& project) {
-        auto result = project.schematic.addComponent(component);
-        if (result.accepted) project.presentation.components[id] = {{220.0 + placementIndex_ * 20.0, 180.0}};
-        return result;
-    });
+    service_.addComponent(std::move(component), {220.0 + placementIndex_ * 20.0, 180.0});
     ++placementIndex_;
     refreshScene();
 }
@@ -204,12 +233,7 @@ void MainWindow::addFixedEfficiency() {
     const auto efficiency = QInputDialog::getDouble(this, "Convertisseur à rendement", "Rendement (%)", 90, 0.01, 100, 2, &ok);
     if (!ok) return;
     auto component = makeFixedEfficiencyConverter(name.toStdString(), {voltage}, {efficiency / 100.0});
-    const auto id = component.id;
-    service_.mutate([&](Project& project) {
-        auto result = project.schematic.addComponent(component);
-        if (result.accepted) project.presentation.components[id] = {{220.0 + placementIndex_ * 20.0, 280.0}};
-        return result;
-    });
+    service_.addComponent(std::move(component), {220.0 + placementIndex_ * 20.0, 280.0});
     ++placementIndex_;
     refreshScene();
 }
@@ -224,12 +248,7 @@ void MainWindow::addEfficiencyCurve() {
     if (!ok) return;
     std::vector<EfficiencyPoint> curve{{{0}, {efficiency / 100.0}}, {{100}, {efficiency / 100.0}}};
     auto component = makeEfficiencyCurveConverter(name.toStdString(), {voltage}, std::move(curve));
-    const auto id = component.id;
-    service_.mutate([&](Project& project) {
-        auto result = project.schematic.addComponent(component);
-        if (result.accepted) project.presentation.components[id] = {{220.0 + placementIndex_ * 20.0, 380.0}};
-        return result;
-    });
+    service_.addComponent(std::move(component), {220.0 + placementIndex_ * 20.0, 380.0});
     ++placementIndex_;
     refreshScene();
 }
@@ -278,9 +297,10 @@ void MainWindow::updatePosition(const ComponentId& id, double x, double y) {
 }
 
 void MainWindow::refreshScene() {
+    if (activeMode_ && !service_.project().modes.contains(*activeMode_)) activeMode_.reset();
     const auto selectedId = inspectedComponent_;
     scene_->clear();
-    const auto result = service_.analyze();
+    const auto result = service_.analyze(activeMode_);
     std::map<ComponentId, QGraphicsItem*> items;
     for (const auto& [id, component] : service_.project().schematic.components()) {
         const auto componentResult = result.components.at(id);
@@ -288,9 +308,9 @@ void MainWindow::refreshScene() {
         const QColor color = state == EntityState::Off ? QColor("#dddddd")
             : state == EntityState::Unpowered ? QColor("#ffd6d6")
             : state == EntityState::Error ? QColor("#ffaaaa") : QColor("#dceeff");
-        auto* item = new ComponentItem([this, id](QPointF position) {
-            updatePosition(id, position.x(), position.y());
-        });
+        auto* item = new ComponentItem(
+            [this, id](QPointF position) { updatePosition(id, position.x(), position.y()); },
+            [this, id] { toggleComponent(id); });
         item->setPen(QPen(state == EntityState::Error ? Qt::red : Qt::black, 2));
         item->setBrush(color);
         item->setData(0, QString::fromStdString(id.value()));
@@ -351,6 +371,7 @@ void MainWindow::refreshScene() {
                          .arg(status)
                          .arg(result.totalSourcePower.value)
                          .arg(result.globalLoss.value));
+    rebuildModesPanel();
 }
 
 void MainWindow::updateInspectorFromSelection() {
@@ -372,7 +393,11 @@ void MainWindow::showComponentInInspector(const ComponentId& id) {
     const auto& value = component->second;
     inspectorTitle_->setText(componentTypeName(value.spec));
     nameEdit_->setText(QString::fromStdString(value.name));
-    enabledEdit_->setChecked(value.enabled);
+    const bool contextualEnabled = activeMode_
+        ? service_.project().modes.at(*activeMode_).states.at(id)
+        : value.enabled;
+    enabledEdit_->setText(activeMode_ ? "Actif dans ce mode" : "Actif par défaut");
+    enabledEdit_->setChecked(contextualEnabled);
     primaryEdit_->setRange(-1.0e9, 1.0e9);
     secondaryEdit_->setRange(-1.0e9, 1.0e9);
     secondaryLabel_->show();
@@ -418,6 +443,7 @@ void MainWindow::clearInspector() {
     inspectorTitle_->setText("Aucun composant sélectionné");
     nameEdit_->clear();
     enabledEdit_->setChecked(false);
+    enabledEdit_->setText(activeMode_ ? "Actif dans ce mode" : "Actif par défaut");
     primaryLabel_->setText("Paramètre");
     primaryEdit_->setValue(0);
     secondaryLabel_->hide();
@@ -435,7 +461,7 @@ void MainWindow::applyInspector() {
     if (found == service_.project().schematic.components().end()) return;
     auto component = found->second;
     component.name = nameEdit_->text().toStdString();
-    component.enabled = enabledEdit_->isChecked();
+    if (!activeMode_) component.enabled = enabledEdit_->isChecked();
     std::visit([&](auto& spec) {
         using T = std::decay_t<decltype(spec)>;
         if constexpr (std::is_same_v<T, ConstantPowerLoadSpec>) {
@@ -447,11 +473,111 @@ void MainWindow::applyInspector() {
             }
         }
     }, component.spec);
-    const auto result = service_.updateComponent(std::move(component));
+    const auto result = service_.updateComponent(std::move(component), activeMode_, enabledEdit_->isChecked());
     if (!result.accepted) {
         QMessageBox::warning(this, "Propriétés", firstDiagnostic(result));
         return;
     }
+    refreshScene();
+}
+
+void MainWindow::rebuildModesPanel() {
+    const QSignalBlocker selectorBlocker(modeSelector_);
+    const QSignalBlocker tableBlocker(modeTable_);
+    modeSelector_->clear();
+    modeSelector_->addItem("État nominal", QString{});
+    int selectedIndex = 0;
+    for (const auto& [id, mode] : service_.project().modes) {
+        modeSelector_->addItem(QString::fromStdString(mode.name), QString::fromStdString(id.value()));
+        if (activeMode_ && id == *activeMode_) selectedIndex = modeSelector_->count() - 1;
+    }
+    modeSelector_->setCurrentIndex(selectedIndex);
+    renameModeButton_->setEnabled(activeMode_.has_value());
+    deleteModeButton_->setEnabled(activeMode_.has_value());
+
+    modeTable_->setRowCount(0);
+    for (const auto& [id, component] : service_.project().schematic.components()) {
+        const auto row = modeTable_->rowCount();
+        modeTable_->insertRow(row);
+        auto* name = new QTableWidgetItem(QString("%1 — %2")
+                                              .arg(QString::fromStdString(component.name),
+                                                   componentTypeName(component.spec)));
+        name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+        auto* state = new QTableWidgetItem;
+        state->setFlags((state->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
+        state->setData(Qt::UserRole, QString::fromStdString(id.value()));
+        const bool enabled = activeMode_
+            ? service_.project().modes.at(*activeMode_).states.at(id)
+            : component.enabled;
+        state->setCheckState(enabled ? Qt::Checked : Qt::Unchecked);
+        modeTable_->setItem(row, 0, name);
+        modeTable_->setItem(row, 1, state);
+    }
+}
+
+void MainWindow::selectMode(int index) {
+    if (index < 0) return;
+    const auto id = modeSelector_->itemData(index).toString();
+    activeMode_ = id.isEmpty() ? std::optional<ModeId>{}
+                               : std::optional<ModeId>{ModeId{id.toStdString()}};
+    refreshScene();
+}
+
+void MainWindow::createMode() {
+    bool accepted = false;
+    const auto name = QInputDialog::getText(this, "Nouveau mode", "Nom", QLineEdit::Normal,
+                                            "Nouveau mode", &accepted);
+    if (!accepted) return;
+    const auto id = newId<ModeTag>();
+    const auto result = service_.createMode(id, name.toStdString(), activeMode_);
+    if (!result.accepted) {
+        QMessageBox::warning(this, "Modes", firstDiagnostic(result));
+        return;
+    }
+    activeMode_ = id;
+    refreshScene();
+}
+
+void MainWindow::renameMode() {
+    if (!activeMode_) return;
+    const auto& current = service_.project().modes.at(*activeMode_);
+    bool accepted = false;
+    const auto name = QInputDialog::getText(this, "Renommer le mode", "Nom", QLineEdit::Normal,
+                                            QString::fromStdString(current.name), &accepted);
+    if (!accepted) return;
+    const auto result = service_.renameMode(*activeMode_, name.toStdString());
+    if (!result.accepted) QMessageBox::warning(this, "Modes", firstDiagnostic(result));
+    refreshScene();
+}
+
+void MainWindow::deleteMode() {
+    if (!activeMode_) return;
+    const auto id = *activeMode_;
+    auto result = service_.deleteMode(id, false);
+    if (!result.accepted && !result.diagnostics.empty() &&
+        result.diagnostics.front().code == "mode.referenced") {
+        const auto answer = QMessageBox::warning(
+            this, "Supprimer le mode",
+            "Ce mode est utilisé par un ou plusieurs scénarios. Supprimer également ces scénarios ?",
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) return;
+        result = service_.deleteMode(id, true);
+    }
+    if (!result.accepted) {
+        QMessageBox::warning(this, "Modes", firstDiagnostic(result));
+        return;
+    }
+    activeMode_.reset();
+    refreshScene();
+}
+
+void MainWindow::toggleComponent(const ComponentId& id) {
+    const auto& component = service_.project().schematic.components().at(id);
+    const bool current = activeMode_
+        ? service_.project().modes.at(*activeMode_).states.at(id)
+        : component.enabled;
+    const auto result = service_.setComponentEnabled(id, !current, activeMode_);
+    if (!result.accepted) QMessageBox::warning(this, "Modes", firstDiagnostic(result));
     refreshScene();
 }
 

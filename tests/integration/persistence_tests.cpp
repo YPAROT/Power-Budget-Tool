@@ -9,6 +9,7 @@ private slots:
     void roundTrip();
     void rejectsFutureMajor();
     void autosaveLifecycle();
+    void rejectsIncompleteMode();
 };
 static Project sample(){
     Project p;
@@ -61,5 +62,6 @@ void PersistenceTests::roundTrip(){
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 void PersistenceTests::autosaveLifecycle(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");QString e;QVERIFY(JsonProjectStore::saveAutosave(sample(),path,&e));QVERIFY(JsonProjectStore::hasAutosave(path));QVERIFY(JsonProjectStore::discardAutosave(path));QVERIFY(!JsonProjectStore::hasAutosave(path));}
+void PersistenceTests::rejectsIncompleteMode(){QTemporaryDir d;auto path=d.filePath("incomplete.pbt.json");auto p=sample();p.modes.begin()->second.states.clear();QString error;QVERIFY(JsonProjectStore::save(p,path,&error));auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 QTEST_APPLESS_MAIN(PersistenceTests)
 #include "persistence_tests.moc"

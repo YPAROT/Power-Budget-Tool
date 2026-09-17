@@ -7,12 +7,14 @@
 #include <optional>
 
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QGraphicsScene;
 class QGraphicsView;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QTableWidget;
 
 namespace pbt::presentation {
 
@@ -36,6 +38,12 @@ private:
     void showComponentInInspector(const domain::ComponentId&);
     void clearInspector();
     void applyInspector();
+    void rebuildModesPanel();
+    void selectMode(int index);
+    void createMode();
+    void renameMode();
+    void deleteMode();
+    void toggleComponent(const domain::ComponentId&);
 
     application::ProjectService service_;
     QGraphicsScene* scene_{};
@@ -50,7 +58,12 @@ private:
     QDoubleSpinBox* secondaryEdit_{};
     QLabel* inspectorHint_{};
     QPushButton* applyButton_{};
+    QComboBox* modeSelector_{};
+    QTableWidget* modeTable_{};
+    QPushButton* renameModeButton_{};
+    QPushButton* deleteModeButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
+    std::optional<domain::ModeId> activeMode_;
     QString currentFile_;
     int placementIndex_{};
 };

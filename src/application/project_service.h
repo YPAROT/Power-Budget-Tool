@@ -1,5 +1,46 @@
 #pragma once
+
 #include "domain/calculator.h"
+
 #include <functional>
 #include <memory>
-namespace pbt::application {class Command{public:virtual~Command()=default;virtual domain::OperationResult apply(domain::Project&)=0;virtual void undo(domain::Project&)=0;};class ProjectService{domain::Project project_;std::vector<std::unique_ptr<Command>>undo_,redo_;public:domain::Project const&project()const{return project_;}domain::Project& bootstrapProject(){return project_;}void replaceProject(domain::Project);domain::OperationResult mutate(const std::function<domain::OperationResult(domain::Project&)>&);domain::OperationResult updateComponent(domain::Component);domain::OperationResult execute(std::unique_ptr<Command>);bool undo();bool redo();domain::AnalysisResult analyze(std::optional<domain::ModeId> = std::nullopt,std::optional<domain::ProfileId> = std::nullopt)const;};}
+
+namespace pbt::application {
+
+class Command {
+public:
+    virtual ~Command() = default;
+    virtual domain::OperationResult apply(domain::Project&) = 0;
+    virtual void undo(domain::Project&) = 0;
+};
+
+class ProjectService {
+public:
+    const domain::Project& project() const { return project_; }
+    domain::Project& bootstrapProject() { return project_; }
+
+    void replaceProject(domain::Project);
+    domain::OperationResult mutate(const std::function<domain::OperationResult(domain::Project&)>&);
+    domain::OperationResult addComponent(domain::Component, domain::Point position);
+    domain::OperationResult updateComponent(domain::Component,
+                                            std::optional<domain::ModeId> mode = std::nullopt,
+                                            std::optional<bool> contextualEnabled = std::nullopt);
+    domain::OperationResult createMode(domain::ModeId, std::string name,
+                                       std::optional<domain::ModeId> sourceMode = std::nullopt);
+    domain::OperationResult renameMode(const domain::ModeId&, std::string name);
+    domain::OperationResult setComponentEnabled(const domain::ComponentId&, bool,
+                                                std::optional<domain::ModeId> = std::nullopt);
+    domain::OperationResult deleteMode(const domain::ModeId&, bool deleteReferencingScenarios = false);
+    domain::OperationResult execute(std::unique_ptr<Command>);
+    bool undo();
+    bool redo();
+    domain::AnalysisResult analyze(std::optional<domain::ModeId> = std::nullopt,
+                                   std::optional<domain::ProfileId> = std::nullopt) const;
+
+private:
+    domain::Project project_;
+    std::vector<std::unique_ptr<Command>> undo_;
+    std::vector<std::unique_ptr<Command>> redo_;
+};
+
+} // namespace pbt::application

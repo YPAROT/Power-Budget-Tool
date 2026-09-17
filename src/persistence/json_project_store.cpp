@@ -366,6 +366,11 @@ LoadResult loadProject(const QJsonObject& root) {
         project.presentation.nets[NetId{it.key().toStdString()}] = std::move(layout);
     }
 
+    const auto modeValidation = validateModes(project);
+    if (!modeValidation.accepted) {
+        return {{}, QString::fromStdString(modeValidation.diagnostics.front().message)};
+    }
+
     return {std::move(project), {}};
 }
 

@@ -1,2 +1,197 @@
 #include "application/project_service.h"
-namespace pbt::application {namespace{class StateCommand final:public Command{domain::Project before_,after_;public:StateCommand(domain::Project a,domain::Project b):before_(std::move(a)),after_(std::move(b)){}domain::OperationResult apply(domain::Project&p)override{p=after_;return{};}void undo(domain::Project&p)override{p=before_;}};}void ProjectService::replaceProject(domain::Project p){project_=std::move(p);undo_.clear();redo_.clear();}domain::OperationResult ProjectService::mutate(const std::function<domain::OperationResult(domain::Project&)>&f){auto next=project_;auto r=f(next);if(!r.accepted)return r;return execute(std::make_unique<StateCommand>(project_,std::move(next)));}domain::OperationResult ProjectService::updateComponent(domain::Component component){return mutate([component=std::move(component)](domain::Project&p){return p.schematic.updateComponent(component);});}domain::OperationResult ProjectService::execute(std::unique_ptr<Command>c){auto r=c->apply(project_);if(r.accepted){undo_.push_back(std::move(c));redo_.clear();}return r;}bool ProjectService::undo(){if(undo_.empty())return false;auto c=std::move(undo_.back());undo_.pop_back();c->undo(project_);redo_.push_back(std::move(c));return true;}bool ProjectService::redo(){if(redo_.empty())return false;auto c=std::move(redo_.back());redo_.pop_back();auto r=c->apply(project_);if(!r.accepted)return false;undo_.push_back(std::move(c));return true;}domain::AnalysisResult ProjectService::analyze(std::optional<domain::ModeId>m,std::optional<domain::ProfileId>p)const{return domain::Calculator{}.calculate(project_,m,p);}}
+
+#include <algorithm>
+
+namespace pbt::application {
+namespace {
+
+using namespace domain;
+
+Diagnostic error(std::string code, std::string message, std::string entity = {}) {
+    return {std::move(code), Severity::Error, std::move(message), std::move(entity)};
+}
+
+class StateCommand final : public Command {
+public:
+    StateCommand(Project before, Project after)
+        : before_(std::move(before)), after_(std::move(after)) {}
+
+    OperationResult apply(Project& project) override {
+        project = after_;
+        return {};
+    }
+
+    void undo(Project& project) override { project = before_; }
+
+private:
+    Project before_;
+    Project after_;
+};
+
+} // namespace
+
+void ProjectService::replaceProject(Project project) {
+    project_ = std::move(project);
+    undo_.clear();
+    redo_.clear();
+}
+
+OperationResult ProjectService::mutate(const std::function<OperationResult(Project&)>& mutation) {
+    auto next = project_;
+    auto result = mutation(next);
+    if (!result.accepted) return result;
+    return execute(std::make_unique<StateCommand>(project_, std::move(next)));
+}
+
+OperationResult ProjectService::addComponent(Component component, Point position) {
+    return mutate([component = std::move(component), position](Project& project) {
+        const auto id = component.id;
+        auto result = project.schematic.addComponent(component);
+        if (!result.accepted) return result;
+        project.presentation.components[id] = {position};
+        for (auto& [modeId, mode] : project.modes) {
+            (void)modeId;
+            mode.states[id] = true;
+        }
+        return validateModes(project);
+    });
+}
+
+OperationResult ProjectService::updateComponent(Component component, std::optional<ModeId> modeId,
+                                                std::optional<bool> contextualEnabled) {
+    return mutate([component = std::move(component), modeId, contextualEnabled](Project& project) mutable {
+        const auto current = project.schematic.components().find(component.id);
+        if (current == project.schematic.components().end()) {
+            return OperationResult{false, {error("component.missing", "Composant absent", component.id.value())}};
+        }
+        if (modeId) {
+            const auto mode = project.modes.find(*modeId);
+            if (mode == project.modes.end()) {
+                return OperationResult{false, {error("mode.missing", "Mode absent", modeId->value())}};
+            }
+            if (!mode->second.states.contains(component.id)) {
+                return OperationResult{false, {error("mode.incomplete", "État de composant absent du mode", modeId->value())}};
+            }
+            component.enabled = current->second.enabled;
+        } else if (contextualEnabled) {
+            component.enabled = *contextualEnabled;
+        }
+        auto result = project.schematic.updateComponent(component);
+        if (!result.accepted) return result;
+        if (modeId && contextualEnabled) project.modes.at(*modeId).states[component.id] = *contextualEnabled;
+        return validateModes(project);
+    });
+}
+
+OperationResult ProjectService::createMode(ModeId id, std::string name, std::optional<ModeId> sourceMode) {
+    return mutate([id = std::move(id), name = std::move(name), sourceMode](Project& project) {
+        if (id.empty() || project.modes.contains(id)) {
+            return OperationResult{false, {error("mode.id", "Identifiant de mode invalide", id.value())}};
+        }
+        OperatingMode mode{id, std::move(name)};
+        if (sourceMode) {
+            const auto source = project.modes.find(*sourceMode);
+            if (source == project.modes.end()) {
+                return OperationResult{false, {error("mode.missing", "Mode source absent", sourceMode->value())}};
+            }
+            mode.states = source->second.states;
+        } else {
+            for (const auto& [componentId, component] : project.schematic.components()) {
+                mode.states[componentId] = component.enabled;
+            }
+        }
+        project.modes.emplace(id, std::move(mode));
+        return validateModes(project);
+    });
+}
+
+OperationResult ProjectService::renameMode(const ModeId& id, std::string name) {
+    return mutate([&](Project& project) {
+        const auto mode = project.modes.find(id);
+        if (mode == project.modes.end()) {
+            return OperationResult{false, {error("mode.missing", "Mode absent", id.value())}};
+        }
+        mode->second.name = std::move(name);
+        return OperationResult{};
+    });
+}
+
+OperationResult ProjectService::setComponentEnabled(const ComponentId& componentId, bool enabled,
+                                                     std::optional<ModeId> modeId) {
+    return mutate([&](Project& project) {
+        const auto component = project.schematic.components().find(componentId);
+        if (component == project.schematic.components().end()) {
+            return OperationResult{false, {error("component.missing", "Composant absent", componentId.value())}};
+        }
+        if (!modeId) {
+            auto updated = component->second;
+            updated.enabled = enabled;
+            return project.schematic.updateComponent(std::move(updated));
+        }
+        const auto mode = project.modes.find(*modeId);
+        if (mode == project.modes.end()) {
+            return OperationResult{false, {error("mode.missing", "Mode absent", modeId->value())}};
+        }
+        if (!mode->second.states.contains(componentId)) {
+            return OperationResult{false, {error("mode.incomplete", "État de composant absent du mode", modeId->value())}};
+        }
+        mode->second.states[componentId] = enabled;
+        return validateModes(project);
+    });
+}
+
+OperationResult ProjectService::deleteMode(const ModeId& id, bool deleteReferencingScenarios) {
+    return mutate([&](Project& project) {
+        if (!project.modes.contains(id)) {
+            return OperationResult{false, {error("mode.missing", "Mode absent", id.value())}};
+        }
+        std::vector<ScenarioId> referencedBy;
+        for (const auto& [scenarioId, scenario] : project.scenarios) {
+            if (std::ranges::any_of(scenario.timeline, [&](const auto& segment) { return segment.mode == id; })) {
+                referencedBy.push_back(scenarioId);
+            }
+        }
+        if (!referencedBy.empty() && !deleteReferencingScenarios) {
+            return OperationResult{false, {error("mode.referenced", "Mode référencé par un scénario", id.value())}};
+        }
+        if (deleteReferencingScenarios) {
+            for (const auto& scenarioId : referencedBy) project.scenarios.erase(scenarioId);
+        }
+        project.modes.erase(id);
+        return validateModes(project);
+    });
+}
+
+OperationResult ProjectService::execute(std::unique_ptr<Command> command) {
+    auto result = command->apply(project_);
+    if (result.accepted) {
+        undo_.push_back(std::move(command));
+        redo_.clear();
+    }
+    return result;
+}
+
+bool ProjectService::undo() {
+    if (undo_.empty()) return false;
+    auto command = std::move(undo_.back());
+    undo_.pop_back();
+    command->undo(project_);
+    redo_.push_back(std::move(command));
+    return true;
+}
+
+bool ProjectService::redo() {
+    if (redo_.empty()) return false;
+    auto command = std::move(redo_.back());
+    redo_.pop_back();
+    auto result = command->apply(project_);
+    if (!result.accepted) return false;
+    undo_.push_back(std::move(command));
+    return true;
+}
+
+AnalysisResult ProjectService::analyze(std::optional<ModeId> mode, std::optional<ProfileId> profile) const {
+    return Calculator{}.calculate(project_, mode, profile);
+}
+
+} // namespace pbt::application

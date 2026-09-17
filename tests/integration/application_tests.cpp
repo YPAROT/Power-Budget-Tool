@@ -11,6 +11,10 @@ class ApplicationTests : public QObject {
 private slots:
     void editsComponentAndSupportsUndoRedo();
     void rejectsInvalidComponentEditAtomically();
+    void createsModeFromDisplayedStateAndAddsNewComponentsOn();
+    void editsModeStateWithUndoRedo();
+    void deletesReferencedModeOnlyWhenForcedAndAtomically();
+    void rejectsIncompleteModes();
 };
 
 void ApplicationTests::editsComponentAndSupportsUndoRedo() {
@@ -47,6 +51,81 @@ void ApplicationTests::rejectsInvalidComponentEditAtomically() {
                  .outputVoltage.value,
              28.0);
     QVERIFY(!service.undo());
+}
+
+void ApplicationTests::createsModeFromDisplayedStateAndAddsNewComponentsOn() {
+    ProjectService service;
+    auto first = makeLoad("First", {1.0});
+    first.enabled = false;
+    const auto firstId = first.id;
+    QVERIFY(service.addComponent(first, {0, 0}).accepted);
+    const auto nominalMode = newId<ModeTag>();
+    QVERIFY(service.createMode(nominalMode, "Nominal").accepted);
+    QCOMPARE(service.project().modes.at(nominalMode).states.at(firstId), false);
+
+    QVERIFY(service.setComponentEnabled(firstId, true, nominalMode).accepted);
+    const auto copiedMode = newId<ModeTag>();
+    QVERIFY(service.createMode(copiedMode, "Copied", nominalMode).accepted);
+    QCOMPARE(service.project().modes.at(copiedMode).states.at(firstId), true);
+
+    auto second = makeLoad("Second", {2.0});
+    const auto secondId = second.id;
+    QVERIFY(service.addComponent(second, {20, 0}).accepted);
+    QCOMPARE(service.project().modes.at(nominalMode).states.at(secondId), true);
+    QCOMPARE(service.project().modes.at(copiedMode).states.at(secondId), true);
+}
+
+void ApplicationTests::editsModeStateWithUndoRedo() {
+    ProjectService service;
+    auto load = makeLoad("Load", {1.0});
+    const auto componentId = load.id;
+    QVERIFY(service.addComponent(load, {0, 0}).accepted);
+    const auto modeId = newId<ModeTag>();
+    QVERIFY(service.createMode(modeId, "Off mode").accepted);
+    QVERIFY(service.setComponentEnabled(componentId, false, modeId).accepted);
+    QCOMPARE(service.project().modes.at(modeId).states.at(componentId), false);
+    QCOMPARE(service.project().schematic.components().at(componentId).enabled, true);
+    QVERIFY(service.undo());
+    QCOMPARE(service.project().modes.at(modeId).states.at(componentId), true);
+    QVERIFY(service.redo());
+    QCOMPARE(service.project().modes.at(modeId).states.at(componentId), false);
+}
+
+void ApplicationTests::deletesReferencedModeOnlyWhenForcedAndAtomically() {
+    ProjectService service;
+    auto load = makeLoad("Load", {1.0});
+    QVERIFY(service.addComponent(load, {0, 0}).accepted);
+    const auto modeId = newId<ModeTag>();
+    QVERIFY(service.createMode(modeId, "Referenced").accepted);
+    const auto scenarioId = newId<ScenarioTag>();
+    service.bootstrapProject().scenarios[scenarioId] =
+        {scenarioId, "Mission", 1.0, {{modeId, {10.0}}}};
+
+    const auto refused = service.deleteMode(modeId, false);
+    QVERIFY(!refused.accepted);
+    QVERIFY(service.project().modes.contains(modeId));
+    QVERIFY(service.project().scenarios.contains(scenarioId));
+
+    QVERIFY(service.deleteMode(modeId, true).accepted);
+    QVERIFY(!service.project().modes.contains(modeId));
+    QVERIFY(!service.project().scenarios.contains(scenarioId));
+    QVERIFY(service.undo());
+    QVERIFY(service.project().modes.contains(modeId));
+    QVERIFY(service.project().scenarios.contains(scenarioId));
+}
+
+void ApplicationTests::rejectsIncompleteModes() {
+    Project project;
+    auto load = makeLoad("Load", {1.0});
+    QVERIFY(project.schematic.addComponent(load).accepted);
+    const auto modeId = newId<ModeTag>();
+    project.modes[modeId] = {modeId, "Incomplete", {}};
+    QVERIFY(!validateModes(project).accepted);
+    QCOMPARE(Calculator{}.calculate(project, modeId).status, AnalysisStatus::Incomplete);
+
+    project.modes.at(modeId).states[load.id] = true;
+    project.modes.at(modeId).states[newId<ComponentTag>()] = true;
+    QVERIFY(!validateModes(project).accepted);
 }
 
 QTEST_APPLESS_MAIN(ApplicationTests)
