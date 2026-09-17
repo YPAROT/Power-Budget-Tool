@@ -78,9 +78,9 @@ PowerBudgetTool-v2/
 
 Étape actuelle : cœur métier, persistance JSON versionnée et premier éditeur interactif.
 
-L'éditeur permet actuellement d'ajouter les cinq composants du premier cœur (source, charge, convertisseur linéaire, convertisseur à rendement fixe et convertisseur à courbe), de sélectionner puis connecter deux composants, de calculer le budget et d'afficher Pin, Pout, pertes et états. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
+L'éditeur permet actuellement d'ajouter les cinq composants du premier cœur (source, charge, convertisseur linéaire, convertisseur à rendement fixe et convertisseur à courbe), de sélectionner puis connecter deux composants, de calculer le budget et d'afficher Pin, Pout, pertes et états. Un inspecteur permet de modifier le nom, l'état ON/OFF et les principaux paramètres électriques du composant sélectionné. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
 
-La sauvegarde `.pbt.json` conserve le schéma, la disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. Les conteneurs, modes, scénarios et inspecteurs seront exposés progressivement dans l'interface.
+La sauvegarde `.pbt.json` conserve le schéma, la disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. L'édition détaillée des courbes de rendement, les conteneurs, les modes et les scénarios seront exposés progressivement dans l'interface.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
 
