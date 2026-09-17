@@ -35,6 +35,8 @@ private:
     void moveWaypoint(const domain::NetId&, int index, double, double);
     void deleteWaypoint(const domain::NetId&, int index);
     void dropConnection(const domain::PortId&, const QPointF&);
+    void dropProducer(const domain::NetId&, const QPointF&);
+    void dropConsumer(const domain::NetId&, const domain::BranchId&, const QPointF&);
     void refreshScene();
     void calculate();
     void save();
@@ -70,6 +72,7 @@ private:
     QPushButton* deleteModeButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
     std::optional<domain::ModeId> activeMode_;
+    std::optional<domain::NetId> selectedNet_;
     QString currentFile_;
     int placementIndex_{};
 };

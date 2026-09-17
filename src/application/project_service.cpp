@@ -117,6 +117,10 @@ OperationResult ProjectService::dropConnection(const PortId& start, std::optiona
     });
 }
 
+OperationResult ProjectService::dropProducer(const NetId& netId, std::optional<PortId> target, Point position){return mutate([&](Project&project){std::optional<PortId> accepted;if(target){auto port=project.schematic.ports().find(*target);if(port!=project.schematic.ports().end()&&port->second.direction==PortDirection::Output)accepted=target;}auto result=project.schematic.setProducer(netId,accepted);if(!result.accepted){project.schematic.setProducer(netId,{});accepted.reset();}if(accepted)project.presentation.nets[netId].danglingProducer.reset();else project.presentation.nets[netId].danglingProducer=position;return OperationResult{};});}
+
+OperationResult ProjectService::dropConsumer(const NetId& netId,const BranchId& branchId,std::optional<PortId> target,Point position){return mutate([&](Project&project){std::optional<PortId> accepted;if(target){auto port=project.schematic.ports().find(*target);if(port!=project.schematic.ports().end()&&port->second.direction==PortDirection::Input)accepted=target;}auto result=project.schematic.setConsumer(netId,branchId,accepted);if(!result.accepted){project.schematic.setConsumer(netId,branchId,{});accepted.reset();}if(accepted)project.presentation.nets[netId].branches[branchId].danglingConsumer.reset();else project.presentation.nets[netId].branches[branchId].danglingConsumer=position;return OperationResult{};});}
+
 OperationResult ProjectService::updateComponent(Component component, std::optional<ModeId> modeId,
                                                 std::optional<bool> contextualEnabled) {
     return mutate([component = std::move(component), modeId, contextualEnabled](Project& project) mutable {
