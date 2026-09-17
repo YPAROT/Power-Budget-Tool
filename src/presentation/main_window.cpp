@@ -101,6 +101,16 @@ private:
     std::function<void()> toggled_;
 };
 
+class RailLabelItem final : public QGraphicsTextItem {
+public:
+    RailLabelItem(QString label,std::function<void(QPointF)> moved):QGraphicsTextItem(std::move(label)),moved_(std::move(moved)){setFlags(ItemIsMovable|ItemIsSelectable);setDefaultTextColor(Qt::darkMagenta);setZValue(4);}
+protected:
+    void mousePressEvent(QGraphicsSceneMouseEvent* event)override{start_=pos();QGraphicsTextItem::mousePressEvent(event);}
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent* event)override{QGraphicsTextItem::mouseReleaseEvent(event);if(pos()!=start_)moved_(pos());}
+private:
+    std::function<void(QPointF)> moved_;QPointF start_;
+};
+
 class WaypointItem final : public QGraphicsEllipseItem {
 public:
     WaypointItem(std::function<void(QPointF)> moved, std::function<void()> removed)
@@ -290,7 +300,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     scenarioTable_ = new QTableWidget(0,2,scenariosWidget);scenarioTable_->setHorizontalHeaderLabels({"Mode","Durée (s)"});scenarioTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);scenarioTable_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
     auto* segmentButtons = new QHBoxLayout;auto* addSegmentButton=new QPushButton("Ajouter",scenariosWidget);auto* removeSegmentButton=new QPushButton("Retirer",scenariosWidget);auto* upSegmentButton=new QPushButton("Monter",scenariosWidget);auto* downSegmentButton=new QPushButton("Descendre",scenariosWidget);for(auto*button:{addSegmentButton,removeSegmentButton,upSegmentButton,downSegmentButton})segmentButtons->addWidget(button);
     scenarioResult_=new QLabel(scenariosWidget);scenarioResult_->setWordWrap(true);
-    scenariosLayout->addWidget(scenarioSelector_);scenariosLayout->addLayout(scenarioButtons);scenariosLayout->addLayout(marginRow);scenariosLayout->addWidget(scenarioTable_);scenariosLayout->addLayout(segmentButtons);scenariosLayout->addWidget(scenarioResult_);
+    timelineScene_=new QGraphicsScene(this);timelineView_=new QGraphicsView(timelineScene_,scenariosWidget);timelineView_->setInteractive(false);timelineView_->setMinimumHeight(115);timelineView_->setMaximumHeight(145);timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scenariosLayout->addWidget(scenarioSelector_);scenariosLayout->addLayout(scenarioButtons);scenariosLayout->addLayout(marginRow);scenariosLayout->addWidget(scenarioTable_);scenariosLayout->addLayout(segmentButtons);scenariosLayout->addWidget(scenarioResult_);scenariosLayout->addWidget(new QLabel("Chronologie",scenariosWidget));scenariosLayout->addWidget(timelineView_);
     scenariosDock->setWidget(scenariosWidget);addDockWidget(Qt::LeftDockWidgetArea,scenariosDock);tabifyDockWidget(modesDock,scenariosDock);
     connect(scenarioSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectScenario(index);});connect(createScenarioButton,&QPushButton::clicked,this,[this]{createScenario();});connect(renameScenarioButton_,&QPushButton::clicked,this,[this]{renameScenario();});connect(deleteScenarioButton_,&QPushButton::clicked,this,[this]{deleteScenario();});connect(addSegmentButton,&QPushButton::clicked,this,[this]{addScenarioSegment();});connect(removeSegmentButton,&QPushButton::clicked,this,[this]{removeScenarioSegment();});connect(upSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(-1);});connect(downSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(1);});connect(scenarioMargin_,&QDoubleSpinBox::valueChanged,this,[this](double value){if(!activeScenario_)return;auto result=service_.setScenarioMargin(*activeScenario_,value);if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});
 
@@ -393,7 +404,7 @@ void MainWindow::connectSelection() {
         QMessageBox::warning(this, "Connexion", "Il faut sélectionner un producteur et un consommateur.");
         return;
     }
-    auto net = makeNet(components.at(from).name + " rail");
+    auto net = makeNet("");
     const auto producer = *components.at(from).output;
     const auto consumer = *components.at(to).input;
     const auto result = service_.addConnection(std::move(net), producer, consumer);
@@ -519,6 +530,7 @@ void MainWindow::refreshScene() {
     std::map<ContainerId,QRectF> containerBounds;std::function<QRectF(ContainerId)> boundsFor=[&](ContainerId id){if(containerBounds.contains(id))return containerBounds[id];QRectF bounds;bool initialized=false;const auto& container=service_.project().schematic.containers().at(id);for(auto componentId:container.components)if(items.contains(componentId)){auto rect=items[componentId]->sceneBoundingRect();bounds=initialized?bounds.united(rect):rect;initialized=true;}for(const auto&[childId,child]:service_.project().schematic.containers())if(child.parent==id){auto rect=boundsFor(childId);if(!rect.isNull()){bounds=initialized?bounds.united(rect):rect;initialized=true;}}if(!initialized)return QRectF{};double extra=0;if(auto layout=service_.project().presentation.containers.find(id);layout!=service_.project().presentation.containers.end())extra=layout->second.extraMargin;bounds.adjust(-25-extra,-35-extra,25+extra,25+extra);containerBounds[id]=bounds;return bounds;};
     for(const auto&[id,container]:service_.project().schematic.containers()){auto bounds=boundsFor(id);if(bounds.isNull())continue;auto* frame=new ContainerItem(bounds,[this,id]{std::vector<ComponentId> members;std::function<void(ContainerId)>collect=[&](ContainerId current){const auto& value=service_.project().schematic.containers().at(current);members.insert(members.end(),value.components.begin(),value.components.end());for(const auto&[childId,child]:service_.project().schematic.containers())if(child.parent==current)collect(childId);};collect(id);bool allOn=!members.empty();for(auto componentId:members){const auto& component=service_.project().schematic.components().at(componentId);allOn&=activeMode_?service_.project().modes.at(*activeMode_).states.at(componentId):component.enabled;}auto command=service_.setContainerEnabled(id,!allOn,activeMode_);if(!command.accepted)QMessageBox::warning(this,"Conteneur",firstDiagnostic(command));refreshScene();});frame->setData(0,QString::fromStdString(id.value()));frame->setData(1,"container");frame->setZValue(-2);bool warning=std::ranges::any_of(result.diagnostics,[&](const auto& diagnostic){return diagnostic.severity==Severity::Warning&&diagnostic.entityId==id.value();});frame->setPen(QPen(warning?Qt::darkYellow:Qt::darkGray,warning?4:2,Qt::DashLine));frame->setBrush(Qt::NoBrush);scene_->addItem(frame);auto* label=scene_->addText(QString("%1 — Pin %2 W, pertes %3 W").arg(QString::fromStdString(container.name)).arg(result.containers.at(id).input.value,0,'g',4).arg(result.containers.at(id).loss.value,0,'g',4));label->setParentItem(frame);label->setPos(bounds.left()+5,bounds.top()+3);if(activeContainer_&&*activeContainer_==id)frame->setSelected(true);}
 
+    std::map<RailId,QRectF> railBounds;
     for (const auto& [netId, net] : service_.project().schematic.nets()) {
         bool railSelected=selectedRail_&&*selectedRail_==netId;
         for (const auto& connectionModel : net.connections) {
@@ -543,6 +555,7 @@ void MainWindow::refreshScene() {
                 }
             }
             path.lineTo(end);
+            railBounds[netId]=railBounds[netId].isNull()?path.boundingRect():railBounds[netId].united(path.boundingRect());
             auto connectionId=connectionModel.id;auto* connection = new ConnectionItem(path, [this,connectionId](QPointF point) {
                 addWaypoint(connectionId, point.x(), point.y());
             },[this,netId,connectionId](bool rail){if(rail){selectedRail_=netId;selectedConnection_.reset();}else{selectedConnection_=connectionId;selectedRail_.reset();}QTimer::singleShot(0,this,[this]{refreshScene();});});
@@ -555,10 +568,13 @@ void MainWindow::refreshScene() {
             for(int index=0;index<static_cast<int>(waypoints.size());++index){auto*handle=new WaypointItem([this,connectionId,index](QPointF point){moveWaypoint(connectionId,index,point.x(),point.y());},[this,connectionId,index]{deleteWaypoint(connectionId,index);});handle->setPos(waypoints[index].x,waypoints[index].y);handle->setData(0,QString::fromStdString(connectionId.value()));handle->setData(1,"waypoint");handle->setData(2,index);scene_->addItem(handle);}
         }
     }
+    for(const auto&[railId,rail]:service_.project().schematic.nets())if(!rail.name.empty()&&railBounds.contains(railId)){auto* label=new RailLabelItem(QString::fromStdString(rail.name),[this,railId](QPointF position){updateRailLabelPosition(railId,position.x(),position.y());});auto layout=service_.project().presentation.rails.find(railId);if(layout!=service_.project().presentation.rails.end()&&layout->second.labelPosition)label->setPos(layout->second.labelPosition->x,layout->second.labelPosition->y);else label->setPos(railBounds.at(railId).center());label->setData(0,QString::fromStdString(railId.value()));label->setData(1,"rail-label");scene_->addItem(label);}
 
     if (selectedId && items.contains(*selectedId)) {
         items[*selectedId]->setSelected(true);
         showComponentInInspector(*selectedId);
+    } else if(selectedRail_&&service_.project().schematic.nets().contains(*selectedRail_)){
+        showRailInInspector(*selectedRail_);
     } else {
         clearInspector();
     }
@@ -570,12 +586,14 @@ void MainWindow::refreshScene() {
                          .arg(result.globalLoss.value));
     rebuildModesPanel();
     rebuildScenariosPanel();
+    rebuildTimeline();
     rebuildProfilesPanel();
     rebuildContainersPanel();
 }
 
 void MainWindow::updateInspectorFromSelection() {
     const auto selected = scene_->selectedItems();
+    for(auto*item:selected)if(item->data(1).toString()=="rail-label"){selectedRail_=RailId{item->data(0).toString().toStdString()};showRailInInspector(*selectedRail_);return;}
     for(auto*item:selected)if(item->data(1).toString()=="connection"){selectedConnection_=ConnectionId{item->data(0).toString().toStdString()};clearInspector();return;}
     for(auto*item:selected)if(item->data(1).toString()=="container"){activeContainer_=ContainerId{item->data(0).toString().toStdString()};rebuildContainersPanel();clearInspector();return;}
     if (selected.size() != 1 || selected.front()->data(1).toString() != "component") {
@@ -591,6 +609,7 @@ void MainWindow::showComponentInInspector(const ComponentId& id) {
         clearInspector();
         return;
     }
+    inspectedRail_.reset();
     inspectedComponent_ = id;
     const auto& value = component->second;
     inspectorTitle_->setText(componentTypeName(value.spec));
@@ -635,17 +654,35 @@ void MainWindow::showComponentInInspector(const ComponentId& id) {
     }, value.spec);
     nameEdit_->setEnabled(true);
     enabledEdit_->setEnabled(true);
+    enabledEdit_->show();primaryLabel_->show();primaryEdit_->show();
     primaryEdit_->setEnabled(true);
     secondaryEdit_->setEnabled(true);
     applyButton_->setEnabled(true);
 }
 
+void MainWindow::showRailInInspector(const RailId& id) {
+    const auto found=service_.project().schematic.nets().find(id);
+    if(found==service_.project().schematic.nets().end()){clearInspector();return;}
+    inspectedComponent_.reset();inspectedRail_=id;
+    inspectorTitle_->setText("RAIL");nameEdit_->setText(QString::fromStdString(found->second.name));nameEdit_->setEnabled(true);
+    enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();applyButton_->setEnabled(true);
+    QString producer="Aucune";
+    for(const auto& connection:found->second.connections)for(const auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint){const auto& port=service_.project().schematic.ports().at(*endpoint);if(port.direction==PortDirection::Output)producer=QString::fromStdString(service_.project().schematic.components().at(port.owner).name);}
+    const auto analysis=service_.analyze(activeMode_,activeProfile_);QString values;
+    if(const auto result=analysis.rails.find(id);result!=analysis.rails.end())values=QString("\nPuissance : %1 W\nCourant : %2 A").arg(result->second.power.value,0,'g',8).arg(result->second.current.value,0,'g',8);
+    inspectorHint_->setText(QString("Identifiant : %1\nConnexions : %2\nSortie productrice : %3%4").arg(QString::fromStdString(id.value())).arg(found->second.connections.size()).arg(producer,values));
+}
+
+void MainWindow::updateRailLabelPosition(const RailId& id,double x,double y){const auto result=service_.setRailLabelPosition(id,{x,y});if(!result.accepted)QMessageBox::warning(this,"Rail",firstDiagnostic(result));QTimer::singleShot(0,this,[this]{refreshScene();});}
+
 void MainWindow::clearInspector() {
     inspectedComponent_.reset();
+    inspectedRail_.reset();
     inspectorTitle_->setText("Aucun composant sélectionné");
     nameEdit_->clear();
     enabledEdit_->setChecked(false);
     enabledEdit_->setText(activeMode_ ? "Actif dans ce mode" : "Actif par défaut");
+    enabledEdit_->show();primaryLabel_->show();primaryEdit_->show();
     primaryLabel_->setText("Paramètre");
     primaryEdit_->setValue(0);
     secondaryLabel_->hide();
@@ -658,6 +695,7 @@ void MainWindow::clearInspector() {
 }
 
 void MainWindow::applyInspector() {
+    if(inspectedRail_){const auto result=service_.renameRail(*inspectedRail_,nameEdit_->text().toStdString());if(!result.accepted)QMessageBox::warning(this,"Rail",firstDiagnostic(result));refreshScene();return;}
     if (!inspectedComponent_) return;
     const auto found = service_.project().schematic.components().find(*inspectedComponent_);
     if (found == service_.project().schematic.components().end()) return;
@@ -785,7 +823,29 @@ void MainWindow::toggleComponent(const ComponentId& id) {
 
 void MainWindow::rebuildScenariosPanel(){const QSignalBlocker selectorBlocker(scenarioSelector_);const QSignalBlocker marginBlocker(scenarioMargin_);scenarioSelector_->clear();int selectedIndex=-1;for(const auto&[id,scenario]:service_.project().scenarios){scenarioSelector_->addItem(QString::fromStdString(scenario.name),QString::fromStdString(id.value()));if(activeScenario_&&id==*activeScenario_)selectedIndex=scenarioSelector_->count()-1;}if(selectedIndex<0)activeScenario_.reset();scenarioSelector_->setCurrentIndex(selectedIndex);const bool enabled=activeScenario_.has_value();renameScenarioButton_->setEnabled(enabled);deleteScenarioButton_->setEnabled(enabled);scenarioMargin_->setEnabled(enabled);scenarioTable_->setEnabled(enabled);scenarioTable_->setRowCount(0);if(!enabled){scenarioResult_->setText("Créez un scénario pour construire une chronologie.");return;}const auto& scenario=service_.project().scenarios.at(*activeScenario_);scenarioMargin_->setValue(scenario.marginFactor);for(std::size_t index=0;index<scenario.timeline.size();++index){const auto row=scenarioTable_->rowCount();scenarioTable_->insertRow(row);auto* mode=new QComboBox(scenarioTable_);int current=0;for(const auto&[modeId,value]:service_.project().modes){mode->addItem(QString::fromStdString(value.name),QString::fromStdString(modeId.value()));if(modeId==scenario.timeline[index].mode)current=mode->count()-1;}mode->setCurrentIndex(current);auto* duration=new QDoubleSpinBox(scenarioTable_);duration->setRange(0.001,1.0e12);duration->setDecimals(3);duration->setValue(scenario.timeline[index].duration.value);scenarioTable_->setCellWidget(row,0,mode);scenarioTable_->setCellWidget(row,1,duration);const auto scenarioId=*activeScenario_;connect(mode,&QComboBox::currentIndexChanged,this,[this,scenarioId,index,mode,duration](int){auto id=ModeId{mode->currentData().toString().toStdString()};auto result=service_.updateScenarioSegment(scenarioId,index,id,{duration->value()});if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));QTimer::singleShot(0,this,[this]{refreshScene();});});connect(duration,&QDoubleSpinBox::editingFinished,this,[this,scenarioId,index,mode,duration]{auto id=ModeId{mode->currentData().toString().toStdString()};auto result=service_.updateScenarioSegment(scenarioId,index,id,{duration->value()});if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));QTimer::singleShot(0,this,[this]{refreshScene();});});}auto results=Calculator{}.calculateScenarios(service_.project(),activeProfile_);auto result=std::ranges::find_if(results,[&](const auto& value){return value.scenario==*activeScenario_;});if(result==results.end())scenarioResult_->clear();else scenarioResult_->setText(QString("Énergie nominale : %1 J\nAvec marge : %2 J\nStatut : %3").arg(result->nominalEnergyJ,0,'g',8).arg(result->marginEnergyJ,0,'g',8).arg(result->status==AnalysisStatus::Incomplete?"Incomplet":result->status==AnalysisStatus::Warning?"Warning":"Valide"));}
 
-void MainWindow::selectScenario(int index){if(index<0){activeScenario_.reset();rebuildScenariosPanel();return;}activeScenario_=ScenarioId{scenarioSelector_->itemData(index).toString().toStdString()};rebuildScenariosPanel();}
+void MainWindow::rebuildTimeline(){
+    timelineScene_->clear();
+    if(!activeScenario_||!service_.project().scenarios.contains(*activeScenario_)){timelineScene_->addText("Aucun scénario sélectionné");timelineScene_->setSceneRect(0,0,320,80);return;}
+    const auto& scenario=service_.project().scenarios.at(*activeScenario_);
+    double total=0;for(const auto& segment:scenario.timeline)total+=segment.duration.value;
+    const double scale=total>0?std::max(1.0,700.0/total):1.0;
+    double x=0;
+    for(const auto& segment:scenario.timeline){
+        const auto mode=service_.project().modes.find(segment.mode);
+        const QString modeName=mode==service_.project().modes.end()?"Mode absent":QString::fromStdString(mode->second.name);
+        const auto result=service_.analyze(segment.mode,activeProfile_);
+        const double width=std::max(70.0,segment.duration.value*scale);
+        QColor color=QColor::fromHsv(static_cast<int>(qHash(modeName)%360),105,220);
+        if(result.status==AnalysisStatus::Incomplete)color=QColor("#ef9a9a");else if(result.status==AnalysisStatus::Warning)color=QColor("#ffe082");
+        auto* block=timelineScene_->addRect(x,8,width,64,QPen(Qt::darkGray),QBrush(color));
+        block->setToolTip(QString("%1\nDurée : %2 s\nPuissance : %3 W\nÉnergie : %4 J\nStatut : %5").arg(modeName).arg(segment.duration.value,0,'g',8).arg(result.totalSourcePower.value,0,'g',8).arg(result.totalSourcePower.value*segment.duration.value,0,'g',8).arg(result.status==AnalysisStatus::Incomplete?"Incomplet":result.status==AnalysisStatus::Warning?"Warning":"Valide"));
+        auto* text=timelineScene_->addText(QString("%1\n%2 s").arg(modeName).arg(segment.duration.value,0,'g',6));text->setTextWidth(width-8);text->setPos(x+4,12);text->setAcceptedMouseButtons(Qt::NoButton);
+        x+=width;
+    }
+    timelineScene_->setSceneRect(0,0,std::max(x,320.0),82);
+}
+
+void MainWindow::selectScenario(int index){if(index<0){activeScenario_.reset();rebuildScenariosPanel();rebuildTimeline();return;}activeScenario_=ScenarioId{scenarioSelector_->itemData(index).toString().toStdString()};rebuildScenariosPanel();rebuildTimeline();}
 
 void MainWindow::createScenario(){bool accepted=false;auto name=QInputDialog::getText(this,"Nouveau scénario","Nom",QLineEdit::Normal,"Nouveau scénario",&accepted);if(!accepted)return;auto id=newId<ScenarioTag>();auto result=service_.createScenario(id,name.toStdString());if(!result.accepted){QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));return;}activeScenario_=id;refreshScene();}
 

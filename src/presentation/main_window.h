@@ -44,6 +44,8 @@ private:
     void updatePosition(const domain::ComponentId&, double, double);
     void updateInspectorFromSelection();
     void showComponentInInspector(const domain::ComponentId&);
+    void showRailInInspector(const domain::RailId&);
+    void updateRailLabelPosition(const domain::RailId&, double, double);
     void clearInspector();
     void applyInspector();
     void rebuildModesPanel();
@@ -53,6 +55,7 @@ private:
     void deleteMode();
     void toggleComponent(const domain::ComponentId&);
     void rebuildScenariosPanel();
+    void rebuildTimeline();
     void selectScenario(int index);
     void createScenario();
     void renameScenario();
@@ -93,6 +96,8 @@ private:
     QDoubleSpinBox* scenarioMargin_{};
     QTableWidget* scenarioTable_{};
     QLabel* scenarioResult_{};
+    QGraphicsScene* timelineScene_{};
+    QGraphicsView* timelineView_{};
     QPushButton* renameScenarioButton_{};
     QPushButton* deleteScenarioButton_{};
     QComboBox* profileSelector_{};
@@ -110,6 +115,7 @@ private:
     QLabel* containerResult_{};
     QPushButton* deleteContainerButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
+    std::optional<domain::RailId> inspectedRail_;
     std::optional<domain::ModeId> activeMode_;
     std::optional<domain::ScenarioId> activeScenario_;
     std::optional<domain::ProfileId> activeProfile_;

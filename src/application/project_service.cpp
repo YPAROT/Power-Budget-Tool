@@ -57,7 +57,7 @@ OperationResult ProjectService::addComponent(Component component, Point position
     });
 }
 
-OperationResult ProjectService::deleteComponent(const ComponentId& id){return mutate([&](Project& project){if(!project.schematic.components().contains(id))return OperationResult{false,{error("component.missing","Composant absent",id.value())}};std::vector<ConnectionId> removedConnections;for(const auto&[railId,rail]:project.schematic.nets()){(void)railId;for(const auto& connection:rail.connections){auto belongs=[&](const std::optional<PortId>& endpoint){return endpoint&&project.schematic.ports().at(*endpoint).owner==id;};if(belongs(connection.endpointA)||belongs(connection.endpointB))removedConnections.push_back(connection.id);}}auto result=project.schematic.removeComponent(id);if(!result.accepted)return result;project.presentation.components.erase(id);for(auto connectionId:removedConnections)project.presentation.connections.erase(connectionId);for(auto&[modeId,mode]:project.modes){(void)modeId;mode.states.erase(id);}for(auto&[profileId,profile]:project.profiles){(void)profileId;profile.sourceCurrentMax.erase(id);profile.sourcePowerMax.erase(id);profile.componentLossMax.erase(id);}auto modeValidation=validateModes(project);if(!modeValidation.accepted)return modeValidation;return validateProfiles(project);});}
+OperationResult ProjectService::deleteComponent(const ComponentId& id){return mutate([&](Project& project){if(!project.schematic.components().contains(id))return OperationResult{false,{error("component.missing","Composant absent",id.value())}};std::vector<ConnectionId> removedConnections;for(const auto&[railId,rail]:project.schematic.nets()){(void)railId;for(const auto& connection:rail.connections){auto belongs=[&](const std::optional<PortId>& endpoint){return endpoint&&project.schematic.ports().at(*endpoint).owner==id;};if(belongs(connection.endpointA)||belongs(connection.endpointB))removedConnections.push_back(connection.id);}}auto result=project.schematic.removeComponent(id);if(!result.accepted)return result;project.presentation.components.erase(id);for(auto connectionId:removedConnections)project.presentation.connections.erase(connectionId);std::erase_if(project.presentation.rails,[&](const auto& entry){return!project.schematic.nets().contains(entry.first);});for(auto&[modeId,mode]:project.modes){(void)modeId;mode.states.erase(id);}for(auto&[profileId,profile]:project.profiles){(void)profileId;profile.sourceCurrentMax.erase(id);profile.sourcePowerMax.erase(id);profile.componentLossMax.erase(id);}auto modeValidation=validateModes(project);if(!modeValidation.accepted)return modeValidation;return validateProfiles(project);});}
 
 OperationResult ProjectService::addConnection(Net net, const PortId& producer, const PortId& consumer) {
     return mutate([net = std::move(net), producer, consumer](Project& project) {
@@ -75,10 +75,15 @@ OperationResult ProjectService::deleteNet(const NetId& id) {
         auto result = project.schematic.removeNet(id);
         if (result.accepted) {
             for (const auto& connectionId : connections) project.presentation.connections.erase(connectionId);
+            project.presentation.rails.erase(id);
         }
         return result;
     });
 }
+
+OperationResult ProjectService::renameRail(const RailId& id,std::string label){return mutate([&](Project& project){return project.schematic.renameNet(id,std::move(label));});}
+
+OperationResult ProjectService::setRailLabelPosition(const RailId& id,Point position){return mutate([&](Project& project){if(!project.schematic.nets().contains(id))return OperationResult{false,{error("rail.missing","Rail absent",id.value())}};project.presentation.rails[id].labelPosition=position;return OperationResult{};});}
 
 OperationResult ProjectService::setConnectionWaypoints(const ConnectionId& connectionId, std::vector<Point> waypoints) {
     return mutate([&](Project& project) {
@@ -102,7 +107,7 @@ OperationResult ProjectService::dropConnection(const PortId& start, std::optiona
         NetId railId;
         const auto output=startPort->second.direction==PortDirection::Output?std::optional<PortId>{start}:other;
         if(output)for(const auto&[id,rail]:project.schematic.nets())for(const auto& c:rail.connections)if(c.endpointA==output||c.endpointB==output)railId=id;
-        if(railId.empty()){auto rail=makeNet("rail");railId=rail.id;auto r=project.schematic.addNet(rail);if(!r.accepted)return r;}
+        if(railId.empty()){auto rail=makeNet("");railId=rail.id;auto r=project.schematic.addNet(rail);if(!r.accepted)return r;}
         Connection connection{newId<ConnectionTag>(),start,other};
         auto r=project.schematic.addConnection(railId,connection);
         if(!r.accepted){connection.endpointB.reset();r=project.schematic.addConnection(railId,connection);}
@@ -113,9 +118,72 @@ OperationResult ProjectService::dropConnection(const PortId& start, std::optiona
     });
 }
 
-OperationResult ProjectService::dropEndpoint(const ConnectionId& connectionId,int endpoint,std::optional<PortId> target,Point position){return mutate([&](Project&project){NetId oldRail;Connection updated;for(const auto&[id,rail]:project.schematic.nets())for(const auto& c:rail.connections)if(c.id==connectionId){oldRail=id;updated=c;}if(oldRail.empty())return OperationResult{false,{error("connection.missing","Connexion absente",connectionId.value())}};std::optional<PortId> accepted=target;if(accepted&&!project.schematic.ports().contains(*accepted))accepted.reset();auto other=endpoint==0?updated.endpointB:updated.endpointA;if(accepted&&other&&project.schematic.ports().at(*accepted).direction==project.schematic.ports().at(*other).direction)accepted.reset();if(endpoint==0)updated.endpointA=accepted;else updated.endpointB=accepted;project.schematic.removeConnection(oldRail,connectionId);NetId destination;std::optional<PortId> output;for(auto candidate:{updated.endpointA,updated.endpointB})if(candidate&&project.schematic.ports().at(*candidate).direction==PortDirection::Output)output=candidate;if(output)for(const auto&[id,rail]:project.schematic.nets())for(const auto& c:rail.connections)if(c.endpointA==output||c.endpointB==output)destination=id;if(destination.empty()){bool oldCompatible=true;if(output)for(const auto& c:project.schematic.nets().at(oldRail).connections)for(auto candidate:{c.endpointA,c.endpointB})if(candidate&&project.schematic.ports().at(*candidate).direction==PortDirection::Output&&candidate!=output)oldCompatible=false;if(oldCompatible)destination=oldRail;else{auto rail=makeNet("rail");destination=rail.id;auto added=project.schematic.addNet(rail);if(!added.accepted)return added;}}auto r=project.schematic.addConnection(destination,updated);if(!r.accepted){accepted.reset();if(endpoint==0)updated.endpointA.reset();else updated.endpointB.reset();destination=oldRail;r=project.schematic.addConnection(destination,updated);}if(!r.accepted)return r;if(destination!=oldRail&&project.schematic.nets().at(oldRail).connections.empty())project.schematic.removeNet(oldRail);auto& layout=project.presentation.connections[connectionId];auto& dangling=endpoint==0?layout.danglingA:layout.danglingB;if(accepted)dangling.reset();else dangling=position;return OperationResult{};});}
+OperationResult ProjectService::dropEndpoint(const ConnectionId& connectionId, int endpoint,
+                                             std::optional<PortId> target, Point position) {
+    return mutate([&](Project& project) {
+        NetId oldRail;
+        Connection updated;
+        for (const auto& [id, rail] : project.schematic.nets()) {
+            for (const auto& connection : rail.connections) {
+                if (connection.id == connectionId) { oldRail = id; updated = connection; }
+            }
+        }
+        if (oldRail.empty()) return OperationResult{false, {error("connection.missing", "Connexion absente", connectionId.value())}};
+        auto accepted = target;
+        if (accepted && !project.schematic.ports().contains(*accepted)) accepted.reset();
+        const auto other = endpoint == 0 ? updated.endpointB : updated.endpointA;
+        if (accepted && other && project.schematic.ports().at(*accepted).direction == project.schematic.ports().at(*other).direction) accepted.reset();
+        if (endpoint == 0) updated.endpointA = accepted; else updated.endpointB = accepted;
+        project.schematic.removeConnection(oldRail, connectionId);
 
-OperationResult ProjectService::deleteConnection(const ConnectionId& connectionId){return mutate([&](Project& project){for(const auto&[id,rail]:project.schematic.nets())if(std::ranges::any_of(rail.connections,[&](const auto& c){return c.id==connectionId;})){auto r=project.schematic.removeConnection(id,connectionId);if(!r.accepted)return r;project.presentation.connections.erase(connectionId);if(project.schematic.nets().at(id).connections.empty())project.schematic.removeNet(id);return OperationResult{};}return OperationResult{false,{error("connection.missing","Connexion absente",connectionId.value())}};});}
+        NetId destination;
+        std::optional<PortId> output;
+        for (const auto candidate : {updated.endpointA, updated.endpointB}) {
+            if (candidate && project.schematic.ports().at(*candidate).direction == PortDirection::Output) output = candidate;
+        }
+        if (output) {
+            for (const auto& [id, rail] : project.schematic.nets()) {
+                for (const auto& connection : rail.connections) {
+                    if (connection.endpointA == output || connection.endpointB == output) destination = id;
+                }
+            }
+        }
+        if (destination.empty()) {
+            bool oldCompatible = true;
+            if (output) {
+                for (const auto& connection : project.schematic.nets().at(oldRail).connections) {
+                    for (const auto candidate : {connection.endpointA, connection.endpointB}) {
+                        if (candidate && project.schematic.ports().at(*candidate).direction == PortDirection::Output && candidate != output) oldCompatible = false;
+                    }
+                }
+            }
+            if (oldCompatible) destination = oldRail;
+            else {
+                auto rail = makeNet("");
+                destination = rail.id;
+                if (auto added = project.schematic.addNet(rail); !added.accepted) return added;
+            }
+        }
+        auto result = project.schematic.addConnection(destination, updated);
+        if (!result.accepted) {
+            accepted.reset();
+            if (endpoint == 0) updated.endpointA.reset(); else updated.endpointB.reset();
+            destination = oldRail;
+            result = project.schematic.addConnection(destination, updated);
+        }
+        if (!result.accepted) return result;
+        if (destination != oldRail && project.schematic.nets().at(oldRail).connections.empty()) {
+            project.schematic.removeNet(oldRail);
+            project.presentation.rails.erase(oldRail);
+        }
+        auto& dangling = endpoint == 0 ? project.presentation.connections[connectionId].danglingA
+                                       : project.presentation.connections[connectionId].danglingB;
+        if (accepted) dangling.reset(); else dangling = position;
+        return OperationResult{};
+    });
+}
+
+OperationResult ProjectService::deleteConnection(const ConnectionId& connectionId){return mutate([&](Project& project){for(const auto&[id,rail]:project.schematic.nets())if(std::ranges::any_of(rail.connections,[&](const auto& c){return c.id==connectionId;})){auto r=project.schematic.removeConnection(id,connectionId);if(!r.accepted)return r;project.presentation.connections.erase(connectionId);if(project.schematic.nets().at(id).connections.empty()){project.schematic.removeNet(id);project.presentation.rails.erase(id);}return OperationResult{};}return OperationResult{false,{error("connection.missing","Connexion absente",connectionId.value())}};});}
 
 OperationResult ProjectService::updateComponent(Component component, std::optional<ModeId> modeId,
                                                 std::optional<bool> contextualEnabled) {

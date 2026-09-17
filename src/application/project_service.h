@@ -26,6 +26,8 @@ public:
     domain::OperationResult addConnection(domain::Net, const domain::PortId& producer,
                                           const domain::PortId& consumer);
     domain::OperationResult deleteNet(const domain::NetId&);
+    domain::OperationResult renameRail(const domain::RailId&, std::string label);
+    domain::OperationResult setRailLabelPosition(const domain::RailId&, domain::Point);
     domain::OperationResult setConnectionWaypoints(const domain::ConnectionId&, std::vector<domain::Point>);
     domain::OperationResult dropConnection(const domain::PortId& start,
                                            std::optional<domain::PortId> target,

@@ -208,9 +208,12 @@ QJsonObject projectToJson(const Project& project) {
     for (const auto& [id, layout] : project.presentation.connections) {
         QJsonArray waypoints;for(const auto& waypoint:layout.waypoints)waypoints.append(pointToJson(waypoint));QJsonObject object{{"waypoints",waypoints}};if(layout.danglingA)object["danglingA"]=pointToJson(*layout.danglingA);if(layout.danglingB)object["danglingB"]=pointToJson(*layout.danglingB);connectionLayouts[toQString(id.value())]=object;
     }
+    QJsonObject railLayouts;
+    for(const auto&[id,layout]:project.presentation.rails){QJsonObject object;if(layout.labelPosition)object["labelPosition"]=pointToJson(*layout.labelPosition);railLayouts[toQString(id.value())]=object;}
     root["presentation"] = QJsonObject{{"components", componentLayouts},
                                         {"containers", containerLayouts},
-                                        {"connections", connectionLayouts}};
+                                        {"connections", connectionLayouts},
+                                        {"rails", railLayouts}};
     return root;
 }
 
@@ -346,6 +349,8 @@ LoadResult loadProject(const QJsonObject& root) {
     for (auto it = connectionLayouts.begin(); it != connectionLayouts.end(); ++it) {
         ConnectionLayout layout;auto object=it.value().toObject();for(const auto& waypoint:object["waypoints"].toArray())layout.waypoints.push_back(pointFromJson(waypoint));if(object.contains("danglingA"))layout.danglingA=pointFromJson(object["danglingA"]);if(object.contains("danglingB"))layout.danglingB=pointFromJson(object["danglingB"]);project.presentation.connections[ConnectionId{it.key().toStdString()}]=std::move(layout);
     }
+    const auto railLayouts=presentation["rails"].toObject();
+    for(auto it=railLayouts.begin();it!=railLayouts.end();++it){RailLayout layout;auto object=it.value().toObject();if(object.contains("labelPosition"))layout.labelPosition=pointFromJson(object["labelPosition"]);project.presentation.rails[RailId{it.key().toStdString()}]=layout;}
 
     const auto modeValidation = validateModes(project);
     if (!modeValidation.accepted) {
