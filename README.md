@@ -30,8 +30,7 @@ La V1 reste une référence pour comprendre le besoin. Son architecture et son f
 
 - Charge à puissance constante.
 - Convertisseur linéaire défini par ses tensions d'entrée et de sortie.
-- Convertisseur à rendement constant.
-- Convertisseur à courbe de rendement.
+- Convertisseur DC/DC à courbe de rendement, dont une courbe à un point représente un rendement constant.
 - Composant à loi de conversion personnalisée.
 
 Le modèle doit rester extensible sans imposer de dépendance de l'interface graphique au type concret de chaque composant.
@@ -78,21 +77,21 @@ PowerBudgetTool-v2/
 
 Étape actuelle : cœur métier, persistance JSON versionnée et premier éditeur interactif.
 
-L'éditeur permet actuellement d'ajouter les cinq composants du premier cœur (source, charge, convertisseur linéaire, convertisseur à rendement fixe et convertisseur à courbe), de les raccorder directement par leurs ports, de calculer le budget et d'afficher Pin, Pout, pertes et états. Un inspecteur permet de modifier le nom, l'état ON/OFF et les principaux paramètres électriques du composant sélectionné. Un panneau dédié permet de créer, renommer, appliquer et supprimer des modes opérationnels, puis d'en modifier les états depuis une table ou par double-clic dans le schéma. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
+L'éditeur permet actuellement d'ajouter les quatre composants du premier cœur (source, charge, convertisseur linéaire et DC/DC à courbe de rendement), de les raccorder directement par leurs ports, de calculer le budget et d'afficher Pin, Pout, pertes et états. L'inspecteur du DC/DC permet d'éditer tous les points puissance/rendement. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
 
 Une connexion se crée directement en faisant glisser la souris depuis un port vers un autre. Elle possède deux extrémités symétriques : le sens électrique est déduit des ports, pas mémorisé par la connexion. Une sortie accepte plusieurs connexions, une entrée une seule. Un dépôt libre ou refusé crée une terminaison pendante, signalée par une croix rouge et par un résultat `Incomplete`. La croix peut être glissée vers un port compatible pour terminer le raccordement. Le routage orthogonal est conservé par connexion.
 
 Un `Ctrl+clic` sur une connexion sélectionne son rail global. L'inspecteur permet alors de modifier son label facultatif et affiche son identifiant, son producteur, son nombre de connexions ainsi que ses puissance et courant agrégés. Une seule étiquette déplaçable est dessinée par rail et sa position est persistée.
 
-Le panneau « Scénarios » permet de créer plusieurs chronologies indépendantes, de régler leur marge, puis d'ajouter, modifier, retirer et réordonner leurs segments `mode + durée`. Les énergies nominale et avec marge sont recalculées immédiatement. Une bande graphique en lecture seule représente les segments proportionnellement à leur durée et expose puissance, énergie et statut dans une infobulle. Les chronologies sont volontairement plates dans ce jalon ; un bloc local non imbriqué contenant une séquence et un nombre de répétitions reste l'évolution prévue.
+Le panneau « Scénarios » permet de créer plusieurs chronologies indépendantes, de régler leur marge, puis d'ajouter, modifier, retirer et réordonner leurs segments `mode + durée`. Une bande graphique en lecture seule représente les segments et trace la dissipation globale instantanée ainsi que le seuil du profil actif. Les chronologies restent plates ; un bloc local non imbriqué contenant une séquence et un nombre de répétitions reste l'évolution prévue.
 
-Le panneau « Profils d'analyse » permet d'activer un jeu de seuils sans modifier le schéma : courant et puissance maximaux des sources, dissipation maximale des composants et dissipation globale. Un dépassement place l'analyse en `Warning` sans bloquer le calcul. Les seuils de conteneurs seront exposés avec le prochain jalon consacré à leur édition graphique.
+Le panneau « Profils d'analyse » permet d'activer un jeu de seuils sans modifier le schéma : courant et puissance maximaux des sources, dissipation maximale des composants et conteneurs, et dissipation globale. Un dépassement place l'analyse en `Warning` sans bloquer le calcul.
 
 Les conteneurs regroupent explicitement des composants et peuvent former une hiérarchie sans cycle. Leur cadre s'ajuste automatiquement à leurs descendants avec une marge configurable et affiche leurs puissances agrégées. Basculer un conteneur OFF ou ON applique le même état à tous ses descendants dans l'état nominal ou dans le mode actuellement sélectionné ; l'opération complète est annulable en une fois.
 
 Un composant sélectionné peut être supprimé avec l'action « Supprimer ». La commande retire atomiquement ses ports, ses connexions, les rails devenus vides, ses états dans les modes, son appartenance aux conteneurs, ses seuils d'analyse et ses données graphiques. L'ensemble peut être annulé ou rétabli en une seule opération.
 
-La sauvegarde `.pbt.json` version majeure 3 conserve séparément les rails, les connexions identifiées, leur disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. Les formats de développement majeurs 1 et 2 ne sont pas compatibles.
+La sauvegarde `.pbt.json` version majeure 4 conserve séparément les rails, les connexions identifiées, leur disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. Les formats de développement antérieurs ne sont pas compatibles.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
 

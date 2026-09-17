@@ -40,7 +40,7 @@ Tout composant contient au minimum :
 - une collection de ports ;
 - les paramètres propres à son type.
 
-Les cinq types du premier cœur sont `Source`, `ConstantPowerLoad`, `LinearConverter`, `FixedEfficiencyConverter` et `EfficiencyCurveConverter`.
+Les quatre types du premier cœur sont `Source`, `ConstantPowerLoad`, `LinearConverter` et `DcDcConverter`.
 
 ### Source
 
@@ -64,13 +64,9 @@ P_loss = (|V_in| - |V_out|) × I
 
 Dans le modèle initial, `V_in` et `V_out` doivent avoir le même signe et `|V_in|` doit être supérieure ou égale à `|V_out|`. Une tension nulle, une inversion de polarité ou une configuration élévatrice est rejetée avec un diagnostic.
 
-### FixedEfficiencyConverter
+### DcDcConverter
 
-Possède une entrée, une sortie et un rendement strictement supérieur à 0 et inférieur ou égal à 1.
-
-### EfficiencyCurveConverter
-
-Possède une entrée, une sortie et une courbe associant puissance de sortie et rendement. Les abscisses sont strictement croissantes et les rendements appartiennent à l'intervalle `]0, 1]`.
+Possède une entrée, une sortie et une courbe associant puissance de sortie et rendement. Les abscisses sont strictement croissantes et les rendements appartiennent à l'intervalle `]0, 1]`. Une courbe à un point représente un rendement constant.
 
 Entre deux points, le rendement est interpolé linéairement. En dehors de la plage, la valeur du point extrême le plus proche est utilisée.
 
@@ -90,7 +86,7 @@ Un mode possède un identifiant, un nom et une table associant chaque composant 
 
 L'état nominal est porté par la propriété `enabled` des composants. L'application d'un mode remplace ces états pour le calcul sans altérer les paramètres nominaux. Un nouveau mode copie l'état actuellement affiché et un nouveau composant est ajouté actif dans tous les modes existants.
 
-Les conteneurs forment une hiérarchie à parent unique sans comportement électrique. Ils agrègent les flux à leur frontière et les dissipations internes ; leur appartenance est explicite et indépendante de la position graphique.
+Les conteneurs forment une hiérarchie à parent unique sans comportement électrique. Ils sont sélectionnables comme des entités de premier rang et plusieurs composants ou conteneurs peuvent être regroupés atomiquement sous un nouveau parent. Ils agrègent les flux à leur frontière et les dissipations internes.
 
 Chaque composant possède au plus un conteneur direct. Une commande de bascule appliquée à un conteneur propage ON ou OFF à tous les composants de sa sous-arborescence. Le conteneur ne porte pas un état électrique supplémentaire : la commande modifie atomiquement les états nominaux ou ceux du mode opérationnel ciblé.
 
@@ -114,5 +110,7 @@ Un calcul réussi retourne un instantané contenant au minimum :
 - les puissances d'entrée, de sortie et dissipées par composant ;
 - les puissances par connexion et par rail utiles à l'affichage ;
 - l'état de mode utilisé.
+
+Chaque résultat de scénario conserve aussi puissance source, dissipation globale instantanée, énergie, statut et diagnostics pour chacun de ses segments.
 
 Un diagnostic contient un code stable, une sévérité, un message lisible et, si possible, l'identifiant de l'entité concernée. Les messages ne servent pas de clé logique.

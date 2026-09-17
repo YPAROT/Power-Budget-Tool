@@ -13,3 +13,5 @@ Décisions initiales :
 - [0003 — Calcul acyclique déterministe](0003-calcul-acyclique-deterministe.md)
 - [0004 — Permettre plusieurs scénarios opérationnels](0004-scenarios-operationnels.md)
 - [0005 — Graphe électrique et outillage initial](0005-graphe-electrique-et-outillage.md)
+- [0006 — Connexions symétriques appartenant à un rail](0006-connexions-symetriques.md)
+- [0007 — Unifier les DC/DC et détailler les scénarios](0007-dcdc-conteneurs-timeline.md)

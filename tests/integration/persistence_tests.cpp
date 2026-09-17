@@ -18,9 +18,10 @@ static Project sample(){
     auto source=makeSource("Bus",{28}),load=makeLoad("Payload",{12});
     auto n=makeNet("28V");
     auto so=*source.output,li=*load.input;
-    p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(n);
+    auto converter=makeDcDcConverter("DC/DC",{5},{{{0},{0.8}},{{10},{0.9}}});
+    p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addComponent(converter);p.schematic.addNet(n);
     auto connectionId=newId<ConnectionTag>();p.schematic.addConnection(n.id,{connectionId,so,li});
-    OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true}}};
+    OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true},{converter.id,true}}};
     p.modes[m.id]=m;
     const auto scenarioId=newId<ScenarioTag>();
     p.scenarios.emplace(scenarioId,OperationalScenario{scenarioId,"Ops",1.2,{{m.id,{10}}}});
@@ -44,7 +45,7 @@ void PersistenceTests::roundTrip(){
     auto r=JsonProjectStore::load(path);QVERIFY2(r.project.has_value(),qPrintable(r.error));
     const auto& loaded=*r.project;
     QCOMPARE(loaded.name,std::string("Mission"));
-    QCOMPARE(loaded.schematic.components().size(),size_t(2));
+    QCOMPARE(loaded.schematic.components().size(),size_t(3));
     QCOMPARE(loaded.schematic.nets().size(),size_t(1));
     QCOMPARE(loaded.modes.size(),size_t(1));
     QCOMPARE(loaded.scenarios.size(),size_t(1));
@@ -66,10 +67,11 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.presentation.connections.begin()->second.waypoints.size(),size_t(2));
     QCOMPARE(loaded.schematic.nets().begin()->second.name,std::string("28V"));
     QCOMPARE(loaded.presentation.rails.begin()->second.labelPosition->x,125.0);
+    bool foundDcDc=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<DcDcConverterSpec>(&component.spec)){foundDcDc=true;QCOMPARE(spec->curve.size(),size_t(2));QCOMPARE(spec->curve.back().efficiency.value,0.9);}}QVERIFY(foundDcDc);
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 void PersistenceTests::autosaveLifecycle(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");QString e;QVERIFY(JsonProjectStore::saveAutosave(sample(),path,&e));QVERIFY(JsonProjectStore::hasAutosave(path));QVERIFY(JsonProjectStore::discardAutosave(path));QVERIFY(!JsonProjectStore::hasAutosave(path));}
 void PersistenceTests::rejectsIncompleteMode(){QTemporaryDir d;auto path=d.filePath("incomplete.pbt.json");auto p=sample();p.modes.begin()->second.states.clear();QString error;QVERIFY(JsonProjectStore::save(p,path,&error));auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
-void PersistenceTests::rejectsFormerMajor(){for(int major:{1,2}){QTemporaryDir d;auto path=d.filePath(QString("old-%1.pbt.json").arg(major));QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(QString(R"({"formatVersion":{"major":%1,"minor":0}})").arg(major).toUtf8());f.close();QVERIFY(!JsonProjectStore::load(path).project);}}
+void PersistenceTests::rejectsFormerMajor(){for(int major:{1,2,3}){QTemporaryDir d;auto path=d.filePath(QString("old-%1.pbt.json").arg(major));QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(QString(R"({"formatVersion":{"major":%1,"minor":0}})").arg(major).toUtf8());f.close();QVERIFY(!JsonProjectStore::load(path).project);}}
 QTEST_APPLESS_MAIN(PersistenceTests)
 #include "persistence_tests.moc"

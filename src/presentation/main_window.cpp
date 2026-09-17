@@ -176,8 +176,7 @@ QString componentTypeName(const ComponentSpec& spec) {
         if constexpr (std::is_same_v<T, SourceSpec>) return QString("SOURCE");
         if constexpr (std::is_same_v<T, ConstantPowerLoadSpec>) return QString("CHARGE");
         if constexpr (std::is_same_v<T, LinearConverterSpec>) return QString("CV LINÉAIRE");
-        if constexpr (std::is_same_v<T, FixedEfficiencyConverterSpec>) return QString("CV RENDEMENT");
-        return QString("CV COURBE");
+        return QString("DC/DC");
     }, spec);
 }
 
@@ -218,8 +217,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     toolbar->addAction("Source", this, [this] { addSource(); });
     toolbar->addAction("Charge", this, [this] { addLoad(); });
     toolbar->addAction("CV linéaire", this, [this] { addLinear(); });
-    toolbar->addAction("CV rendement", this, [this] { addFixedEfficiency(); });
-    toolbar->addAction("CV courbe", this, [this] { addEfficiencyCurve(); });
+    toolbar->addAction("DC/DC", this, [this] { addDcDc(); });
     toolbar->addAction("Conteneur", this, [this] { createContainer(); });
     toolbar->addSeparator();
     toolbar->addAction("Supprimer", QKeySequence::Delete, this, [this] { deleteSelection(); });
@@ -238,6 +236,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     secondaryEdit_ = new QDoubleSpinBox(inspector);
     inspectorHint_ = new QLabel(inspector);
     inspectorHint_->setWordWrap(true);
+    efficiencyTable_=new QTableWidget(0,2,inspector);efficiencyTable_->setHorizontalHeaderLabels({"Pout (W)","Rendement (%)"});efficiencyTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    auto* efficiencyButtons=new QHBoxLayout;addEfficiencyPointButton_=new QPushButton("Ajouter un point",inspector);removeEfficiencyPointButton_=new QPushButton("Retirer",inspector);efficiencyButtons->addWidget(addEfficiencyPointButton_);efficiencyButtons->addWidget(removeEfficiencyPointButton_);
     applyButton_ = new QPushButton("Appliquer", inspector);
     for (auto* editor : {primaryEdit_, secondaryEdit_}) {
         editor->setDecimals(6);
@@ -249,10 +249,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     form->addRow(primaryLabel_, primaryEdit_);
     form->addRow(secondaryLabel_, secondaryEdit_);
     form->addRow(inspectorHint_);
+    form->addRow(efficiencyTable_);form->addRow(efficiencyButtons);
     form->addRow(applyButton_);
     inspectorDock->setWidget(inspector);
     addDockWidget(Qt::RightDockWidgetArea, inspectorDock);
     connect(applyButton_, &QPushButton::clicked, this, [this] { applyInspector(); });
+    connect(addEfficiencyPointButton_,&QPushButton::clicked,this,[this]{addEfficiencyPoint();});connect(removeEfficiencyPointButton_,&QPushButton::clicked,this,[this]{removeEfficiencyPoint();});
 
     auto* modesDock = new QDockWidget("Modes", this);
     auto* modesWidget = new QWidget(modesDock);
@@ -300,13 +302,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     scenarioTable_ = new QTableWidget(0,2,scenariosWidget);scenarioTable_->setHorizontalHeaderLabels({"Mode","Durée (s)"});scenarioTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);scenarioTable_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
     auto* segmentButtons = new QHBoxLayout;auto* addSegmentButton=new QPushButton("Ajouter",scenariosWidget);auto* removeSegmentButton=new QPushButton("Retirer",scenariosWidget);auto* upSegmentButton=new QPushButton("Monter",scenariosWidget);auto* downSegmentButton=new QPushButton("Descendre",scenariosWidget);for(auto*button:{addSegmentButton,removeSegmentButton,upSegmentButton,downSegmentButton})segmentButtons->addWidget(button);
     scenarioResult_=new QLabel(scenariosWidget);scenarioResult_->setWordWrap(true);
-    timelineScene_=new QGraphicsScene(this);timelineView_=new QGraphicsView(timelineScene_,scenariosWidget);timelineView_->setInteractive(false);timelineView_->setMinimumHeight(115);timelineView_->setMaximumHeight(145);timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    timelineScene_=new QGraphicsScene(this);timelineView_=new QGraphicsView(timelineScene_,scenariosWidget);timelineView_->setInteractive(false);timelineView_->setMinimumHeight(220);timelineView_->setMaximumHeight(270);timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scenariosLayout->addWidget(scenarioSelector_);scenariosLayout->addLayout(scenarioButtons);scenariosLayout->addLayout(marginRow);scenariosLayout->addWidget(scenarioTable_);scenariosLayout->addLayout(segmentButtons);scenariosLayout->addWidget(scenarioResult_);scenariosLayout->addWidget(new QLabel("Chronologie",scenariosWidget));scenariosLayout->addWidget(timelineView_);
     scenariosDock->setWidget(scenariosWidget);addDockWidget(Qt::LeftDockWidgetArea,scenariosDock);tabifyDockWidget(modesDock,scenariosDock);
     connect(scenarioSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectScenario(index);});connect(createScenarioButton,&QPushButton::clicked,this,[this]{createScenario();});connect(renameScenarioButton_,&QPushButton::clicked,this,[this]{renameScenario();});connect(deleteScenarioButton_,&QPushButton::clicked,this,[this]{deleteScenario();});connect(addSegmentButton,&QPushButton::clicked,this,[this]{addScenarioSegment();});connect(removeSegmentButton,&QPushButton::clicked,this,[this]{removeScenarioSegment();});connect(upSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(-1);});connect(downSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(1);});connect(scenarioMargin_,&QDoubleSpinBox::valueChanged,this,[this](double value){if(!activeScenario_)return;auto result=service_.setScenarioMargin(*activeScenario_,value);if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});
 
-    auto* profilesDock=new QDockWidget("Profils d'analyse",this);auto* profilesWidget=new QWidget(profilesDock);auto* profilesLayout=new QVBoxLayout(profilesWidget);profileSelector_=new QComboBox(profilesWidget);auto* profileButtons=new QHBoxLayout;auto* createProfileButton=new QPushButton("Créer",profilesWidget);renameProfileButton_=new QPushButton("Renommer",profilesWidget);deleteProfileButton_=new QPushButton("Supprimer",profilesWidget);profileButtons->addWidget(createProfileButton);profileButtons->addWidget(renameProfileButton_);profileButtons->addWidget(deleteProfileButton_);auto* globalRow=new QHBoxLayout;globalLossEnabled_=new QCheckBox("Pertes globales max.",profilesWidget);globalLossLimit_=new QDoubleSpinBox(profilesWidget);globalLossLimit_->setRange(0,1.0e12);globalLossLimit_->setDecimals(3);globalRow->addWidget(globalLossEnabled_);globalRow->addWidget(globalLossLimit_);profileTable_=new QTableWidget(0,4,profilesWidget);profileTable_->setHorizontalHeaderLabels({"Composant","I source max. (A)","P source max. (W)","Pertes max. (W)"});profileTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);for(int column=1;column<4;++column)profileTable_->horizontalHeader()->setSectionResizeMode(column,QHeaderView::ResizeToContents);profilesLayout->addWidget(profileSelector_);profilesLayout->addLayout(profileButtons);profilesLayout->addLayout(globalRow);profilesLayout->addWidget(profileTable_);profilesDock->setWidget(profilesWidget);addDockWidget(Qt::RightDockWidgetArea,profilesDock);tabifyDockWidget(inspectorDock,profilesDock);
-    connect(profileSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectProfile(index);});connect(createProfileButton,&QPushButton::clicked,this,[this]{createProfile();});connect(renameProfileButton_,&QPushButton::clicked,this,[this]{renameProfile();});connect(deleteProfileButton_,&QPushButton::clicked,this,[this]{deleteProfile();});connect(profileTable_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem* item){updateProfileThreshold(item);});auto updateGlobal=[this]{if(!activeProfile_)return;auto profile=service_.project().profiles.at(*activeProfile_);profile.globalLossMax=globalLossEnabled_->isChecked()?std::optional<PowerW>{{globalLossLimit_->value()}}:std::nullopt;auto result=service_.updateProfile(std::move(profile));if(!result.accepted)QMessageBox::warning(this,"Profils",firstDiagnostic(result));refreshScene();};connect(globalLossEnabled_,&QCheckBox::toggled,this,[updateGlobal](bool){updateGlobal();});connect(globalLossLimit_,&QDoubleSpinBox::editingFinished,this,updateGlobal);
+    auto* profilesDock=new QDockWidget("Profils d'analyse",this);auto* profilesWidget=new QWidget(profilesDock);auto* profilesLayout=new QVBoxLayout(profilesWidget);profileSelector_=new QComboBox(profilesWidget);auto* profileButtons=new QHBoxLayout;auto* createProfileButton=new QPushButton("Créer",profilesWidget);renameProfileButton_=new QPushButton("Renommer",profilesWidget);deleteProfileButton_=new QPushButton("Supprimer",profilesWidget);profileButtons->addWidget(createProfileButton);profileButtons->addWidget(renameProfileButton_);profileButtons->addWidget(deleteProfileButton_);auto* globalRow=new QHBoxLayout;globalLossEnabled_=new QCheckBox("Pertes globales max.",profilesWidget);globalLossLimit_=new QDoubleSpinBox(profilesWidget);globalLossLimit_->setRange(0,1.0e12);globalLossLimit_->setDecimals(3);globalRow->addWidget(globalLossEnabled_);globalRow->addWidget(globalLossLimit_);profileTable_=new QTableWidget(0,4,profilesWidget);profileTable_->setHorizontalHeaderLabels({"Composant","I source max. (A)","P source max. (W)","Pertes max. (W)"});profileTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);for(int column=1;column<4;++column)profileTable_->horizontalHeader()->setSectionResizeMode(column,QHeaderView::ResizeToContents);containerProfileTable_=new QTableWidget(0,2,profilesWidget);containerProfileTable_->setHorizontalHeaderLabels({"Conteneur","Pertes max. (W)"});containerProfileTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);containerProfileTable_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);profilesLayout->addWidget(profileSelector_);profilesLayout->addLayout(profileButtons);profilesLayout->addLayout(globalRow);profilesLayout->addWidget(profileTable_);profilesLayout->addWidget(new QLabel("Limites des conteneurs",profilesWidget));profilesLayout->addWidget(containerProfileTable_);profilesDock->setWidget(profilesWidget);addDockWidget(Qt::RightDockWidgetArea,profilesDock);tabifyDockWidget(inspectorDock,profilesDock);
+    connect(profileSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectProfile(index);});connect(createProfileButton,&QPushButton::clicked,this,[this]{createProfile();});connect(renameProfileButton_,&QPushButton::clicked,this,[this]{renameProfile();});connect(deleteProfileButton_,&QPushButton::clicked,this,[this]{deleteProfile();});connect(profileTable_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem* item){updateProfileThreshold(item);});connect(containerProfileTable_,&QTableWidget::itemChanged,this,[this](QTableWidgetItem* item){updateContainerProfileThreshold(item);});auto updateGlobal=[this]{if(!activeProfile_)return;auto profile=service_.project().profiles.at(*activeProfile_);profile.globalLossMax=globalLossEnabled_->isChecked()?std::optional<PowerW>{{globalLossLimit_->value()}}:std::nullopt;auto result=service_.updateProfile(std::move(profile));if(!result.accepted)QMessageBox::warning(this,"Profils",firstDiagnostic(result));refreshScene();};connect(globalLossEnabled_,&QCheckBox::toggled,this,[updateGlobal](bool){updateGlobal();});connect(globalLossLimit_,&QDoubleSpinBox::editingFinished,this,updateGlobal);
 
     auto* containersDock=new QDockWidget("Conteneurs",this);auto* containersWidget=new QWidget(containersDock);auto* containersLayout=new QVBoxLayout(containersWidget);containerSelector_=new QComboBox(containersWidget);auto* containerButtons=new QHBoxLayout;auto* createContainerButton=new QPushButton("Créer depuis la sélection",containersWidget);deleteContainerButton_=new QPushButton("Supprimer",containersWidget);containerButtons->addWidget(createContainerButton);containerButtons->addWidget(deleteContainerButton_);auto* containerForm=new QFormLayout;containerName_=new QLineEdit(containersWidget);containerParent_=new QComboBox(containersWidget);containerMargin_=new QDoubleSpinBox(containersWidget);containerEnabled_=new QCheckBox("Actif dans l'état affiché",containersWidget);containerEnabled_->setTristate(true);containerMargin_->setRange(0,1000);containerMargin_->setDecimals(1);containerForm->addRow("Nom",containerName_);containerForm->addRow("Parent",containerParent_);containerForm->addRow("Marge supplémentaire",containerMargin_);containerForm->addRow(containerEnabled_);containerMembers_=new QTableWidget(0,2,containersWidget);containerMembers_->setHorizontalHeaderLabels({"Composant","Membre"});containerMembers_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);containerMembers_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);auto* applyContainerButton=new QPushButton("Appliquer",containersWidget);containerResult_=new QLabel(containersWidget);containerResult_->setWordWrap(true);containersLayout->addWidget(containerSelector_);containersLayout->addLayout(containerButtons);containersLayout->addLayout(containerForm);containersLayout->addWidget(containerMembers_);containersLayout->addWidget(containerResult_);containersLayout->addWidget(applyContainerButton);containersDock->setWidget(containersWidget);addDockWidget(Qt::RightDockWidgetArea,containersDock);tabifyDockWidget(inspectorDock,containersDock);
     connect(containerSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectContainer(index);});connect(createContainerButton,&QPushButton::clicked,this,[this]{createContainer();});connect(deleteContainerButton_,&QPushButton::clicked,this,[this]{deleteContainer();});connect(applyContainerButton,&QPushButton::clicked,this,[this]{applyContainer();});connect(containerEnabled_,&QCheckBox::checkStateChanged,this,[this](Qt::CheckState state){if(!activeContainer_||state==Qt::PartiallyChecked)return;auto result=service_.setContainerEnabled(*activeContainer_,state==Qt::Checked,activeMode_);if(!result.accepted)QMessageBox::warning(this,"Conteneur",firstDiagnostic(result));refreshScene();});
@@ -350,7 +352,7 @@ void MainWindow::addLinear() {
     refreshScene();
 }
 
-void MainWindow::addFixedEfficiency() {
+void MainWindow::addDcDc() {
     bool ok;
     const auto name = QInputDialog::getText(this, "Convertisseur à rendement", "Nom", QLineEdit::Normal, "DC/DC", &ok);
     if (!ok) return;
@@ -358,26 +360,14 @@ void MainWindow::addFixedEfficiency() {
     if (!ok || voltage == 0) return;
     const auto efficiency = QInputDialog::getDouble(this, "Convertisseur à rendement", "Rendement (%)", 90, 0.01, 100, 2, &ok);
     if (!ok) return;
-    auto component = makeFixedEfficiencyConverter(name.toStdString(), {voltage}, {efficiency / 100.0});
+    auto component = makeDcDcConverter(name.toStdString(), {voltage}, {{{0}, {efficiency / 100.0}}});
     service_.addComponent(std::move(component), {220.0 + placementIndex_ * 20.0, 280.0});
     ++placementIndex_;
     refreshScene();
 }
 
-void MainWindow::addEfficiencyCurve() {
-    bool ok;
-    const auto name = QInputDialog::getText(this, "Convertisseur à courbe", "Nom", QLineEdit::Normal, "DC/DC curve", &ok);
-    if (!ok) return;
-    const auto voltage = QInputDialog::getDouble(this, "Convertisseur à courbe", "Tension de sortie (V)", 5, -10000, 10000, 3, &ok);
-    if (!ok || voltage == 0) return;
-    const auto efficiency = QInputDialog::getDouble(this, "Convertisseur à courbe", "Rendement nominal (%)", 90, 0.01, 100, 2, &ok);
-    if (!ok) return;
-    std::vector<EfficiencyPoint> curve{{{0}, {efficiency / 100.0}}, {{100}, {efficiency / 100.0}}};
-    auto component = makeEfficiencyCurveConverter(name.toStdString(), {voltage}, std::move(curve));
-    service_.addComponent(std::move(component), {220.0 + placementIndex_ * 20.0, 380.0});
-    ++placementIndex_;
-    refreshScene();
-}
+void MainWindow::addEfficiencyPoint(){const int row=efficiencyTable_->rowCount();efficiencyTable_->insertRow(row);efficiencyTable_->setItem(row,0,new QTableWidgetItem(QString::number(row?100.0*row:0.0)));efficiencyTable_->setItem(row,1,new QTableWidgetItem("90"));}
+void MainWindow::removeEfficiencyPoint(){if(efficiencyTable_->rowCount()<=1){QMessageBox::information(this,"DC/DC","La courbe doit conserver au moins un point.");return;}const int row=efficiencyTable_->currentRow()>=0?efficiencyTable_->currentRow():efficiencyTable_->rowCount()-1;efficiencyTable_->removeRow(row);}
 
 void MainWindow::connectSelection() {
     QList<QGraphicsItem*> selected;
@@ -496,13 +486,15 @@ void MainWindow::refreshScene() {
     for (const auto& [id, component] : service_.project().schematic.components()) {
         const auto componentResult = result.components.at(id);
         const auto state = componentResult.state;
+        const bool warning=std::ranges::any_of(result.diagnostics,[&](const auto& diagnostic){return diagnostic.severity==Severity::Warning&&diagnostic.entityId==id.value();});
         const QColor color = state == EntityState::Off ? QColor("#dddddd")
-            : state == EntityState::Unpowered ? QColor("#ffd6d6")
-            : state == EntityState::Error ? QColor("#ffaaaa") : QColor("#dceeff");
+            : state == EntityState::Unpowered ? QColor("#d9d7ee")
+            : state == EntityState::Error ? QColor("#ffaaaa") : warning?QColor("#ffe082"):QColor("#dceeff");
+        const QString stateText=state==EntityState::Off?"OFF":state==EntityState::Unpowered?"⚡ NON ALIMENTÉ":state==EntityState::Error?"⛔ ERREUR":warning?"⚠ WARNING":"ALIMENTÉ";
         auto* item = new ComponentItem(
             [this, id](QPointF position) { updatePosition(id, position.x(), position.y()); },
             [this, id] { toggleComponent(id); });
-        item->setPen(QPen(state == EntityState::Error ? Qt::red : Qt::black, 2));
+        item->setPen(QPen(state == EntityState::Error ? Qt::red : warning?Qt::darkYellow:Qt::black, state==EntityState::Error||warning?3:2));
         item->setBrush(color);
         item->setData(0, QString::fromStdString(id.value()));
         item->setData(1, "component");
@@ -511,8 +503,8 @@ void MainWindow::refreshScene() {
             item->setPos(layout->second.position.x, layout->second.position.y);
         }
         scene_->addItem(item);
-        auto* text = scene_->addText(QString("%1\n%2\nPin %3 W  Pout %4 W\nPertes %5 W")
-            .arg(componentTypeName(component.spec), QString::fromStdString(component.name))
+        auto* text = scene_->addText(QString("%1 — %2\n%3\nPin %4 W  Pout %5 W\nPertes %6 W")
+            .arg(componentTypeName(component.spec),stateText,QString::fromStdString(component.name))
             .arg(componentResult.input.value, 0, 'g', 4)
             .arg(componentResult.output.value, 0, 'g', 4)
             .arg(componentResult.loss.value, 0, 'g', 4));
@@ -623,6 +615,7 @@ void MainWindow::showComponentInInspector(const ComponentId& id) {
     secondaryEdit_->setRange(-1.0e9, 1.0e9);
     secondaryLabel_->show();
     secondaryEdit_->show();
+    efficiencyTable_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();
     inspectorHint_->clear();
     std::visit([&](const auto& spec) {
         using T = std::decay_t<decltype(spec)>;
@@ -639,17 +632,11 @@ void MainWindow::showComponentInInspector(const ComponentId& id) {
             primaryLabel_->setText("Tension de sortie (V)");
             primaryEdit_->setValue(spec.outputVoltage.value);
             secondaryLabel_->hide(); secondaryEdit_->hide();
-        } else if constexpr (std::is_same_v<T, FixedEfficiencyConverterSpec>) {
-            primaryLabel_->setText("Tension de sortie (V)");
-            primaryEdit_->setValue(spec.outputVoltage.value);
-            secondaryLabel_->setText("Rendement (%)");
-            secondaryEdit_->setRange(0, 100);
-            secondaryEdit_->setValue(spec.efficiency.value * 100.0);
         } else {
             primaryLabel_->setText("Tension de sortie (V)");
             primaryEdit_->setValue(spec.outputVoltage.value);
             secondaryLabel_->hide(); secondaryEdit_->hide();
-            inspectorHint_->setText("L’édition détaillée de la courbe de rendement sera ajoutée dans une étape dédiée.");
+            efficiencyTable_->setRowCount(0);for(const auto& point:spec.curve){const int row=efficiencyTable_->rowCount();efficiencyTable_->insertRow(row);efficiencyTable_->setItem(row,0,new QTableWidgetItem(QString::number(point.outputPower.value,'g',12)));efficiencyTable_->setItem(row,1,new QTableWidgetItem(QString::number(point.efficiency.value*100.0,'g',12)));}efficiencyTable_->show();addEfficiencyPointButton_->show();removeEfficiencyPointButton_->show();
         }
     }, value.spec);
     nameEdit_->setEnabled(true);
@@ -665,7 +652,7 @@ void MainWindow::showRailInInspector(const RailId& id) {
     if(found==service_.project().schematic.nets().end()){clearInspector();return;}
     inspectedComponent_.reset();inspectedRail_=id;
     inspectorTitle_->setText("RAIL");nameEdit_->setText(QString::fromStdString(found->second.name));nameEdit_->setEnabled(true);
-    enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();applyButton_->setEnabled(true);
+    enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();efficiencyTable_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();applyButton_->setEnabled(true);
     QString producer="Aucune";
     for(const auto& connection:found->second.connections)for(const auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint){const auto& port=service_.project().schematic.ports().at(*endpoint);if(port.direction==PortDirection::Output)producer=QString::fromStdString(service_.project().schematic.components().at(port.owner).name);}
     const auto analysis=service_.analyze(activeMode_,activeProfile_);QString values;
@@ -687,6 +674,7 @@ void MainWindow::clearInspector() {
     primaryEdit_->setValue(0);
     secondaryLabel_->hide();
     secondaryEdit_->hide();
+    efficiencyTable_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();
     inspectorHint_->clear();
     nameEdit_->setEnabled(false);
     enabledEdit_->setEnabled(false);
@@ -708,9 +696,7 @@ void MainWindow::applyInspector() {
             spec.requestedPower = {primaryEdit_->value()};
         } else {
             spec.outputVoltage = {primaryEdit_->value()};
-            if constexpr (std::is_same_v<T, FixedEfficiencyConverterSpec>) {
-                spec.efficiency = {secondaryEdit_->value() / 100.0};
-            }
+            if constexpr (std::is_same_v<T, DcDcConverterSpec>) {spec.curve.clear();for(int row=0;row<efficiencyTable_->rowCount();++row){bool powerOk=false,efficiencyOk=false;const double power=efficiencyTable_->item(row,0)?efficiencyTable_->item(row,0)->text().toDouble(&powerOk):0;const double efficiency=efficiencyTable_->item(row,1)?efficiencyTable_->item(row,1)->text().toDouble(&efficiencyOk):0;if(!powerOk||!efficiencyOk){spec.curve.clear();break;}spec.curve.push_back({{power},{efficiency/100.0}});}std::ranges::sort(spec.curve,{},[](const auto& point){return point.outputPower.value;});}
         }
     }, component.spec);
     const auto result = service_.updateComponent(std::move(component), activeMode_, enabledEdit_->isChecked());
@@ -825,24 +811,28 @@ void MainWindow::rebuildScenariosPanel(){const QSignalBlocker selectorBlocker(sc
 
 void MainWindow::rebuildTimeline(){
     timelineScene_->clear();
-    if(!activeScenario_||!service_.project().scenarios.contains(*activeScenario_)){timelineScene_->addText("Aucun scénario sélectionné");timelineScene_->setSceneRect(0,0,320,80);return;}
+    if(!activeScenario_||!service_.project().scenarios.contains(*activeScenario_)){timelineScene_->addText("Aucun scénario sélectionné");timelineScene_->setSceneRect(0,0,320,190);return;}
     const auto& scenario=service_.project().scenarios.at(*activeScenario_);
     double total=0;for(const auto& segment:scenario.timeline)total+=segment.duration.value;
     const double scale=total>0?std::max(1.0,700.0/total):1.0;
-    double x=0;
+    const auto scenarioResults=Calculator{}.calculateScenarios(service_.project(),activeProfile_);const auto calculated=std::ranges::find_if(scenarioResults,[&](const auto& value){return value.scenario==*activeScenario_;});
+    double maxLoss=0;double threshold=0;if(activeProfile_){const auto& profile=service_.project().profiles.at(*activeProfile_);if(profile.globalLossMax)threshold=profile.globalLossMax->value;}if(calculated!=scenarioResults.end())for(const auto& segment:calculated->segments)maxLoss=std::max(maxLoss,segment.globalLoss.value);const double yMaximum=std::max({1.0,maxLoss,threshold})*1.1;const double graphTop=15,graphBottom=115,blockTop=135;
+    timelineScene_->addLine(0,graphBottom,std::max(700.0,total*scale),graphBottom,QPen(Qt::black));auto* axisLabel=timelineScene_->addText(QString("%1 W").arg(yMaximum,0,'g',4));axisLabel->setPos(0,graphTop-15);
+    if(threshold>0){const double y=graphBottom-(threshold/yMaximum)*(graphBottom-graphTop);auto* line=timelineScene_->addLine(0,y,std::max(700.0,total*scale),y,QPen(Qt::darkYellow,2,Qt::DashLine));line->setToolTip(QString("Seuil global : %1 W").arg(threshold,0,'g',8));}
+    QPainterPath lossPath;bool first=true;double x=0;std::size_t index=0;
     for(const auto& segment:scenario.timeline){
         const auto mode=service_.project().modes.find(segment.mode);
         const QString modeName=mode==service_.project().modes.end()?"Mode absent":QString::fromStdString(mode->second.name);
-        const auto result=service_.analyze(segment.mode,activeProfile_);
+        ScenarioSegmentResult result;result.mode=segment.mode;result.duration=segment.duration;result.status=AnalysisStatus::Incomplete;if(calculated!=scenarioResults.end()&&index<calculated->segments.size())result=calculated->segments[index];
         const double width=std::max(70.0,segment.duration.value*scale);
-        QColor color=QColor::fromHsv(static_cast<int>(qHash(modeName)%360),105,220);
+        QColor color("#b7cfea");
         if(result.status==AnalysisStatus::Incomplete)color=QColor("#ef9a9a");else if(result.status==AnalysisStatus::Warning)color=QColor("#ffe082");
-        auto* block=timelineScene_->addRect(x,8,width,64,QPen(Qt::darkGray),QBrush(color));
-        block->setToolTip(QString("%1\nDurée : %2 s\nPuissance : %3 W\nÉnergie : %4 J\nStatut : %5").arg(modeName).arg(segment.duration.value,0,'g',8).arg(result.totalSourcePower.value,0,'g',8).arg(result.totalSourcePower.value*segment.duration.value,0,'g',8).arg(result.status==AnalysisStatus::Incomplete?"Incomplet":result.status==AnalysisStatus::Warning?"Warning":"Valide"));
-        auto* text=timelineScene_->addText(QString("%1\n%2 s").arg(modeName).arg(segment.duration.value,0,'g',6));text->setTextWidth(width-8);text->setPos(x+4,12);text->setAcceptedMouseButtons(Qt::NoButton);
-        x+=width;
+        const QString status=result.status==AnalysisStatus::Incomplete?"⛔ Incomplet":result.status==AnalysisStatus::Warning?"⚠ Warning":"Valide";const QString tooltip=QString("%1\nDurée : %2 s\nPuissance : %3 W\nDissipation : %4 W\nÉnergie : %5 J\nStatut : %6").arg(modeName).arg(segment.duration.value,0,'g',8).arg(result.totalSourcePower.value,0,'g',8).arg(result.globalLoss.value,0,'g',8).arg(result.energyJ,0,'g',8).arg(status);
+        auto* block=timelineScene_->addRect(x,blockTop,width,55,QPen(result.status==AnalysisStatus::Incomplete?Qt::red:result.status==AnalysisStatus::Warning?Qt::darkYellow:Qt::darkBlue),QBrush(color));block->setToolTip(tooltip);
+        auto* text=timelineScene_->addText(QString("%1\n%2 s — %3").arg(modeName).arg(segment.duration.value,0,'g',6).arg(status));text->setTextWidth(width-8);text->setPos(x+4,blockTop+3);text->setAcceptedMouseButtons(Qt::NoButton);
+        const double y=graphBottom-(result.globalLoss.value/yMaximum)*(graphBottom-graphTop);if(first){lossPath.moveTo(x,graphBottom);lossPath.lineTo(x,y);first=false;}else lossPath.lineTo(x,y);lossPath.lineTo(x+width,y);block->setToolTip(tooltip);x+=width;++index;
     }
-    timelineScene_->setSceneRect(0,0,std::max(x,320.0),82);
+    auto* curve=timelineScene_->addPath(lossPath,QPen(QColor("#4054a8"),3));curve->setToolTip("Dissipation globale instantanée");timelineScene_->setSceneRect(0,0,std::max(x,320.0),200);
 }
 
 void MainWindow::selectScenario(int index){if(index<0){activeScenario_.reset();rebuildScenariosPanel();rebuildTimeline();return;}activeScenario_=ScenarioId{scenarioSelector_->itemData(index).toString().toStdString()};rebuildScenariosPanel();rebuildTimeline();}
@@ -859,7 +849,7 @@ void MainWindow::removeScenarioSegment(){if(!activeScenario_||scenarioTable_->cu
 
 void MainWindow::moveScenarioSegment(int offset){if(!activeScenario_||scenarioTable_->currentRow()<0)return;const auto from=scenarioTable_->currentRow();const auto to=from+offset;if(to<0||to>=scenarioTable_->rowCount())return;auto result=service_.moveScenarioSegment(*activeScenario_,static_cast<std::size_t>(from),static_cast<std::size_t>(to));if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();scenarioTable_->selectRow(to);}
 
-void MainWindow::rebuildProfilesPanel(){const QSignalBlocker selectorBlocker(profileSelector_);const QSignalBlocker tableBlocker(profileTable_);const QSignalBlocker enabledBlocker(globalLossEnabled_);const QSignalBlocker limitBlocker(globalLossLimit_);profileSelector_->clear();profileSelector_->addItem("Sans profil",QString{});int selected=0;for(const auto&[id,profile]:service_.project().profiles){profileSelector_->addItem(QString::fromStdString(profile.name),QString::fromStdString(id.value()));if(activeProfile_&&id==*activeProfile_)selected=profileSelector_->count()-1;}if(selected==0)activeProfile_.reset();profileSelector_->setCurrentIndex(selected);const bool enabled=activeProfile_.has_value();renameProfileButton_->setEnabled(enabled);deleteProfileButton_->setEnabled(enabled);globalLossEnabled_->setEnabled(enabled);globalLossLimit_->setEnabled(enabled);profileTable_->setEnabled(enabled);profileTable_->setRowCount(0);if(!enabled){globalLossEnabled_->setChecked(false);globalLossLimit_->setValue(0);return;}const auto& profile=service_.project().profiles.at(*activeProfile_);globalLossEnabled_->setChecked(profile.globalLossMax.has_value());globalLossLimit_->setValue(profile.globalLossMax?profile.globalLossMax->value:0);for(const auto&[id,component]:service_.project().schematic.components()){auto row=profileTable_->rowCount();profileTable_->insertRow(row);auto* name=new QTableWidgetItem(QString::fromStdString(component.name));name->setData(Qt::UserRole,QString::fromStdString(id.value()));name->setFlags(name->flags()&~Qt::ItemIsEditable);profileTable_->setItem(row,0,name);const bool source=std::holds_alternative<SourceSpec>(component.spec);auto makeValue=[&](const auto& values,bool applicable){auto* item=new QTableWidgetItem;item->setData(Qt::UserRole,QString::fromStdString(id.value()));if(values.contains(id))item->setText(QString::number(values.at(id).value,'g',12));if(!applicable)item->setFlags(item->flags()&~Qt::ItemIsEditable),item->setBackground(QColor("#eeeeee"));return item;};profileTable_->setItem(row,1,makeValue(profile.sourceCurrentMax,source));profileTable_->setItem(row,2,makeValue(profile.sourcePowerMax,source));profileTable_->setItem(row,3,makeValue(profile.componentLossMax,true));}}
+void MainWindow::rebuildProfilesPanel(){const QSignalBlocker selectorBlocker(profileSelector_);const QSignalBlocker tableBlocker(profileTable_);const QSignalBlocker containerTableBlocker(containerProfileTable_);const QSignalBlocker enabledBlocker(globalLossEnabled_);const QSignalBlocker limitBlocker(globalLossLimit_);profileSelector_->clear();profileSelector_->addItem("Sans profil",QString{});int selected=0;for(const auto&[id,profile]:service_.project().profiles){profileSelector_->addItem(QString::fromStdString(profile.name),QString::fromStdString(id.value()));if(activeProfile_&&id==*activeProfile_)selected=profileSelector_->count()-1;}if(selected==0)activeProfile_.reset();profileSelector_->setCurrentIndex(selected);const bool enabled=activeProfile_.has_value();renameProfileButton_->setEnabled(enabled);deleteProfileButton_->setEnabled(enabled);globalLossEnabled_->setEnabled(enabled);globalLossLimit_->setEnabled(enabled);profileTable_->setEnabled(enabled);containerProfileTable_->setEnabled(enabled);profileTable_->setRowCount(0);containerProfileTable_->setRowCount(0);if(!enabled){globalLossEnabled_->setChecked(false);globalLossLimit_->setValue(0);return;}const auto& profile=service_.project().profiles.at(*activeProfile_);globalLossEnabled_->setChecked(profile.globalLossMax.has_value());globalLossLimit_->setValue(profile.globalLossMax?profile.globalLossMax->value:0);for(const auto&[id,component]:service_.project().schematic.components()){auto row=profileTable_->rowCount();profileTable_->insertRow(row);auto* name=new QTableWidgetItem(QString::fromStdString(component.name));name->setData(Qt::UserRole,QString::fromStdString(id.value()));name->setFlags(name->flags()&~Qt::ItemIsEditable);profileTable_->setItem(row,0,name);const bool source=std::holds_alternative<SourceSpec>(component.spec);auto makeValue=[&](const auto& values,bool applicable){auto* item=new QTableWidgetItem;item->setData(Qt::UserRole,QString::fromStdString(id.value()));if(values.contains(id))item->setText(QString::number(values.at(id).value,'g',12));if(!applicable)item->setFlags(item->flags()&~Qt::ItemIsEditable),item->setBackground(QColor("#eeeeee"));return item;};profileTable_->setItem(row,1,makeValue(profile.sourceCurrentMax,source));profileTable_->setItem(row,2,makeValue(profile.sourcePowerMax,source));profileTable_->setItem(row,3,makeValue(profile.componentLossMax,true));}for(const auto&[id,container]:service_.project().schematic.containers()){const int row=containerProfileTable_->rowCount();containerProfileTable_->insertRow(row);auto* name=new QTableWidgetItem(QString::fromStdString(container.name));name->setFlags(name->flags()&~Qt::ItemIsEditable);containerProfileTable_->setItem(row,0,name);auto* value=new QTableWidgetItem;value->setData(Qt::UserRole,QString::fromStdString(id.value()));if(profile.containerLossMax.contains(id))value->setText(QString::number(profile.containerLossMax.at(id).value,'g',12));containerProfileTable_->setItem(row,1,value);}}
 
 void MainWindow::selectProfile(int index){if(index<=0)activeProfile_.reset();else activeProfile_=ProfileId{profileSelector_->itemData(index).toString().toStdString()};refreshScene();}
 void MainWindow::createProfile(){bool accepted=false;auto name=QInputDialog::getText(this,"Nouveau profil","Nom",QLineEdit::Normal,"Nouveau profil",&accepted);if(!accepted)return;auto id=newId<ProfileTag>();auto result=service_.createProfile(id,name.toStdString());if(!result.accepted){QMessageBox::warning(this,"Profils",firstDiagnostic(result));return;}activeProfile_=id;refreshScene();}
@@ -867,7 +857,9 @@ void MainWindow::renameProfile(){if(!activeProfile_)return;bool accepted=false;a
 void MainWindow::deleteProfile(){if(!activeProfile_)return;auto result=service_.deleteProfile(*activeProfile_);if(!result.accepted)QMessageBox::warning(this,"Profils",firstDiagnostic(result));else activeProfile_.reset();refreshScene();}
 void MainWindow::updateProfileThreshold(QTableWidgetItem* item){if(!activeProfile_||!item||item->column()==0)return;bool valid=true;const auto text=item->text().trimmed();const auto value=text.isEmpty()?0.0:text.toDouble(&valid);if(!valid||value<0){QMessageBox::warning(this,"Profils","Le seuil doit être vide ou positif.");QTimer::singleShot(0,this,[this]{rebuildProfilesPanel();});return;}auto profile=service_.project().profiles.at(*activeProfile_);auto id=ComponentId{item->data(Qt::UserRole).toString().toStdString()};auto update=[&](auto& values){if(text.isEmpty())values.erase(id);else values[id]={value};};if(item->column()==1)update(profile.sourceCurrentMax);else if(item->column()==2)update(profile.sourcePowerMax);else update(profile.componentLossMax);auto result=service_.updateProfile(std::move(profile));if(!result.accepted)QMessageBox::warning(this,"Profils",firstDiagnostic(result));QTimer::singleShot(0,this,[this]{refreshScene();});}
 
-void MainWindow::createContainer(){std::vector<ComponentId> members;for(auto* item:scene_->selectedItems())if(item->data(1).toString()=="component")members.emplace_back(item->data(0).toString().toStdString());if(members.empty()){QMessageBox::information(this,"Conteneur","Sélectionnez au moins un composant.");return;}bool accepted=false;auto name=QInputDialog::getText(this,"Nouveau conteneur","Nom",QLineEdit::Normal,"Conteneur",&accepted);if(!accepted)return;Container container{newId<ContainerTag>(),name.toStdString(),{},std::move(members)};auto id=container.id;auto result=service_.createContainer(std::move(container));if(!result.accepted){QMessageBox::warning(this,"Conteneur",firstDiagnostic(result));return;}activeContainer_=id;refreshScene();}
+void MainWindow::updateContainerProfileThreshold(QTableWidgetItem* item){if(!activeProfile_||!item||item->column()!=1)return;bool valid=true;const auto text=item->text().trimmed();const double value=text.isEmpty()?0.0:text.toDouble(&valid);if(!valid||value<0){QMessageBox::warning(this,"Profils","Le seuil doit être vide ou positif.");QTimer::singleShot(0,this,[this]{rebuildProfilesPanel();});return;}auto profile=service_.project().profiles.at(*activeProfile_);const auto id=ContainerId{item->data(Qt::UserRole).toString().toStdString()};if(text.isEmpty())profile.containerLossMax.erase(id);else profile.containerLossMax[id]={value};const auto result=service_.updateProfile(std::move(profile));if(!result.accepted)QMessageBox::warning(this,"Profils",firstDiagnostic(result));QTimer::singleShot(0,this,[this]{refreshScene();});}
+
+void MainWindow::createContainer(){std::vector<ComponentId> members;std::vector<ContainerId> children;for(auto* item:scene_->selectedItems()){if(item->data(1).toString()=="component")members.emplace_back(item->data(0).toString().toStdString());else if(item->data(1).toString()=="container")children.emplace_back(item->data(0).toString().toStdString());}if(members.empty()&&children.empty()){QMessageBox::information(this,"Conteneur","Sélectionnez au moins un composant ou un conteneur.");return;}bool accepted=false;auto name=QInputDialog::getText(this,"Nouveau conteneur","Nom",QLineEdit::Normal,"Conteneur",&accepted);if(!accepted)return;Container container{newId<ContainerTag>(),name.toStdString(),{},std::move(members)};auto id=container.id;auto result=service_.createContainer(std::move(container),std::move(children));if(!result.accepted){QMessageBox::warning(this,"Conteneur",firstDiagnostic(result));return;}activeContainer_=id;refreshScene();}
 
 void MainWindow::rebuildContainersPanel(){const QSignalBlocker selectorBlocker(containerSelector_);const QSignalBlocker membersBlocker(containerMembers_);const QSignalBlocker enabledBlocker(containerEnabled_);containerSelector_->clear();containerSelector_->addItem("Aucun",QString{});int selected=0;for(const auto&[id,container]:service_.project().schematic.containers()){containerSelector_->addItem(QString::fromStdString(container.name),QString::fromStdString(id.value()));if(activeContainer_&&id==*activeContainer_)selected=containerSelector_->count()-1;}if(selected==0)activeContainer_.reset();containerSelector_->setCurrentIndex(selected);const bool enabled=activeContainer_.has_value();containerName_->setEnabled(enabled);containerParent_->setEnabled(enabled);containerMargin_->setEnabled(enabled);containerEnabled_->setEnabled(enabled);containerMembers_->setEnabled(enabled);deleteContainerButton_->setEnabled(enabled);containerMembers_->setRowCount(0);containerParent_->clear();containerParent_->addItem("Aucun",QString{});if(!enabled){containerName_->clear();containerMargin_->setValue(0);containerEnabled_->setCheckState(Qt::Unchecked);containerResult_->clear();return;}const auto& container=service_.project().schematic.containers().at(*activeContainer_);containerName_->setText(QString::fromStdString(container.name));for(const auto&[id,parent]:service_.project().schematic.containers())if(id!=*activeContainer_)containerParent_->addItem(QString::fromStdString(parent.name),QString::fromStdString(id.value()));if(container.parent){auto index=containerParent_->findData(QString::fromStdString(container.parent->value()));if(index>=0)containerParent_->setCurrentIndex(index);}auto layout=service_.project().presentation.containers.find(*activeContainer_);containerMargin_->setValue(layout==service_.project().presentation.containers.end()?0:layout->second.extraMargin);for(const auto&[id,component]:service_.project().schematic.components()){auto row=containerMembers_->rowCount();containerMembers_->insertRow(row);auto* name=new QTableWidgetItem(QString::fromStdString(component.name));name->setFlags(name->flags()&~Qt::ItemIsEditable);auto* member=new QTableWidgetItem;member->setData(Qt::UserRole,QString::fromStdString(id.value()));member->setFlags((member->flags()|Qt::ItemIsUserCheckable)&~Qt::ItemIsEditable);member->setCheckState(std::ranges::find(container.components,id)!=container.components.end()?Qt::Checked:Qt::Unchecked);containerMembers_->setItem(row,0,name);containerMembers_->setItem(row,1,member);}std::vector<ComponentId> descendants;std::function<void(ContainerId)>collect=[&](ContainerId current){const auto& value=service_.project().schematic.containers().at(current);descendants.insert(descendants.end(),value.components.begin(),value.components.end());for(const auto&[childId,child]:service_.project().schematic.containers())if(child.parent==current)collect(childId);};collect(*activeContainer_);int onCount=0;for(auto id:descendants){const auto& component=service_.project().schematic.components().at(id);if(activeMode_?service_.project().modes.at(*activeMode_).states.at(id):component.enabled)++onCount;}containerEnabled_->setCheckState(onCount==0?Qt::Unchecked:onCount==static_cast<int>(descendants.size())?Qt::Checked:Qt::PartiallyChecked);auto analysis=service_.analyze(activeMode_,activeProfile_);const auto& values=analysis.containers.at(*activeContainer_);containerResult_->setText(QString("Pin %1 W — Pout %2 W — pertes %3 W").arg(values.input.value,0,'g',6).arg(values.output.value,0,'g',6).arg(values.loss.value,0,'g',6));}
 

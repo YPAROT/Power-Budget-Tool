@@ -15,7 +15,7 @@ namespace {
 
 using namespace domain;
 
-constexpr int formatMajor = 3;
+constexpr int formatMajor = 4;
 constexpr int formatMinor = 0;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
@@ -41,12 +41,8 @@ QJsonObject componentSpecToJson(const ComponentSpec& spec) {
                 object = {{"type", "load"}, {"power", value.requestedPower.value}};
             } else if constexpr (std::is_same_v<T, LinearConverterSpec>) {
                 object = {{"type", "linear"}, {"vout", value.outputVoltage.value}};
-            } else if constexpr (std::is_same_v<T, FixedEfficiencyConverterSpec>) {
-                object = {{"type", "fixed"},
-                          {"vout", value.outputVoltage.value},
-                          {"efficiency", value.efficiency.value}};
             } else {
-                object = {{"type", "curve"}, {"vout", value.outputVoltage.value}};
+                object = {{"type", "dcdc"}, {"vout", value.outputVoltage.value}};
                 QJsonArray curve;
                 for (const auto& point : value.curve) {
                     curve.append(QJsonObject{{"power", point.outputPower.value},
@@ -70,17 +66,13 @@ std::optional<ComponentSpec> componentSpecFromJson(const QJsonObject& object) {
     if (type == "linear") {
         return LinearConverterSpec{{object["vout"].toDouble()}};
     }
-    if (type == "fixed") {
-        return FixedEfficiencyConverterSpec{{object["vout"].toDouble()},
-                                            {object["efficiency"].toDouble()}};
-    }
-    if (type == "curve") {
+    if (type == "dcdc") {
         std::vector<EfficiencyPoint> curve;
         for (const auto& value : object["curve"].toArray()) {
             const auto point = value.toObject();
             curve.push_back({{point["power"].toDouble()}, {point["efficiency"].toDouble()}});
         }
-        return EfficiencyCurveConverterSpec{{object["vout"].toDouble()}, std::move(curve)};
+        return DcDcConverterSpec{{object["vout"].toDouble()}, std::move(curve)};
     }
     return std::nullopt;
 }

@@ -28,8 +28,9 @@ private:
     void addSource();
     void addLoad();
     void addLinear();
-    void addFixedEfficiency();
-    void addEfficiencyCurve();
+    void addDcDc();
+    void addEfficiencyPoint();
+    void removeEfficiencyPoint();
     void connectSelection();
     void deleteSelection();
     void addWaypoint(const domain::ConnectionId&, double, double);
@@ -69,6 +70,7 @@ private:
     void renameProfile();
     void deleteProfile();
     void updateProfileThreshold(QTableWidgetItem*);
+    void updateContainerProfileThreshold(QTableWidgetItem*);
     void createContainer();
     void rebuildContainersPanel();
     void selectContainer(int index);
@@ -88,6 +90,9 @@ private:
     QDoubleSpinBox* secondaryEdit_{};
     QLabel* inspectorHint_{};
     QPushButton* applyButton_{};
+    QTableWidget* efficiencyTable_{};
+    QPushButton* addEfficiencyPointButton_{};
+    QPushButton* removeEfficiencyPointButton_{};
     QComboBox* modeSelector_{};
     QTableWidget* modeTable_{};
     QPushButton* renameModeButton_{};
@@ -102,6 +107,7 @@ private:
     QPushButton* deleteScenarioButton_{};
     QComboBox* profileSelector_{};
     QTableWidget* profileTable_{};
+    QTableWidget* containerProfileTable_{};
     QCheckBox* globalLossEnabled_{};
     QDoubleSpinBox* globalLossLimit_{};
     QPushButton* renameProfileButton_{};

@@ -31,19 +31,9 @@ P_loss = (|V_in| - |V_out|) × I
 
 Cette relation implique un rendement équivalent `|V_out| / |V_in|`. La polarité reste une donnée du modèle même si le calcul énergétique utilise les modules. Le modèle ne tient pas compte d'un courant de repos ; son ajout nécessitera une extension explicite de la spécification.
 
-### Convertisseur à rendement constant
+### Convertisseur DC/DC
 
-Pour un rendement `η` dans `]0, 1]` :
-
-```text
-P_out = somme des P_in des consommateurs aval actifs
-P_in = P_out / η
-P_loss = P_in - P_out
-```
-
-### Convertisseur à courbe de rendement
-
-Le rendement est évalué en fonction de `P_out`, avec interpolation linéaire entre les points et saturation aux valeurs extrêmes. Les mêmes équations que le convertisseur constant sont ensuite appliquées.
+Le rendement est évalué en fonction de `P_out`, avec interpolation linéaire entre les points et saturation aux valeurs extrêmes. Une courbe à un point fournit un rendement constant. Les équations appliquées sont `P_in = P_out / η` et `P_loss = P_in - P_out`.
 
 ### Loi personnalisée
 
@@ -78,7 +68,7 @@ Le calcul échoue avec diagnostics dans les cas suivants :
 - valeur invalide retournée par une loi personnalisée ;
 - paramètre numérique invalide lors de son édition.
 
-Un port de sortie sans consommateur est autorisé et porte une puissance nulle. Un composant actif sans alimentation prend l'état `Unpowered`, contribue pour zéro et est signalé visuellement sans warning textuel. Une erreur locale rend le résultat global `Incomplete` mais n'empêche pas le calcul des branches indépendantes.
+Un port de sortie sans consommateur est autorisé et porte une puissance nulle. Un composant actif sans alimentation prend l'état `Unpowered`, contribue pour zéro, ne produit pas d'erreur et conserve son état explicite ON/OFF. Une erreur locale rend le résultat global `Incomplete` mais n'empêche pas le calcul des branches indépendantes.
 
 ## Cycles
 
