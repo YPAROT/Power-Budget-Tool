@@ -25,14 +25,13 @@ public:
     domain::OperationResult addConnection(domain::Net, const domain::PortId& producer,
                                           const domain::PortId& consumer);
     domain::OperationResult deleteNet(const domain::NetId&);
-    domain::OperationResult setConnectionWaypoints(const domain::NetId&, const domain::BranchId&,
-                                                   std::vector<domain::Point>);
+    domain::OperationResult setConnectionWaypoints(const domain::ConnectionId&, std::vector<domain::Point>);
     domain::OperationResult dropConnection(const domain::PortId& start,
                                            std::optional<domain::PortId> target,
                                            domain::Point dropPosition);
-    domain::OperationResult dropProducer(const domain::NetId&, std::optional<domain::PortId>, domain::Point);
-    domain::OperationResult dropConsumer(const domain::NetId&, const domain::BranchId&,
+    domain::OperationResult dropEndpoint(const domain::ConnectionId&, int endpoint,
                                          std::optional<domain::PortId>, domain::Point);
+    domain::OperationResult deleteConnection(const domain::ConnectionId&);
     domain::OperationResult updateComponent(domain::Component,
                                             std::optional<domain::ModeId> mode = std::nullopt,
                                             std::optional<bool> contextualEnabled = std::nullopt);

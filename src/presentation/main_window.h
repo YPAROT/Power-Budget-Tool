@@ -31,12 +31,11 @@ private:
     void addEfficiencyCurve();
     void connectSelection();
     void deleteSelection();
-    void addWaypoint(const domain::NetId&, const domain::BranchId&, double, double);
-    void moveWaypoint(const domain::NetId&, const domain::BranchId&, int index, double, double);
-    void deleteWaypoint(const domain::NetId&, const domain::BranchId&, int index);
+    void addWaypoint(const domain::ConnectionId&, double, double);
+    void moveWaypoint(const domain::ConnectionId&, int index, double, double);
+    void deleteWaypoint(const domain::ConnectionId&, int index);
     void dropConnection(const domain::PortId&, const QPointF&);
-    void dropProducer(const domain::NetId&, const QPointF&);
-    void dropConsumer(const domain::NetId&, const domain::BranchId&, const QPointF&);
+    void dropEndpoint(const domain::ConnectionId&, int endpoint, const QPointF&);
     void refreshScene();
     void calculate();
     void save();
@@ -72,8 +71,8 @@ private:
     QPushButton* deleteModeButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
     std::optional<domain::ModeId> activeMode_;
-    std::optional<domain::BranchId> selectedConnection_;
-    std::optional<domain::NetId> selectedRail_;
+    std::optional<domain::ConnectionId> selectedConnection_;
+    std::optional<domain::RailId> selectedRail_;
     QString currentFile_;
     int placementIndex_{};
 };

@@ -19,7 +19,7 @@ static Project sample(){
     auto n=makeNet("28V");
     auto so=*source.output,li=*load.input;
     p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(n);
-    p.schematic.connectProducer(n.id,so);p.schematic.connectConsumer(n.id,li);
+    auto connectionId=newId<ConnectionTag>();p.schematic.addConnection(n.id,{connectionId,so,li});
     OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true}}};
     p.modes[m.id]=m;
     const auto scenarioId=newId<ScenarioTag>();
@@ -33,7 +33,7 @@ static Project sample(){
     p.snapshots.push_back({newId<SnapshotTag>(),"Baseline","2026-09-16T10:00:00Z","Reference",profile.id});
     p.presentation.components[source.id]={Point{12.5,42}};
     p.presentation.components[load.id]={Point{220,42}};
-    p.presentation.nets[n.id].branches[p.schematic.nets().at(n.id).branches.front().id].waypoints={{100,20},{150,20}};
+    p.presentation.connections[connectionId].waypoints={{100,20},{150,20}};
     return p;
 }
 void PersistenceTests::roundTrip(){
@@ -59,11 +59,11 @@ void PersistenceTests::roundTrip(){
     }
     QVERIFY(hasSourcePosition);
     QVERIFY(hasLoadPosition);
-    QCOMPARE(loaded.presentation.nets.begin()->second.branches.begin()->second.waypoints.size(),size_t(2));
+    QCOMPARE(loaded.presentation.connections.begin()->second.waypoints.size(),size_t(2));
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 void PersistenceTests::autosaveLifecycle(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");QString e;QVERIFY(JsonProjectStore::saveAutosave(sample(),path,&e));QVERIFY(JsonProjectStore::hasAutosave(path));QVERIFY(JsonProjectStore::discardAutosave(path));QVERIFY(!JsonProjectStore::hasAutosave(path));}
 void PersistenceTests::rejectsIncompleteMode(){QTemporaryDir d;auto path=d.filePath("incomplete.pbt.json");auto p=sample();p.modes.begin()->second.states.clear();QString error;QVERIFY(JsonProjectStore::save(p,path,&error));auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
-void PersistenceTests::rejectsFormerMajor(){QTemporaryDir d;auto path=d.filePath("old.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":1,"minor":1}})");f.close();QVERIFY(!JsonProjectStore::load(path).project);}
+void PersistenceTests::rejectsFormerMajor(){for(int major:{1,2}){QTemporaryDir d;auto path=d.filePath(QString("old-%1.pbt.json").arg(major));QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(QString(R"({"formatVersion":{"major":%1,"minor":0}})").arg(major).toUtf8());f.close();QVERIFY(!JsonProjectStore::load(path).project);}}
 QTEST_APPLESS_MAIN(PersistenceTests)
 #include "persistence_tests.moc"

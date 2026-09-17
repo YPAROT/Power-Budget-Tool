@@ -27,7 +27,7 @@ Les identifiants sont générés lors de la création et conservés lors de la s
 - l'absence de connexion en double ;
 - l'application atomique d'une modification valide.
 
-Un rail relie au plus un port producteur à plusieurs ports consommateurs. Un port ne peut appartenir qu'à un rail. Le retour commun 0 V est implicite.
+Un rail est une entité électrique globale regroupant des connexions. Une connexion est une entité autonome avec deux extrémités symétriques : elle ne stocke ni « source » ni « charge ». Le rôle électrique de chaque extrémité est déduit du port raccordé. Toutes les connexions complètes d'un rail partagent la même sortie productrice. Une sortie peut appartenir à plusieurs connexions, tandis qu'une entrée ne peut appartenir qu'à une connexion. Le retour commun 0 V est implicite.
 
 ## Composant
 
@@ -82,7 +82,7 @@ Le langage et le mécanisme d'exécution de cette loi doivent faire l'objet d'un
 
 ## Ports et connexions
 
-Un port possède un identifiant, un propriétaire et une direction `Input` ou `Output`. Le modèle V2 ne déduit aucune connexion de la position graphique des ports. La sortie d'une source ou d'un convertisseur impose la tension signée du rail ; les entrées ne déclarent pas de contrainte de tension.
+Un port possède un identifiant, un propriétaire et une direction `Input` ou `Output`. Une connexion complète doit relier des directions opposées, quel que soit l'ordre de ses extrémités A et B. Une extrémité peut être absente et porte alors une position graphique pendante. Le modèle V2 ne déduit aucune connexion de la position graphique des ports. La sortie d'une source ou d'un convertisseur impose la tension signée du rail ; les entrées ne déclarent pas de contrainte de tension.
 
 ## Modes
 
@@ -108,7 +108,7 @@ Un calcul réussi retourne un instantané contenant au minimum :
 
 - la puissance totale demandée aux sources ;
 - les puissances d'entrée, de sortie et dissipées par composant ;
-- les puissances par connexion ou branche utiles à l'affichage ;
+- les puissances par connexion et par rail utiles à l'affichage ;
 - l'état de mode utilisé.
 
 Un diagnostic contient un code stable, une sévérité, un message lisible et, si possible, l'identifiant de l'entité concernée. Les messages ne servent pas de clé logique.

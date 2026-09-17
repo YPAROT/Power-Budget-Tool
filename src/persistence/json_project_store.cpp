@@ -15,7 +15,7 @@ namespace {
 
 using namespace domain;
 
-constexpr int formatMajor = 2;
+constexpr int formatMajor = 3;
 constexpr int formatMinor = 0;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
@@ -123,13 +123,10 @@ QJsonObject projectToJson(const Project& project) {
     }
 
     QJsonArray nets;
+    QJsonArray connections;
     for (const auto& [id, net] : project.schematic.nets()) {
-        QJsonArray branches;for(const auto& branch:net.branches){QJsonObject b{{"id",toQString(branch.id.value())}};if(branch.consumer)b["consumer"]=toQString(branch.consumer->value());branches.append(b);}
-        QJsonObject object{{"id", toQString(id.value())},{"name", toQString(net.name)},{"branches",branches}};
-        if (net.producer) {
-            object["producer"] = toQString(net.producer->value());
-        }
-        nets.append(object);
+        nets.append(QJsonObject{{"id", toQString(id.value())},{"name", toQString(net.name)}});
+        for(const auto& connection:net.connections){QJsonObject object{{"id",toQString(connection.id.value())},{"rail",toQString(id.value())}};if(connection.endpointA)object["endpointA"]=toQString(connection.endpointA->value());if(connection.endpointB)object["endpointB"]=toQString(connection.endpointB->value());connections.append(object);}
     }
 
     QJsonArray containers;
@@ -143,7 +140,8 @@ QJsonObject projectToJson(const Project& project) {
         containers.append(object);
     }
     root["schematic"] = QJsonObject{{"components", components},
-                                     {"nets", nets},
+                                     {"rails", nets},
+                                     {"connections", connections},
                                      {"containers", containers}};
 
     QJsonArray modes;
@@ -206,13 +204,13 @@ QJsonObject projectToJson(const Project& project) {
         containerLayouts[toQString(id.value())] = QJsonObject{{"position", pointToJson(layout.position)},
                                                                {"extraMargin", layout.extraMargin}};
     }
-    QJsonObject netLayouts;
-    for (const auto& [id, layout] : project.presentation.nets) {
-        QJsonObject object;if(layout.danglingProducer)object["danglingProducer"]=pointToJson(*layout.danglingProducer);QJsonObject branches;for(const auto&[branchId,branch]:layout.branches){QJsonArray waypoints;for(const auto& waypoint:branch.waypoints)waypoints.append(pointToJson(waypoint));QJsonObject b{{"waypoints",waypoints}};if(branch.danglingConsumer)b["danglingConsumer"]=pointToJson(*branch.danglingConsumer);branches[toQString(branchId.value())]=b;}object["branches"]=branches;netLayouts[toQString(id.value())]=object;
+    QJsonObject connectionLayouts;
+    for (const auto& [id, layout] : project.presentation.connections) {
+        QJsonArray waypoints;for(const auto& waypoint:layout.waypoints)waypoints.append(pointToJson(waypoint));QJsonObject object{{"waypoints",waypoints}};if(layout.danglingA)object["danglingA"]=pointToJson(*layout.danglingA);if(layout.danglingB)object["danglingB"]=pointToJson(*layout.danglingB);connectionLayouts[toQString(id.value())]=object;
     }
     root["presentation"] = QJsonObject{{"components", componentLayouts},
                                         {"containers", containerLayouts},
-                                        {"nets", netLayouts}};
+                                        {"connections", connectionLayouts}};
     return root;
 }
 
@@ -255,19 +253,15 @@ LoadResult loadProject(const QJsonObject& root) {
         }
     }
 
-    for (const auto& value : schematic["nets"].toArray()) {
+    for (const auto& value : schematic["rails"].toArray()) {
         const auto object = value.toObject();
         Net net{NetId{toString(object["id"])}, toString(object["name"])};
         const auto netId = net.id;
         if (!project.schematic.addNet(net).accepted) {
             return {{}, "Rail invalide"};
         }
-        if (object.contains("producer") &&
-            !project.schematic.connectProducer(netId, PortId{toString(object["producer"])}).accepted) {
-            return {{}, "Producteur invalide"};
-        }
-        for(const auto& value:object["branches"].toArray()){auto branch=value.toObject();std::optional<PortId> consumer;if(branch.contains("consumer"))consumer=PortId{toString(branch["consumer"])};if(!project.schematic.addBranch(netId,BranchId{toString(branch["id"])},consumer).accepted)return{{},"Branche invalide"};}
     }
+    for(const auto& value:schematic["connections"].toArray()){auto object=value.toObject();Connection connection{ConnectionId{toString(object["id"])}};if(object.contains("endpointA"))connection.endpointA=PortId{toString(object["endpointA"])};if(object.contains("endpointB"))connection.endpointB=PortId{toString(object["endpointB"])};if(!project.schematic.addConnection(RailId{toString(object["rail"])},connection).accepted)return{{},"Connexion invalide"};}
 
     std::vector<Container> pendingContainers;
     for (const auto& value : schematic["containers"].toArray()) {
@@ -348,10 +342,9 @@ LoadResult loadProject(const QJsonObject& root) {
         project.presentation.containers[ContainerId{it.key().toStdString()}] =
             {pointFromJson(object["position"]), object["extraMargin"].toDouble()};
     }
-    const auto netLayouts = presentation["nets"].toObject();
-    for (auto it = netLayouts.begin(); it != netLayouts.end(); ++it) {
-        NetLayout layout;auto object=it.value().toObject();if(object.contains("danglingProducer"))layout.danglingProducer=pointFromJson(object["danglingProducer"]);auto branches=object["branches"].toObject();for(auto bit=branches.begin();bit!=branches.end();++bit){BranchLayout branch;auto b=bit.value().toObject();for(const auto& waypoint:b["waypoints"].toArray())branch.waypoints.push_back(pointFromJson(waypoint));if(b.contains("danglingConsumer"))branch.danglingConsumer=pointFromJson(b["danglingConsumer"]);layout.branches[BranchId{bit.key().toStdString()}]=std::move(branch);}
-        project.presentation.nets[NetId{it.key().toStdString()}] = std::move(layout);
+    const auto connectionLayouts = presentation["connections"].toObject();
+    for (auto it = connectionLayouts.begin(); it != connectionLayouts.end(); ++it) {
+        ConnectionLayout layout;auto object=it.value().toObject();for(const auto& waypoint:object["waypoints"].toArray())layout.waypoints.push_back(pointFromJson(waypoint));if(object.contains("danglingA"))layout.danglingA=pointFromJson(object["danglingA"]);if(object.contains("danglingB"))layout.danglingB=pointFromJson(object["danglingB"]);project.presentation.connections[ConnectionId{it.key().toStdString()}]=std::move(layout);
     }
 
     const auto modeValidation = validateModes(project);

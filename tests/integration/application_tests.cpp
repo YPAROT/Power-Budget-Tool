@@ -141,18 +141,18 @@ void ApplicationTests::editsAndDeletesConnectionWithUndo() {
     auto net = makeNet("12 V");
     const auto netId = net.id;
     QVERIFY(service.addConnection(net, sourceOutput, loadInput).accepted);
-    auto branchId=service.project().schematic.nets().at(netId).branches.front().id;QVERIFY(service.setConnectionWaypoints(netId,branchId, {{50, 20}, {150, 20}}).accepted);
-    QCOMPARE(service.project().presentation.nets.at(netId).branches.at(branchId).waypoints.size(), size_t(2));
+    auto connectionId=service.project().schematic.nets().at(netId).connections.front().id;QVERIFY(service.setConnectionWaypoints(connectionId, {{50, 20}, {150, 20}}).accepted);
+    QCOMPARE(service.project().presentation.connections.at(connectionId).waypoints.size(), size_t(2));
 
-    QVERIFY(service.deleteNet(netId).accepted);
+    QVERIFY(service.deleteConnection(connectionId).accepted);
     QVERIFY(!service.project().schematic.nets().contains(netId));
-    QVERIFY(!service.project().presentation.nets.contains(netId));
+    QVERIFY(!service.project().presentation.connections.contains(connectionId));
     QVERIFY(service.undo());
     QVERIFY(service.project().schematic.nets().contains(netId));
-    QCOMPARE(service.project().presentation.nets.at(netId).branches.at(branchId).waypoints.size(), size_t(2));
+    QCOMPARE(service.project().presentation.connections.at(connectionId).waypoints.size(), size_t(2));
 }
 
-void ApplicationTests::createsAndMovesDanglingConnections(){ProjectService service;auto source=makeSource("S",{12}),a=makeLoad("A",{1}),b=makeLoad("B",{2});auto so=*source.output,ai=*a.input,bi=*b.input;QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(a,{200,0}).accepted);QVERIFY(service.addComponent(b,{200,100}).accepted);QVERIFY(service.dropConnection(so,ai,{200,0}).accepted);QVERIFY(service.dropConnection(so,std::nullopt,{120,80}).accepted);auto netId=service.project().schematic.nets().begin()->first;auto branchId=service.project().schematic.nets().begin()->second.branches.back().id;QVERIFY(!service.project().schematic.nets().at(netId).branches.back().consumer);QCOMPARE(service.analyze().status,AnalysisStatus::Incomplete);QVERIFY(service.dropConsumer(netId,branchId,bi,{200,100}).accepted);QCOMPARE(service.project().schematic.nets().at(netId).branches.back().consumer,*b.input);QVERIFY(service.dropProducer(netId,std::nullopt,{20,20}).accepted);QVERIFY(!service.project().schematic.nets().at(netId).producer);QVERIFY(service.dropProducer(netId,so,{0,0}).accepted);QCOMPARE(service.project().schematic.nets().at(netId).producer,source.output);QVERIFY(service.undo());QVERIFY(!service.project().schematic.nets().at(netId).producer);}
+void ApplicationTests::createsAndMovesDanglingConnections(){ProjectService service;auto source=makeSource("S",{12}),a=makeLoad("A",{1}),b=makeLoad("B",{2});auto so=*source.output,ai=*a.input,bi=*b.input;QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(a,{200,0}).accepted);QVERIFY(service.addComponent(b,{200,100}).accepted);QVERIFY(service.dropConnection(so,ai,{200,0}).accepted);QVERIFY(service.dropConnection(so,std::nullopt,{120,80}).accepted);auto netId=service.project().schematic.nets().begin()->first;auto connectionId=service.project().schematic.nets().begin()->second.connections.back().id;QVERIFY(!service.project().schematic.nets().at(netId).connections.back().endpointB);QCOMPARE(service.analyze().status,AnalysisStatus::Incomplete);QVERIFY(service.dropEndpoint(connectionId,1,bi,{200,100}).accepted);QCOMPARE(service.project().schematic.nets().at(netId).connections.back().endpointB,bi);QVERIFY(service.dropEndpoint(connectionId,0,std::nullopt,{20,20}).accepted);QVERIFY(!service.project().schematic.nets().at(netId).connections.back().endpointA);QVERIFY(service.dropEndpoint(connectionId,0,so,{0,0}).accepted);QCOMPARE(service.project().schematic.nets().at(netId).connections.back().endpointA,source.output);QVERIFY(service.undo());QVERIFY(!service.project().schematic.nets().at(netId).connections.back().endpointA);}
 
 QTEST_APPLESS_MAIN(ApplicationTests)
 #include "application_tests.moc"
