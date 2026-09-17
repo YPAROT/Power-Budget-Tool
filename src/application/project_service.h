@@ -54,6 +54,11 @@ public:
     domain::OperationResult createProfile(domain::ProfileId, std::string name);
     domain::OperationResult updateProfile(domain::AnalysisProfile);
     domain::OperationResult deleteProfile(const domain::ProfileId&);
+    domain::OperationResult createContainer(domain::Container, double extraMargin = 0.0);
+    domain::OperationResult updateContainer(domain::Container, double extraMargin);
+    domain::OperationResult deleteContainer(const domain::ContainerId&);
+    domain::OperationResult setContainerEnabled(const domain::ContainerId&, bool,
+                                                std::optional<domain::ModeId> = std::nullopt);
     domain::OperationResult execute(std::unique_ptr<Command>);
     bool undo();
     bool redo();

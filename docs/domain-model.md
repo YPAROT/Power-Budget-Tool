@@ -92,6 +92,8 @@ L'état nominal est porté par la propriété `enabled` des composants. L'applic
 
 Les conteneurs forment une hiérarchie à parent unique sans comportement électrique. Ils agrègent les flux à leur frontière et les dissipations internes ; leur appartenance est explicite et indépendante de la position graphique.
 
+Chaque composant possède au plus un conteneur direct. Une commande de bascule appliquée à un conteneur propage ON ou OFF à tous les composants de sa sous-arborescence. Le conteneur ne porte pas un état électrique supplémentaire : la commande modifie atomiquement les états nominaux ou ceux du mode opérationnel ciblé.
+
 ## Scénarios opérationnels et chronologies
 
 Un projet peut contenir zéro, un ou plusieurs scénarios opérationnels. Un `OperationalScenario` possède un identifiant stable, un nom d'affichage et une chronologie.

@@ -66,6 +66,11 @@ private:
     void renameProfile();
     void deleteProfile();
     void updateProfileThreshold(QTableWidgetItem*);
+    void createContainer();
+    void rebuildContainersPanel();
+    void selectContainer(int index);
+    void applyContainer();
+    void deleteContainer();
 
     application::ProjectService service_;
     QGraphicsScene* scene_{};
@@ -96,10 +101,19 @@ private:
     QDoubleSpinBox* globalLossLimit_{};
     QPushButton* renameProfileButton_{};
     QPushButton* deleteProfileButton_{};
+    QComboBox* containerSelector_{};
+    QLineEdit* containerName_{};
+    QComboBox* containerParent_{};
+    QDoubleSpinBox* containerMargin_{};
+    QCheckBox* containerEnabled_{};
+    QTableWidget* containerMembers_{};
+    QLabel* containerResult_{};
+    QPushButton* deleteContainerButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
     std::optional<domain::ModeId> activeMode_;
     std::optional<domain::ScenarioId> activeScenario_;
     std::optional<domain::ProfileId> activeProfile_;
+    std::optional<domain::ContainerId> activeContainer_;
     std::optional<domain::ConnectionId> selectedConnection_;
     std::optional<domain::RailId> selectedRail_;
     QString currentFile_;

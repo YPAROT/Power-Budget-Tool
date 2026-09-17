@@ -34,6 +34,7 @@ static Project sample(){
     p.presentation.components[source.id]={Point{12.5,42}};
     p.presentation.components[load.id]={Point{220,42}};
     p.presentation.connections[connectionId].waypoints={{100,20},{150,20}};
+    Container container{newId<ContainerTag>(),"Payload box",{}, {load.id}};p.schematic.addContainer(container);p.presentation.containers[container.id]={{0,0},12};
     return p;
 }
 void PersistenceTests::roundTrip(){
@@ -51,6 +52,8 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.snapshots.front().comment,std::string("Reference"));
     QCOMPARE(loaded.profiles.begin()->second.globalLossMax->value,20.0);
     QCOMPARE(loaded.presentation.components.size(),size_t(2));
+    QCOMPARE(loaded.schematic.containers().size(),size_t(1));
+    QCOMPARE(loaded.presentation.containers.begin()->second.extraMargin,12.0);
     bool hasSourcePosition=false,hasLoadPosition=false;
     for(const auto& [id,layout]:loaded.presentation.components){
         Q_UNUSED(id);

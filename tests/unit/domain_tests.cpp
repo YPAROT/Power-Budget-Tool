@@ -15,6 +15,7 @@ private slots:
     void connectionDirectionComesFromPorts();
     void rejectsInvalidScenario();
     void rejectsInvalidProfile();
+    void rejectsContainerCycle();
 };
 static void join(Project& p,const NetId& rail,const PortId& a,const PortId& b){QVERIFY(p.schematic.addConnection(rail,{newId<ConnectionTag>(),a,b}).accepted);}
 static Project chain(Component converter,VoltageV sourceVoltage,PowerW loadPower){Project p;p.name="test";auto source=makeSource("source",sourceVoltage);auto load=makeLoad("load",loadPower);auto n1=makeNet("input"),n2=makeNet("output");auto so=*source.output,ci=*converter.input,co=*converter.output,li=*load.input;p.schematic.addComponent(source);p.schematic.addComponent(converter);p.schematic.addComponent(load);p.schematic.addNet(n1);p.schematic.addNet(n2);join(p,n1.id,so,ci);join(p,n2.id,li,co);return p;}
@@ -29,5 +30,6 @@ void DomainTests::containerAggregates(){auto cv=makeLinearConverter("LDO",{5});a
 void DomainTests::connectionDirectionComesFromPorts(){Project p;auto source=makeSource("S",{12}),first=makeLoad("A",{2}),second=makeLoad("B",{3});auto rail=makeNet("12 V");p.schematic.addComponent(source);p.schematic.addComponent(first);p.schematic.addComponent(second);p.schematic.addNet(rail);QVERIFY(p.schematic.addConnection(rail.id,{newId<ConnectionTag>(),first.input,source.output}).accepted);QVERIFY(p.schematic.addConnection(rail.id,{newId<ConnectionTag>(),source.output,second.input}).accepted);QCOMPARE(Calculator{}.calculate(p).totalSourcePower.value,5.0);auto otherRail=makeNet("other");p.schematic.addNet(otherRail);QVERIFY(!p.schematic.addConnection(otherRail.id,{newId<ConnectionTag>(),source.output,first.input}).accepted);}
 void DomainTests::rejectsInvalidScenario(){Project p;auto scenarioId=newId<ScenarioTag>();p.scenarios[scenarioId]={scenarioId,"Invalid",0.5,{{newId<ModeTag>(),{0}}}};QVERIFY(!validateScenarios(p).accepted);auto results=Calculator{}.calculateScenarios(p);QCOMPARE(results.size(),size_t(1));QCOMPARE(results.front().status,AnalysisStatus::Incomplete);QCOMPARE(results.front().nominalEnergyJ,0.0);}
 void DomainTests::rejectsInvalidProfile(){Project p;auto profileId=newId<ProfileTag>();AnalysisProfile profile{profileId,"Invalid"};profile.globalLossMax=PowerW{-1};p.profiles[profileId]=profile;QVERIFY(!validateProfiles(p).accepted);QCOMPARE(Calculator{}.calculate(p,std::nullopt,profileId).status,AnalysisStatus::Incomplete);}
+void DomainTests::rejectsContainerCycle(){Project p;auto first=Container{newId<ContainerTag>(),"First"},second=Container{newId<ContainerTag>(),"Second"};auto firstId=first.id,secondId=second.id;QVERIFY(p.schematic.addContainer(first).accepted);second.parent=firstId;QVERIFY(p.schematic.addContainer(second).accepted);first.parent=secondId;QVERIFY(!p.schematic.updateContainer(first).accepted);}
 QTEST_APPLESS_MAIN(DomainTests)
 #include "domain_tests.moc"
