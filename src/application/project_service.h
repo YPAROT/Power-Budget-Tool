@@ -22,6 +22,10 @@ public:
     void replaceProject(domain::Project);
     domain::OperationResult mutate(const std::function<domain::OperationResult(domain::Project&)>&);
     domain::OperationResult addComponent(domain::Component, domain::Point position);
+    domain::OperationResult addConnection(domain::Net, const domain::PortId& producer,
+                                          const domain::PortId& consumer);
+    domain::OperationResult deleteNet(const domain::NetId&);
+    domain::OperationResult setNetWaypoints(const domain::NetId&, std::vector<domain::Point>);
     domain::OperationResult updateComponent(domain::Component,
                                             std::optional<domain::ModeId> mode = std::nullopt,
                                             std::optional<bool> contextualEnabled = std::nullopt);

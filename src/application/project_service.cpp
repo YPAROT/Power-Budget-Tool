@@ -57,6 +57,34 @@ OperationResult ProjectService::addComponent(Component component, Point position
     });
 }
 
+OperationResult ProjectService::addConnection(Net net, const PortId& producer, const PortId& consumer) {
+    return mutate([net = std::move(net), producer, consumer](Project& project) {
+        const auto id = net.id;
+        auto result = project.schematic.addNet(net);
+        if (result.accepted) result = project.schematic.connectProducer(id, producer);
+        if (result.accepted) result = project.schematic.connectConsumer(id, consumer);
+        return result;
+    });
+}
+
+OperationResult ProjectService::deleteNet(const NetId& id) {
+    return mutate([&](Project& project) {
+        auto result = project.schematic.removeNet(id);
+        if (result.accepted) project.presentation.nets.erase(id);
+        return result;
+    });
+}
+
+OperationResult ProjectService::setNetWaypoints(const NetId& id, std::vector<Point> waypoints) {
+    return mutate([&](Project& project) {
+        if (!project.schematic.nets().contains(id)) {
+            return OperationResult{false, {error("net.missing", "Rail absent", id.value())}};
+        }
+        project.presentation.nets[id].waypoints = std::move(waypoints);
+        return OperationResult{};
+    });
+}
+
 OperationResult ProjectService::updateComponent(Component component, std::optional<ModeId> modeId,
                                                 std::optional<bool> contextualEnabled) {
     return mutate([component = std::move(component), modeId, contextualEnabled](Project& project) mutable {

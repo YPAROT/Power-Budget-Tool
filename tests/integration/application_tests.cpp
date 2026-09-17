@@ -15,6 +15,7 @@ private slots:
     void editsModeStateWithUndoRedo();
     void deletesReferencedModeOnlyWhenForcedAndAtomically();
     void rejectsIncompleteModes();
+    void editsAndDeletesConnectionWithUndo();
 };
 
 void ApplicationTests::editsComponentAndSupportsUndoRedo() {
@@ -126,6 +127,28 @@ void ApplicationTests::rejectsIncompleteModes() {
     project.modes.at(modeId).states[load.id] = true;
     project.modes.at(modeId).states[newId<ComponentTag>()] = true;
     QVERIFY(!validateModes(project).accepted);
+}
+
+void ApplicationTests::editsAndDeletesConnectionWithUndo() {
+    ProjectService service;
+    auto source = makeSource("Source", {12.0});
+    auto load = makeLoad("Load", {3.0});
+    const auto sourceOutput = *source.output;
+    const auto loadInput = *load.input;
+    QVERIFY(service.addComponent(source, {0, 0}).accepted);
+    QVERIFY(service.addComponent(load, {200, 0}).accepted);
+    auto net = makeNet("12 V");
+    const auto netId = net.id;
+    QVERIFY(service.addConnection(net, sourceOutput, loadInput).accepted);
+    QVERIFY(service.setNetWaypoints(netId, {{50, 20}, {150, 20}}).accepted);
+    QCOMPARE(service.project().presentation.nets.at(netId).waypoints.size(), size_t(2));
+
+    QVERIFY(service.deleteNet(netId).accepted);
+    QVERIFY(!service.project().schematic.nets().contains(netId));
+    QVERIFY(!service.project().presentation.nets.contains(netId));
+    QVERIFY(service.undo());
+    QVERIFY(service.project().schematic.nets().contains(netId));
+    QCOMPARE(service.project().presentation.nets.at(netId).waypoints.size(), size_t(2));
 }
 
 QTEST_APPLESS_MAIN(ApplicationTests)

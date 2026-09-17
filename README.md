@@ -80,6 +80,8 @@ PowerBudgetTool-v2/
 
 L'éditeur permet actuellement d'ajouter les cinq composants du premier cœur (source, charge, convertisseur linéaire, convertisseur à rendement fixe et convertisseur à courbe), de sélectionner puis connecter deux composants, de calculer le budget et d'afficher Pin, Pout, pertes et états. Un inspecteur permet de modifier le nom, l'état ON/OFF et les principaux paramètres électriques du composant sélectionné. Un panneau dédié permet de créer, renommer, appliquer et supprimer des modes opérationnels, puis d'en modifier les états depuis une table ou par double-clic dans le schéma. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
 
+Les connexions sont sélectionnables et supprimables. Un double-clic sur un rail ajoute un point de passage ; celui-ci peut être déplacé, supprimé avec la touche Suppr ou retiré par double-clic. Le routage orthogonal et ses points sont conservés dans le projet.
+
 La sauvegarde `.pbt.json` conserve le schéma, la disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. L'édition détaillée des courbes de rendement, les conteneurs et les scénarios seront exposés progressivement dans l'interface.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.

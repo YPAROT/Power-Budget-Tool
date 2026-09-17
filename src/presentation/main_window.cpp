@@ -9,6 +9,8 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGraphicsItem>
+#include <QGraphicsEllipseItem>
+#include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
@@ -70,6 +72,55 @@ private:
     QPointF dragStart_;
 };
 
+class ConnectionItem final : public QGraphicsPathItem {
+public:
+    ConnectionItem(const QPainterPath& path, std::function<void(QPointF)> addWaypoint)
+        : QGraphicsPathItem(path), addWaypoint_(std::move(addWaypoint)) {
+        setFlag(ItemIsSelectable);
+    }
+
+protected:
+    void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override {
+        addWaypoint_(event->scenePos());
+        event->accept();
+    }
+
+private:
+    std::function<void(QPointF)> addWaypoint_;
+};
+
+class WaypointItem final : public QGraphicsEllipseItem {
+public:
+    WaypointItem(std::function<void(QPointF)> moved, std::function<void()> removed)
+        : QGraphicsEllipseItem(-6, -6, 12, 12), moved_(std::move(moved)), removed_(std::move(removed)) {
+        setFlags(ItemIsMovable | ItemIsSelectable);
+        setBrush(QColor("#ffffff"));
+        setPen(QPen(Qt::darkBlue, 2));
+        setZValue(2);
+    }
+
+protected:
+    void mousePressEvent(QGraphicsSceneMouseEvent* event) override {
+        dragStart_ = pos();
+        QGraphicsEllipseItem::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override {
+        QGraphicsEllipseItem::mouseReleaseEvent(event);
+        if (pos() != dragStart_) moved_(pos());
+    }
+
+    void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override {
+        removed_();
+        event->accept();
+    }
+
+private:
+    std::function<void(QPointF)> moved_;
+    std::function<void()> removed_;
+    QPointF dragStart_;
+};
+
 QString componentTypeName(const ComponentSpec& spec) {
     return std::visit([](const auto& value) {
         using T = std::decay_t<decltype(value)>;
@@ -122,6 +173,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     toolbar->addAction("CV courbe", this, [this] { addEfficiencyCurve(); });
     toolbar->addSeparator();
     toolbar->addAction("Connecter", this, [this] { connectSelection(); });
+    toolbar->addAction("Supprimer", QKeySequence::Delete, this, [this] { deleteSelection(); });
     toolbar->addAction("Calculer", this, [this] { calculate(); });
 
     auto* inspectorDock = new QDockWidget("Propriétés", this);
@@ -254,7 +306,10 @@ void MainWindow::addEfficiencyCurve() {
 }
 
 void MainWindow::connectSelection() {
-    const auto selected = scene_->selectedItems();
+    QList<QGraphicsItem*> selected;
+    for (auto* item : scene_->selectedItems()) {
+        if (item->data(1).toString() == "component") selected.push_back(item);
+    }
     if (selected.size() != 2) {
         QMessageBox::information(this, "Connexion", "Sélectionne exactement deux composants.");
         return;
@@ -278,14 +333,66 @@ void MainWindow::connectSelection() {
     auto net = makeNet(components.at(from).name + " rail");
     const auto producer = *components.at(from).output;
     const auto consumer = *components.at(to).input;
-    const auto result = service_.mutate([&](Project& project) {
-        auto operation = project.schematic.addNet(net);
-        if (operation.accepted) operation = project.schematic.connectProducer(net.id, producer);
-        if (operation.accepted) operation = project.schematic.connectConsumer(net.id, consumer);
-        return operation;
-    });
+    const auto result = service_.addConnection(std::move(net), producer, consumer);
     if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
     refreshScene();
+}
+
+void MainWindow::deleteSelection() {
+    const auto selected = scene_->selectedItems();
+    if (selected.size() != 1) {
+        QMessageBox::information(this, "Supprimer", "Sélectionne exactement un rail ou un point de passage.");
+        return;
+    }
+    const auto kind = selected.front()->data(1).toString();
+    const auto netId = NetId{selected.front()->data(0).toString().toStdString()};
+    if (kind == "waypoint") {
+        deleteWaypoint(netId, selected.front()->data(2).toInt());
+        return;
+    }
+    if (kind != "net") {
+        QMessageBox::information(this, "Supprimer", "La suppression des composants sera ajoutée séparément.");
+        return;
+    }
+    const auto answer = QMessageBox::question(this, "Supprimer le rail",
+                                              "Supprimer cette connexion électrique ?");
+    if (answer != QMessageBox::Yes) return;
+    const auto result = service_.deleteNet(netId);
+    if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
+    refreshScene();
+}
+
+void MainWindow::addWaypoint(const NetId& id, double x, double y) {
+    std::vector<Point> waypoints;
+    if (const auto layout = service_.project().presentation.nets.find(id);
+        layout != service_.project().presentation.nets.end()) {
+        waypoints = layout->second.waypoints;
+    }
+    waypoints.push_back({x, y});
+    const auto result = service_.setNetWaypoints(id, std::move(waypoints));
+    if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
+    refreshScene();
+}
+
+void MainWindow::moveWaypoint(const NetId& id, int index, double x, double y) {
+    const auto layout = service_.project().presentation.nets.find(id);
+    if (layout == service_.project().presentation.nets.end() || index < 0 ||
+        index >= static_cast<int>(layout->second.waypoints.size())) return;
+    auto waypoints = layout->second.waypoints;
+    waypoints[index] = {x, y};
+    service_.setNetWaypoints(id, std::move(waypoints));
+    QTimer::singleShot(0, this, [this] { refreshScene(); });
+}
+
+void MainWindow::deleteWaypoint(const NetId& id, int index) {
+    const auto layout = service_.project().presentation.nets.find(id);
+    if (layout == service_.project().presentation.nets.end() || index < 0 ||
+        index >= static_cast<int>(layout->second.waypoints.size())) return;
+    auto waypoints = layout->second.waypoints;
+    waypoints.erase(waypoints.begin() + index);
+    const auto result = service_.setNetWaypoints(id, std::move(waypoints));
+    if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
+    QTimer::singleShot(0, this, [this] { refreshScene(); });
 }
 
 void MainWindow::updatePosition(const ComponentId& id, double x, double y) {
@@ -314,6 +421,7 @@ void MainWindow::refreshScene() {
         item->setPen(QPen(state == EntityState::Error ? Qt::red : Qt::black, 2));
         item->setBrush(color);
         item->setData(0, QString::fromStdString(id.value()));
+        item->setData(1, "component");
         if (const auto layout = service_.project().presentation.components.find(id);
             layout != service_.project().presentation.components.end()) {
             item->setPos(layout->second.position.x, layout->second.position.y);
@@ -338,24 +446,56 @@ void MainWindow::refreshScene() {
     }
 
     for (const auto& [netId, net] : service_.project().schematic.nets()) {
-        Q_UNUSED(netId);
         if (!net.producer) continue;
         const auto producer = service_.project().schematic.ports().find(*net.producer);
         if (producer == service_.project().schematic.ports().end() || !items.contains(producer->second.owner)) continue;
         auto start = items[producer->second.owner]->sceneBoundingRect().center();
         start.setX(items[producer->second.owner]->sceneBoundingRect().right());
+        std::vector<Point> waypoints;
+        if (const auto layout = service_.project().presentation.nets.find(netId);
+            layout != service_.project().presentation.nets.end()) {
+            waypoints = layout->second.waypoints;
+        }
         for (const auto& consumerId : net.consumers) {
             const auto consumer = service_.project().schematic.ports().find(consumerId);
             if (consumer == service_.project().schematic.ports().end() || !items.contains(consumer->second.owner)) continue;
             auto end = items[consumer->second.owner]->sceneBoundingRect().center();
             end.setX(items[consumer->second.owner]->sceneBoundingRect().left());
             QPainterPath path(start);
-            const auto middle = (start.x() + end.x()) / 2;
-            path.lineTo(middle, start.y());
-            path.lineTo(middle, end.y());
+            QPointF cursor = start;
+            std::vector<QPointF> targets;
+            for (const auto& waypoint : waypoints) targets.emplace_back(waypoint.x, waypoint.y);
+            targets.push_back(end);
+            if (waypoints.empty()) {
+                const auto middle = (start.x() + end.x()) / 2;
+                path.lineTo(middle, start.y());
+                path.lineTo(middle, end.y());
+            } else {
+                for (const auto& target : targets) {
+                    path.lineTo(target.x(), cursor.y());
+                    path.lineTo(target);
+                    cursor = target;
+                }
+            }
             path.lineTo(end);
-            auto* connection = scene_->addPath(path, QPen(Qt::darkBlue, 2));
+            auto* connection = new ConnectionItem(path, [this, netId](QPointF point) {
+                addWaypoint(netId, point.x(), point.y());
+            });
+            connection->setPen(QPen(Qt::darkBlue, 3));
+            connection->setData(0, QString::fromStdString(netId.value()));
+            connection->setData(1, "net");
             connection->setZValue(-1);
+            scene_->addItem(connection);
+        }
+        for (int index = 0; index < static_cast<int>(waypoints.size()); ++index) {
+            auto* handle = new WaypointItem(
+                [this, netId, index](QPointF point) { moveWaypoint(netId, index, point.x(), point.y()); },
+                [this, netId, index] { deleteWaypoint(netId, index); });
+            handle->setPos(waypoints[index].x, waypoints[index].y);
+            handle->setData(0, QString::fromStdString(netId.value()));
+            handle->setData(1, "waypoint");
+            handle->setData(2, index);
+            scene_->addItem(handle);
         }
     }
 
@@ -376,7 +516,7 @@ void MainWindow::refreshScene() {
 
 void MainWindow::updateInspectorFromSelection() {
     const auto selected = scene_->selectedItems();
-    if (selected.size() != 1 || selected.front()->data(0).toString().isEmpty()) {
+    if (selected.size() != 1 || selected.front()->data(1).toString() != "component") {
         clearInspector();
         return;
     }

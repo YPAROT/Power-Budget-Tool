@@ -29,6 +29,10 @@ private:
     void addFixedEfficiency();
     void addEfficiencyCurve();
     void connectSelection();
+    void deleteSelection();
+    void addWaypoint(const domain::NetId&, double, double);
+    void moveWaypoint(const domain::NetId&, int index, double, double);
+    void deleteWaypoint(const domain::NetId&, int index);
     void refreshScene();
     void calculate();
     void save();
