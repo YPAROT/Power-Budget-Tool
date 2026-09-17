@@ -19,6 +19,7 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -121,6 +122,20 @@ private:
     QPointF dragStart_;
 };
 
+class PortItem final : public QGraphicsEllipseItem {
+public:
+    PortItem(std::function<void(QPointF)> dropped)
+        : QGraphicsEllipseItem(-6,-6,12,12), dropped_(std::move(dropped)) {
+        setBrush(Qt::white);setPen(QPen(Qt::black,2));setAcceptedMouseButtons(Qt::LeftButton);setFlag(ItemIsFocusable);setZValue(3);
+    }
+protected:
+    void mousePressEvent(QGraphicsSceneMouseEvent* event) override {start_=scenePos();setFocus();preview_=scene()->addPath(QPainterPath(start_),QPen(Qt::darkGreen,2,Qt::DashLine));event->accept();}
+    void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override {if(!preview_)return;QPainterPath path(start_);auto p=event->scenePos();auto middle=(start_.x()+p.x())/2;path.lineTo(middle,start_.y());path.lineTo(middle,p.y());path.lineTo(p);preview_->setPath(path);event->accept();}
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override {if(preview_){scene()->removeItem(preview_);delete preview_;preview_=nullptr;}dropped_(event->scenePos());event->accept();}
+    void keyPressEvent(QKeyEvent* event) override {if(event->key()==Qt::Key_Escape&&preview_){scene()->removeItem(preview_);delete preview_;preview_=nullptr;event->accept();return;}QGraphicsEllipseItem::keyPressEvent(event);}
+private:std::function<void(QPointF)> dropped_;QPointF start_;QGraphicsPathItem*preview_{};
+};
+
 QString componentTypeName(const ComponentSpec& spec) {
     return std::visit([](const auto& value) {
         using T = std::decay_t<decltype(value)>;
@@ -172,7 +187,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     toolbar->addAction("CV rendement", this, [this] { addFixedEfficiency(); });
     toolbar->addAction("CV courbe", this, [this] { addEfficiencyCurve(); });
     toolbar->addSeparator();
-    toolbar->addAction("Connecter", this, [this] { connectSelection(); });
     toolbar->addAction("Supprimer", QKeySequence::Delete, this, [this] { deleteSelection(); });
     toolbar->addAction("Calculer", this, [this] { calculate(); });
 
@@ -395,6 +409,16 @@ void MainWindow::deleteWaypoint(const NetId& id, int index) {
     QTimer::singleShot(0, this, [this] { refreshScene(); });
 }
 
+void MainWindow::dropConnection(const PortId& start, const QPointF& position) {
+    std::optional<PortId> target;
+    for(auto* item:scene_->items(position))if(item->data(1).toString()=="port"){
+        auto candidate=PortId{item->data(0).toString().toStdString()};if(candidate!=start){target=candidate;break;}
+    }
+    const auto result=service_.dropConnection(start,target,{position.x(),position.y()});
+    if(!result.accepted)QMessageBox::warning(this,"Connexion",firstDiagnostic(result));
+    refreshScene();
+}
+
 void MainWindow::updatePosition(const ComponentId& id, double x, double y) {
     service_.mutate([&](Project& project) {
         project.presentation.components[id] = {{x, y}};
@@ -435,28 +459,19 @@ void MainWindow::refreshScene() {
         text->setParentItem(item);
         text->setPos(8, 4);
         if (component.input) {
-            auto* port = scene_->addEllipse(-5, 34, 10, 10, QPen(Qt::black), QBrush(Qt::white));
-            port->setParentItem(item);
+            auto id=*component.input;auto* port=new PortItem([this,id](QPointF p){dropConnection(id,p);});port->setParentItem(item);port->setPos(0,39);port->setData(0,QString::fromStdString(id.value()));port->setData(1,"port");port->setData(2,"input");
         }
         if (component.output) {
-            auto* port = scene_->addEllipse(145, 34, 10, 10, QPen(Qt::black), QBrush(Qt::white));
-            port->setParentItem(item);
+            auto id=*component.output;auto* port=new PortItem([this,id](QPointF p){dropConnection(id,p);});port->setParentItem(item);port->setPos(150,39);port->setData(0,QString::fromStdString(id.value()));port->setData(1,"port");port->setData(2,"output");
         }
         items[id] = item;
     }
 
     for (const auto& [netId, net] : service_.project().schematic.nets()) {
-        if (!net.producer) continue;
-        const auto producer = service_.project().schematic.ports().find(*net.producer);
-        if (producer == service_.project().schematic.ports().end() || !items.contains(producer->second.owner)) continue;
-        auto start = items[producer->second.owner]->sceneBoundingRect().center();
-        start.setX(items[producer->second.owner]->sceneBoundingRect().right());
+        QPointF start;bool danglingProducer=!net.producer;if(net.producer){const auto producer=service_.project().schematic.ports().find(*net.producer);if(producer==service_.project().schematic.ports().end()||!items.contains(producer->second.owner))continue;start=items[producer->second.owner]->sceneBoundingRect().center();start.setX(items[producer->second.owner]->sceneBoundingRect().right());}else{auto layout=service_.project().presentation.nets.find(netId);if(layout==service_.project().presentation.nets.end()||!layout->second.danglingProducer)continue;start={layout->second.danglingProducer->x,layout->second.danglingProducer->y};scene_->addLine(start.x()-6,start.y()-6,start.x()+6,start.y()+6,QPen(Qt::red,2));scene_->addLine(start.x()-6,start.y()+6,start.x()+6,start.y()-6,QPen(Qt::red,2));}
         for (const auto& branch : net.branches) {
-            if(!branch.consumer)continue;std::vector<Point> waypoints;if(const auto layout=service_.project().presentation.nets.find(netId);layout!=service_.project().presentation.nets.end()){auto bl=layout->second.branches.find(branch.id);if(bl!=layout->second.branches.end())waypoints=bl->second.waypoints;}
-            const auto consumer = service_.project().schematic.ports().find(*branch.consumer);
-            if (consumer == service_.project().schematic.ports().end() || !items.contains(consumer->second.owner)) continue;
-            auto end = items[consumer->second.owner]->sceneBoundingRect().center();
-            end.setX(items[consumer->second.owner]->sceneBoundingRect().left());
+            std::vector<Point> waypoints;std::optional<Point> danglingEnd;if(const auto layout=service_.project().presentation.nets.find(netId);layout!=service_.project().presentation.nets.end()){auto bl=layout->second.branches.find(branch.id);if(bl!=layout->second.branches.end()){waypoints=bl->second.waypoints;danglingEnd=bl->second.danglingConsumer;}}
+            QPointF end;if(branch.consumer){const auto consumer=service_.project().schematic.ports().find(*branch.consumer);if(consumer==service_.project().schematic.ports().end()||!items.contains(consumer->second.owner))continue;end=items[consumer->second.owner]->sceneBoundingRect().center();end.setX(items[consumer->second.owner]->sceneBoundingRect().left());}else{if(!danglingEnd)continue;end={danglingEnd->x,danglingEnd->y};scene_->addLine(end.x()-6,end.y()-6,end.x()+6,end.y()+6,QPen(Qt::red,2));scene_->addLine(end.x()-6,end.y()+6,end.x()+6,end.y()-6,QPen(Qt::red,2));}
             QPainterPath path(start);
             QPointF cursor = start;
             std::vector<QPointF> targets;

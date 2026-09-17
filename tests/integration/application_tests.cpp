@@ -16,6 +16,7 @@ private slots:
     void deletesReferencedModeOnlyWhenForcedAndAtomically();
     void rejectsIncompleteModes();
     void editsAndDeletesConnectionWithUndo();
+    void createsAndMovesDanglingConnections();
 };
 
 void ApplicationTests::editsComponentAndSupportsUndoRedo() {
@@ -150,6 +151,8 @@ void ApplicationTests::editsAndDeletesConnectionWithUndo() {
     QVERIFY(service.project().schematic.nets().contains(netId));
     QCOMPARE(service.project().presentation.nets.at(netId).branches.at(branchId).waypoints.size(), size_t(2));
 }
+
+void ApplicationTests::createsAndMovesDanglingConnections(){ProjectService service;auto source=makeSource("S",{12}),a=makeLoad("A",{1}),b=makeLoad("B",{2});auto so=*source.output,ai=*a.input,bi=*b.input;QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(a,{200,0}).accepted);QVERIFY(service.addComponent(b,{200,100}).accepted);QVERIFY(service.dropConnection(so,ai,{200,0}).accepted);QVERIFY(service.dropConnection(so,std::nullopt,{120,80}).accepted);const auto&net=service.project().schematic.nets().begin()->second;QCOMPARE(net.branches.size(),size_t(2));QVERIFY(!net.branches.back().consumer);QCOMPARE(service.analyze().status,AnalysisStatus::Incomplete);QVERIFY(service.dropConnection(bi,so,{0,0}).accepted);QCOMPARE(service.project().schematic.nets().size(),size_t(2));QVERIFY(service.undo());QCOMPARE(service.project().schematic.nets().size(),size_t(1));}
 
 QTEST_APPLESS_MAIN(ApplicationTests)
 #include "application_tests.moc"

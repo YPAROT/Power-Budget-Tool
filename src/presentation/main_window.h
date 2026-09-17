@@ -15,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTableWidget;
+class QPointF;
 
 namespace pbt::presentation {
 
@@ -33,6 +34,7 @@ private:
     void addWaypoint(const domain::NetId&, double, double);
     void moveWaypoint(const domain::NetId&, int index, double, double);
     void deleteWaypoint(const domain::NetId&, int index);
+    void dropConnection(const domain::PortId&, const QPointF&);
     void refreshScene();
     void calculate();
     void save();

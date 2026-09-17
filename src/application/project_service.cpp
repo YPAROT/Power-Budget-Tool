@@ -85,6 +85,38 @@ OperationResult ProjectService::setNetWaypoints(const NetId& id, std::vector<Poi
     });
 }
 
+OperationResult ProjectService::dropConnection(const PortId& start, std::optional<PortId> target,
+                                               Point dropPosition) {
+    return mutate([&](Project& project) {
+        const auto startPort = project.schematic.ports().find(start);
+        if (startPort == project.schematic.ports().end()) return OperationResult{false,{error("port.missing","Port absent",start.value())}};
+        const Port* targetPort = nullptr;
+        if (target) { auto found=project.schematic.ports().find(*target); if(found!=project.schematic.ports().end())targetPort=&found->second; }
+        if (startPort->second.direction == PortDirection::Output) {
+            NetId netId;
+            for (const auto& [id,net]:project.schematic.nets()) if(net.producer==start) netId=id;
+            if(netId.empty()){auto net=makeNet("rail");netId=net.id;auto r=project.schematic.addNet(net);if(r.accepted)r=project.schematic.connectProducer(netId,start);if(!r.accepted)return r;}
+            auto branchId=newId<BranchTag>();
+            std::optional<PortId> consumer;
+            if(targetPort&&targetPort->direction==PortDirection::Input)consumer=*target;
+            auto r=project.schematic.addBranch(netId,branchId,consumer);
+            if(!r.accepted){r=project.schematic.addBranch(netId,branchId,{});consumer.reset();}
+            if(!r.accepted)return r;
+            if(!consumer)project.presentation.nets[netId].branches[branchId].danglingConsumer=dropPosition;
+            return OperationResult{};
+        }
+        for(const auto&[netId,net]:project.schematic.nets())for(const auto&branch:net.branches)if(branch.consumer==start){
+            std::optional<PortId> consumer;if(targetPort&&targetPort->direction==PortDirection::Input)consumer=*target;
+            auto r=project.schematic.setConsumer(netId,branch.id,consumer);if(!r.accepted){project.schematic.setConsumer(netId,branch.id,{});consumer.reset();}
+            if(consumer)project.presentation.nets[netId].branches[branch.id].danglingConsumer.reset();else project.presentation.nets[netId].branches[branch.id].danglingConsumer=dropPosition;return OperationResult{};
+        }
+        auto net=makeNet("rail");auto netId=net.id;auto branchId=newId<BranchTag>();auto r=project.schematic.addNet(net);if(r.accepted)r=project.schematic.addBranch(netId,branchId,start);if(!r.accepted)return r;
+        if(targetPort&&targetPort->direction==PortDirection::Output)r=project.schematic.connectProducer(netId,*target);
+        if(!r.accepted||!targetPort||targetPort->direction!=PortDirection::Output){project.presentation.nets[netId].danglingProducer=dropPosition;return OperationResult{};}
+        return r;
+    });
+}
+
 OperationResult ProjectService::updateComponent(Component component, std::optional<ModeId> modeId,
                                                 std::optional<bool> contextualEnabled) {
     return mutate([component = std::move(component), modeId, contextualEnabled](Project& project) mutable {
