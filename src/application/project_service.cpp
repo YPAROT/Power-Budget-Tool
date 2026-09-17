@@ -75,12 +75,12 @@ OperationResult ProjectService::deleteNet(const NetId& id) {
     });
 }
 
-OperationResult ProjectService::setNetWaypoints(const NetId& id, std::vector<Point> waypoints) {
+OperationResult ProjectService::setConnectionWaypoints(const NetId& id, const BranchId& branchId, std::vector<Point> waypoints) {
     return mutate([&](Project& project) {
         if (!project.schematic.nets().contains(id)) {
             return OperationResult{false, {error("net.missing", "Rail absent", id.value())}};
         }
-        const auto& net=project.schematic.nets().at(id);if(net.branches.empty())return OperationResult{false,{error("branch.missing","Branche absente",id.value())}};project.presentation.nets[id].branches[net.branches.front().id].waypoints = std::move(waypoints);
+        const auto& net=project.schematic.nets().at(id);if(std::ranges::none_of(net.branches,[&](const auto&branch){return branch.id==branchId;}))return OperationResult{false,{error("branch.missing","Connexion absente",branchId.value())}};project.presentation.nets[id].branches[branchId].waypoints = std::move(waypoints);
         return OperationResult{};
     });
 }

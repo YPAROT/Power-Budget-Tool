@@ -25,7 +25,8 @@ public:
     domain::OperationResult addConnection(domain::Net, const domain::PortId& producer,
                                           const domain::PortId& consumer);
     domain::OperationResult deleteNet(const domain::NetId&);
-    domain::OperationResult setNetWaypoints(const domain::NetId&, std::vector<domain::Point>);
+    domain::OperationResult setConnectionWaypoints(const domain::NetId&, const domain::BranchId&,
+                                                   std::vector<domain::Point>);
     domain::OperationResult dropConnection(const domain::PortId& start,
                                            std::optional<domain::PortId> target,
                                            domain::Point dropPosition);

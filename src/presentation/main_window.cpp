@@ -376,7 +376,7 @@ void MainWindow::deleteSelection() {
     const auto kind = selected.front()->data(1).toString();
     const auto netId = NetId{selected.front()->data(0).toString().toStdString()};
     if (kind == "waypoint") {
-        deleteWaypoint(netId, selected.front()->data(2).toInt());
+        deleteWaypoint(netId, BranchId{selected.front()->data(3).toString().toStdString()}, selected.front()->data(2).toInt());
         return;
     }
     if (kind != "net") {
@@ -391,35 +391,35 @@ void MainWindow::deleteSelection() {
     refreshScene();
 }
 
-void MainWindow::addWaypoint(const NetId& id, double x, double y) {
+void MainWindow::addWaypoint(const NetId& id, const BranchId& branchId, double x, double y) {
     std::vector<Point> waypoints;
     if (const auto layout = service_.project().presentation.nets.find(id);
         layout != service_.project().presentation.nets.end()) {
-        if(!service_.project().schematic.nets().at(id).branches.empty()){auto found=layout->second.branches.find(service_.project().schematic.nets().at(id).branches.front().id);if(found!=layout->second.branches.end())waypoints=found->second.waypoints;}
+        auto found=layout->second.branches.find(branchId);if(found!=layout->second.branches.end())waypoints=found->second.waypoints;
     }
     waypoints.push_back({x, y});
-    const auto result = service_.setNetWaypoints(id, std::move(waypoints));
+    const auto result = service_.setConnectionWaypoints(id, branchId, std::move(waypoints));
     if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
     refreshScene();
 }
 
-void MainWindow::moveWaypoint(const NetId& id, int index, double x, double y) {
+void MainWindow::moveWaypoint(const NetId& id, const BranchId& branchId, int index, double x, double y) {
     const auto layout = service_.project().presentation.nets.find(id);
     if (layout == service_.project().presentation.nets.end() || index < 0 ||
-        service_.project().schematic.nets().at(id).branches.empty()||index >= static_cast<int>(layout->second.branches.at(service_.project().schematic.nets().at(id).branches.front().id).waypoints.size())) return;
-    auto waypoints = layout->second.branches.at(service_.project().schematic.nets().at(id).branches.front().id).waypoints;
+        !layout->second.branches.contains(branchId)||index >= static_cast<int>(layout->second.branches.at(branchId).waypoints.size())) return;
+    auto waypoints = layout->second.branches.at(branchId).waypoints;
     waypoints[index] = {x, y};
-    service_.setNetWaypoints(id, std::move(waypoints));
+    service_.setConnectionWaypoints(id, branchId, std::move(waypoints));
     QTimer::singleShot(0, this, [this] { refreshScene(); });
 }
 
-void MainWindow::deleteWaypoint(const NetId& id, int index) {
+void MainWindow::deleteWaypoint(const NetId& id, const BranchId& branchId, int index) {
     const auto layout = service_.project().presentation.nets.find(id);
     if (layout == service_.project().presentation.nets.end() || index < 0 ||
-        service_.project().schematic.nets().at(id).branches.empty()||index >= static_cast<int>(layout->second.branches.at(service_.project().schematic.nets().at(id).branches.front().id).waypoints.size())) return;
-    auto waypoints = layout->second.branches.at(service_.project().schematic.nets().at(id).branches.front().id).waypoints;
+        !layout->second.branches.contains(branchId)||index >= static_cast<int>(layout->second.branches.at(branchId).waypoints.size())) return;
+    auto waypoints = layout->second.branches.at(branchId).waypoints;
     waypoints.erase(waypoints.begin() + index);
-    const auto result = service_.setNetWaypoints(id, std::move(waypoints));
+    const auto result = service_.setConnectionWaypoints(id, branchId, std::move(waypoints));
     if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
     QTimer::singleShot(0, this, [this] { refreshScene(); });
 }
@@ -511,8 +511,8 @@ void MainWindow::refreshScene() {
                 }
             }
             path.lineTo(end);
-            auto branchId=branch.id;auto* connection = new ConnectionItem(path, [this, netId](QPointF point) {
-                addWaypoint(netId, point.x(), point.y());
+            auto branchId=branch.id;auto* connection = new ConnectionItem(path, [this, netId,branchId](QPointF point) {
+                addWaypoint(netId,branchId, point.x(), point.y());
             },[this,netId,branchId](bool rail){if(rail){selectedRail_=netId;selectedConnection_.reset();}else{selectedConnection_=branchId;selectedRail_.reset();}QTimer::singleShot(0,this,[this]{refreshScene();});});
             connection->setPen(QPen(railSelected?Qt::darkMagenta:Qt::darkBlue,railSelected?5:3));
             connection->setData(0, QString::fromStdString(branch.id.value()));
@@ -520,6 +520,7 @@ void MainWindow::refreshScene() {
             connection->setZValue(-1);
             scene_->addItem(connection);
             if(connectionSelected)connection->setSelected(true);
+            for(int index=0;index<static_cast<int>(waypoints.size());++index){auto*handle=new WaypointItem([this,netId,branchId,index](QPointF point){moveWaypoint(netId,branchId,index,point.x(),point.y());},[this,netId,branchId,index]{deleteWaypoint(netId,branchId,index);});handle->setPos(waypoints[index].x,waypoints[index].y);handle->setData(0,QString::fromStdString(netId.value()));handle->setData(1,"waypoint");handle->setData(2,index);handle->setData(3,QString::fromStdString(branchId.value()));scene_->addItem(handle);}
         }
     }
 

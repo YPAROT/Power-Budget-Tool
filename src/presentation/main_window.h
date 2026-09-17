@@ -31,9 +31,9 @@ private:
     void addEfficiencyCurve();
     void connectSelection();
     void deleteSelection();
-    void addWaypoint(const domain::NetId&, double, double);
-    void moveWaypoint(const domain::NetId&, int index, double, double);
-    void deleteWaypoint(const domain::NetId&, int index);
+    void addWaypoint(const domain::NetId&, const domain::BranchId&, double, double);
+    void moveWaypoint(const domain::NetId&, const domain::BranchId&, int index, double, double);
+    void deleteWaypoint(const domain::NetId&, const domain::BranchId&, int index);
     void dropConnection(const domain::PortId&, const QPointF&);
     void dropProducer(const domain::NetId&, const QPointF&);
     void dropConsumer(const domain::NetId&, const domain::BranchId&, const QPointF&);
