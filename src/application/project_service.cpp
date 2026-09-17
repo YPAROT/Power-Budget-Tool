@@ -220,6 +220,22 @@ OperationResult ProjectService::deleteMode(const ModeId& id, bool deleteReferenc
     });
 }
 
+OperationResult ProjectService::createScenario(ScenarioId id,std::string name,double marginFactor){return mutate([id=std::move(id),name=std::move(name),marginFactor](Project& project){if(id.empty()||project.scenarios.contains(id))return OperationResult{false,{error("scenario.id","Identifiant de scénario invalide",id.value())}};project.scenarios.emplace(id,OperationalScenario{id,std::move(name),marginFactor,{}});return validateScenarios(project);});}
+
+OperationResult ProjectService::renameScenario(const ScenarioId& id,std::string name){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end())return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};scenario->second.name=std::move(name);return OperationResult{};});}
+
+OperationResult ProjectService::setScenarioMargin(const ScenarioId& id,double marginFactor){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end())return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};scenario->second.marginFactor=marginFactor;return validateScenarios(project);});}
+
+OperationResult ProjectService::addScenarioSegment(const ScenarioId& id,ModeId mode,DurationS duration,std::optional<std::size_t> index){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end())return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};auto position=index.value_or(scenario->second.timeline.size());if(position>scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.index","Position de segment invalide",id.value())}};scenario->second.timeline.insert(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(position),TimelineSegment{mode,duration});return validateScenarios(project);});}
+
+OperationResult ProjectService::updateScenarioSegment(const ScenarioId& id,std::size_t index,ModeId mode,DurationS duration){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};scenario->second.timeline[index]={mode,duration};return validateScenarios(project);});}
+
+OperationResult ProjectService::moveScenarioSegment(const ScenarioId& id,std::size_t from,std::size_t to){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||from>=scenario->second.timeline.size()||to>=scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};if(from==to)return OperationResult{};auto segment=scenario->second.timeline[from];scenario->second.timeline.erase(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(from));scenario->second.timeline.insert(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(to),segment);return OperationResult{};});}
+
+OperationResult ProjectService::removeScenarioSegment(const ScenarioId& id,std::size_t index){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};scenario->second.timeline.erase(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(index));return OperationResult{};});}
+
+OperationResult ProjectService::deleteScenario(const ScenarioId& id){return mutate([&](Project& project){if(!project.scenarios.erase(id))return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};return OperationResult{};});}
+
 OperationResult ProjectService::execute(std::unique_ptr<Command> command) {
     auto result = command->apply(project_);
     if (result.accepted) {

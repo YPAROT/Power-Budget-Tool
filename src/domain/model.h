@@ -25,4 +25,5 @@ struct AnalysisSnapshot{SnapshotId id;std::string name,timestamp,comment;Profile
 struct Point{double x{},y{};};struct ComponentLayout{Point position;};struct ContainerLayout{Point position;double extraMargin{};};struct ConnectionLayout{std::vector<Point> waypoints;std::optional<Point> danglingA,danglingB;};struct PresentationData{std::map<ComponentId,ComponentLayout> components;std::map<ContainerId,ContainerLayout> containers;std::map<ConnectionId,ConnectionLayout> connections;};
 struct Project{std::string name;Schematic schematic;std::map<ModeId,OperatingMode> modes;std::map<ScenarioId,OperationalScenario> scenarios;std::map<ProfileId,AnalysisProfile> profiles;std::vector<AnalysisSnapshot> snapshots;PresentationData presentation;};
 OperationResult validateModes(const Project&);
+OperationResult validateScenarios(const Project&);
 }

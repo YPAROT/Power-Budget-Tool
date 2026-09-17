@@ -265,6 +265,24 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (!result.accepted) QMessageBox::warning(this, "Modes", firstDiagnostic(result));
         refreshScene();
     });
+
+    auto* scenariosDock = new QDockWidget("Scénarios", this);
+    auto* scenariosWidget = new QWidget(scenariosDock);
+    auto* scenariosLayout = new QVBoxLayout(scenariosWidget);
+    scenarioSelector_ = new QComboBox(scenariosWidget);
+    auto* scenarioButtons = new QHBoxLayout;
+    auto* createScenarioButton = new QPushButton("Créer", scenariosWidget);
+    renameScenarioButton_ = new QPushButton("Renommer", scenariosWidget);
+    deleteScenarioButton_ = new QPushButton("Supprimer", scenariosWidget);
+    scenarioButtons->addWidget(createScenarioButton);scenarioButtons->addWidget(renameScenarioButton_);scenarioButtons->addWidget(deleteScenarioButton_);
+    auto* marginRow = new QHBoxLayout; marginRow->addWidget(new QLabel("Facteur de marge", scenariosWidget));
+    scenarioMargin_ = new QDoubleSpinBox(scenariosWidget);scenarioMargin_->setRange(1.0,100.0);scenarioMargin_->setDecimals(3);scenarioMargin_->setSingleStep(0.05);marginRow->addWidget(scenarioMargin_);
+    scenarioTable_ = new QTableWidget(0,2,scenariosWidget);scenarioTable_->setHorizontalHeaderLabels({"Mode","Durée (s)"});scenarioTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);scenarioTable_->horizontalHeader()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+    auto* segmentButtons = new QHBoxLayout;auto* addSegmentButton=new QPushButton("Ajouter",scenariosWidget);auto* removeSegmentButton=new QPushButton("Retirer",scenariosWidget);auto* upSegmentButton=new QPushButton("Monter",scenariosWidget);auto* downSegmentButton=new QPushButton("Descendre",scenariosWidget);for(auto*button:{addSegmentButton,removeSegmentButton,upSegmentButton,downSegmentButton})segmentButtons->addWidget(button);
+    scenarioResult_=new QLabel(scenariosWidget);scenarioResult_->setWordWrap(true);
+    scenariosLayout->addWidget(scenarioSelector_);scenariosLayout->addLayout(scenarioButtons);scenariosLayout->addLayout(marginRow);scenariosLayout->addWidget(scenarioTable_);scenariosLayout->addLayout(segmentButtons);scenariosLayout->addWidget(scenarioResult_);
+    scenariosDock->setWidget(scenariosWidget);addDockWidget(Qt::LeftDockWidgetArea,scenariosDock);tabifyDockWidget(modesDock,scenariosDock);
+    connect(scenarioSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectScenario(index);});connect(createScenarioButton,&QPushButton::clicked,this,[this]{createScenario();});connect(renameScenarioButton_,&QPushButton::clicked,this,[this]{renameScenario();});connect(deleteScenarioButton_,&QPushButton::clicked,this,[this]{deleteScenario();});connect(addSegmentButton,&QPushButton::clicked,this,[this]{addScenarioSegment();});connect(removeSegmentButton,&QPushButton::clicked,this,[this]{removeScenarioSegment();});connect(upSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(-1);});connect(downSegmentButton,&QPushButton::clicked,this,[this]{moveScenarioSegment(1);});connect(scenarioMargin_,&QDoubleSpinBox::valueChanged,this,[this](double value){if(!activeScenario_)return;auto result=service_.setScenarioMargin(*activeScenario_,value);if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});
     clearInspector();
     refreshScene();
 }
@@ -530,6 +548,7 @@ void MainWindow::refreshScene() {
                          .arg(result.totalSourcePower.value)
                          .arg(result.globalLoss.value));
     rebuildModesPanel();
+    rebuildScenariosPanel();
 }
 
 void MainWindow::updateInspectorFromSelection() {
@@ -739,6 +758,22 @@ void MainWindow::toggleComponent(const ComponentId& id) {
     if (!result.accepted) QMessageBox::warning(this, "Modes", firstDiagnostic(result));
     refreshScene();
 }
+
+void MainWindow::rebuildScenariosPanel(){const QSignalBlocker selectorBlocker(scenarioSelector_);const QSignalBlocker marginBlocker(scenarioMargin_);scenarioSelector_->clear();int selectedIndex=-1;for(const auto&[id,scenario]:service_.project().scenarios){scenarioSelector_->addItem(QString::fromStdString(scenario.name),QString::fromStdString(id.value()));if(activeScenario_&&id==*activeScenario_)selectedIndex=scenarioSelector_->count()-1;}if(selectedIndex<0)activeScenario_.reset();scenarioSelector_->setCurrentIndex(selectedIndex);const bool enabled=activeScenario_.has_value();renameScenarioButton_->setEnabled(enabled);deleteScenarioButton_->setEnabled(enabled);scenarioMargin_->setEnabled(enabled);scenarioTable_->setEnabled(enabled);scenarioTable_->setRowCount(0);if(!enabled){scenarioResult_->setText("Créez un scénario pour construire une chronologie.");return;}const auto& scenario=service_.project().scenarios.at(*activeScenario_);scenarioMargin_->setValue(scenario.marginFactor);for(std::size_t index=0;index<scenario.timeline.size();++index){const auto row=scenarioTable_->rowCount();scenarioTable_->insertRow(row);auto* mode=new QComboBox(scenarioTable_);int current=0;for(const auto&[modeId,value]:service_.project().modes){mode->addItem(QString::fromStdString(value.name),QString::fromStdString(modeId.value()));if(modeId==scenario.timeline[index].mode)current=mode->count()-1;}mode->setCurrentIndex(current);auto* duration=new QDoubleSpinBox(scenarioTable_);duration->setRange(0.001,1.0e12);duration->setDecimals(3);duration->setValue(scenario.timeline[index].duration.value);scenarioTable_->setCellWidget(row,0,mode);scenarioTable_->setCellWidget(row,1,duration);const auto scenarioId=*activeScenario_;connect(mode,&QComboBox::currentIndexChanged,this,[this,scenarioId,index,mode,duration](int){auto id=ModeId{mode->currentData().toString().toStdString()};auto result=service_.updateScenarioSegment(scenarioId,index,id,{duration->value()});if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});connect(duration,&QDoubleSpinBox::editingFinished,this,[this,scenarioId,index,mode,duration]{auto id=ModeId{mode->currentData().toString().toStdString()};auto result=service_.updateScenarioSegment(scenarioId,index,id,{duration->value()});if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();});}auto results=Calculator{}.calculateScenarios(service_.project());auto result=std::ranges::find_if(results,[&](const auto& value){return value.scenario==*activeScenario_;});if(result==results.end())scenarioResult_->clear();else scenarioResult_->setText(QString("Énergie nominale : %1 J\nAvec marge : %2 J\nStatut : %3").arg(result->nominalEnergyJ,0,'g',8).arg(result->marginEnergyJ,0,'g',8).arg(result->status==AnalysisStatus::Incomplete?"Incomplet":result->status==AnalysisStatus::Warning?"Warning":"Valide"));}
+
+void MainWindow::selectScenario(int index){if(index<0){activeScenario_.reset();rebuildScenariosPanel();return;}activeScenario_=ScenarioId{scenarioSelector_->itemData(index).toString().toStdString()};rebuildScenariosPanel();}
+
+void MainWindow::createScenario(){bool accepted=false;auto name=QInputDialog::getText(this,"Nouveau scénario","Nom",QLineEdit::Normal,"Nouveau scénario",&accepted);if(!accepted)return;auto id=newId<ScenarioTag>();auto result=service_.createScenario(id,name.toStdString());if(!result.accepted){QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));return;}activeScenario_=id;refreshScene();}
+
+void MainWindow::renameScenario(){if(!activeScenario_)return;bool accepted=false;auto name=QInputDialog::getText(this,"Renommer le scénario","Nom",QLineEdit::Normal,QString::fromStdString(service_.project().scenarios.at(*activeScenario_).name),&accepted);if(!accepted)return;auto result=service_.renameScenario(*activeScenario_,name.toStdString());if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();}
+
+void MainWindow::deleteScenario(){if(!activeScenario_)return;if(QMessageBox::question(this,"Supprimer le scénario","Supprimer ce scénario et sa chronologie ?")!=QMessageBox::Yes)return;auto result=service_.deleteScenario(*activeScenario_);if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));else activeScenario_.reset();refreshScene();}
+
+void MainWindow::addScenarioSegment(){if(!activeScenario_||service_.project().modes.empty()){QMessageBox::information(this,"Scénarios","Créez au moins un mode avant d'ajouter un segment.");return;}QStringList names;std::vector<ModeId> ids;for(const auto&[id,mode]:service_.project().modes){ids.push_back(id);names.push_back(QString::fromStdString(mode.name));}bool accepted=false;auto name=QInputDialog::getItem(this,"Ajouter un segment","Mode",names,0,false,&accepted);if(!accepted)return;auto duration=QInputDialog::getDouble(this,"Ajouter un segment","Durée (s)",1.0,0.001,1.0e12,3,&accepted);if(!accepted)return;auto index=names.indexOf(name);auto result=service_.addScenarioSegment(*activeScenario_,ids[static_cast<std::size_t>(index)],{duration});if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();}
+
+void MainWindow::removeScenarioSegment(){if(!activeScenario_||scenarioTable_->currentRow()<0)return;auto result=service_.removeScenarioSegment(*activeScenario_,static_cast<std::size_t>(scenarioTable_->currentRow()));if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();}
+
+void MainWindow::moveScenarioSegment(int offset){if(!activeScenario_||scenarioTable_->currentRow()<0)return;const auto from=scenarioTable_->currentRow();const auto to=from+offset;if(to<0||to>=scenarioTable_->rowCount())return;auto result=service_.moveScenarioSegment(*activeScenario_,static_cast<std::size_t>(from),static_cast<std::size_t>(to));if(!result.accepted)QMessageBox::warning(this,"Scénarios",firstDiagnostic(result));refreshScene();scenarioTable_->selectRow(to);}
 
 void MainWindow::calculate() {
     refreshScene();

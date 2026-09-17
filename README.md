@@ -82,6 +82,8 @@ L'éditeur permet actuellement d'ajouter les cinq composants du premier cœur (s
 
 Une connexion se crée directement en faisant glisser la souris depuis un port vers un autre. Elle possède deux extrémités symétriques : le sens électrique est déduit des ports, pas mémorisé par la connexion. Une sortie accepte plusieurs connexions, une entrée une seule. Un dépôt libre ou refusé crée une terminaison pendante, signalée par une croix rouge et par un résultat `Incomplete`. La croix peut être glissée vers un port compatible pour terminer le raccordement. Le routage orthogonal est conservé par connexion.
 
+Le panneau « Scénarios » permet de créer plusieurs chronologies indépendantes, de régler leur marge, puis d'ajouter, modifier, retirer et réordonner leurs segments `mode + durée`. Les énergies nominale et avec marge sont recalculées immédiatement. Les chronologies sont volontairement plates dans ce jalon ; un bloc local non imbriqué contenant une séquence et un nombre de répétitions reste l'évolution prévue.
+
 La sauvegarde `.pbt.json` version majeure 3 conserve séparément les rails, les connexions identifiées, leur disposition graphique, les modes, les scénarios, les profils d'analyse et les métadonnées des instantanés. Les formats de développement majeurs 1 et 2 ne sont pas compatibles.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.

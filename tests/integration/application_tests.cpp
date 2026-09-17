@@ -17,6 +17,7 @@ private slots:
     void rejectsIncompleteModes();
     void editsAndDeletesConnectionWithUndo();
     void createsAndMovesDanglingConnections();
+    void editsScenarioTimelineWithUndoRedo();
 };
 
 void ApplicationTests::editsComponentAndSupportsUndoRedo() {
@@ -153,6 +154,8 @@ void ApplicationTests::editsAndDeletesConnectionWithUndo() {
 }
 
 void ApplicationTests::createsAndMovesDanglingConnections(){ProjectService service;auto source=makeSource("S",{12}),a=makeLoad("A",{1}),b=makeLoad("B",{2});auto so=*source.output,ai=*a.input,bi=*b.input;QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(a,{200,0}).accepted);QVERIFY(service.addComponent(b,{200,100}).accepted);QVERIFY(service.dropConnection(so,ai,{200,0}).accepted);QVERIFY(service.dropConnection(so,std::nullopt,{120,80}).accepted);auto netId=service.project().schematic.nets().begin()->first;auto connectionId=service.project().schematic.nets().begin()->second.connections.back().id;QVERIFY(!service.project().schematic.nets().at(netId).connections.back().endpointB);QCOMPARE(service.analyze().status,AnalysisStatus::Incomplete);QVERIFY(service.dropEndpoint(connectionId,1,bi,{200,100}).accepted);QCOMPARE(service.project().schematic.nets().at(netId).connections.back().endpointB,bi);QVERIFY(service.dropEndpoint(connectionId,0,std::nullopt,{20,20}).accepted);QVERIFY(!service.project().schematic.nets().at(netId).connections.back().endpointA);QVERIFY(service.dropEndpoint(connectionId,0,so,{0,0}).accepted);QCOMPARE(service.project().schematic.nets().at(netId).connections.back().endpointA,source.output);QVERIFY(service.undo());QVERIFY(!service.project().schematic.nets().at(netId).connections.back().endpointA);}
+
+void ApplicationTests::editsScenarioTimelineWithUndoRedo(){ProjectService service;auto load=makeLoad("Load",{1});QVERIFY(service.addComponent(load,{0,0}).accepted);auto standby=newId<ModeTag>(),measure=newId<ModeTag>();QVERIFY(service.createMode(standby,"Standby").accepted);QVERIFY(service.createMode(measure,"Measure").accepted);auto scenario=newId<ScenarioTag>();QVERIFY(service.createScenario(scenario,"Mission",1.2).accepted);QVERIFY(service.addScenarioSegment(scenario,standby,{30}).accepted);QVERIFY(service.addScenarioSegment(scenario,measure,{10}).accepted);QVERIFY(service.moveScenarioSegment(scenario,1,0).accepted);QCOMPARE(service.project().scenarios.at(scenario).timeline.front().mode,measure);QVERIFY(service.updateScenarioSegment(scenario,0,measure,{12}).accepted);QCOMPARE(service.project().scenarios.at(scenario).timeline.front().duration.value,12.0);QVERIFY(!service.setScenarioMargin(scenario,0.9).accepted);QCOMPARE(service.project().scenarios.at(scenario).marginFactor,1.2);QVERIFY(!service.addScenarioSegment(scenario,newId<ModeTag>(),{1}).accepted);QVERIFY(service.removeScenarioSegment(scenario,1).accepted);QCOMPARE(service.project().scenarios.at(scenario).timeline.size(),size_t(1));QVERIFY(service.undo());QCOMPARE(service.project().scenarios.at(scenario).timeline.size(),size_t(2));QVERIFY(service.redo());QCOMPARE(service.project().scenarios.at(scenario).timeline.size(),size_t(1));}
 
 QTEST_APPLESS_MAIN(ApplicationTests)
 #include "application_tests.moc"

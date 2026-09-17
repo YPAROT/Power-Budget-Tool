@@ -41,6 +41,16 @@ public:
     domain::OperationResult setComponentEnabled(const domain::ComponentId&, bool,
                                                 std::optional<domain::ModeId> = std::nullopt);
     domain::OperationResult deleteMode(const domain::ModeId&, bool deleteReferencingScenarios = false);
+    domain::OperationResult createScenario(domain::ScenarioId, std::string name, double marginFactor = 1.0);
+    domain::OperationResult renameScenario(const domain::ScenarioId&, std::string name);
+    domain::OperationResult setScenarioMargin(const domain::ScenarioId&, double);
+    domain::OperationResult addScenarioSegment(const domain::ScenarioId&, domain::ModeId, domain::DurationS,
+                                               std::optional<std::size_t> index = std::nullopt);
+    domain::OperationResult updateScenarioSegment(const domain::ScenarioId&, std::size_t,
+                                                  domain::ModeId, domain::DurationS);
+    domain::OperationResult moveScenarioSegment(const domain::ScenarioId&, std::size_t, std::size_t);
+    domain::OperationResult removeScenarioSegment(const domain::ScenarioId&, std::size_t);
+    domain::OperationResult deleteScenario(const domain::ScenarioId&);
     domain::OperationResult execute(std::unique_ptr<Command>);
     bool undo();
     bool redo();

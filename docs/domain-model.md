@@ -102,6 +102,8 @@ L'énergie nominale d'un segment vaut `puissance_du_mode × durée`. La marge es
 
 La durée et l'énergie sont calculées séparément pour chaque scénario. Un scénario ne partage pas ses segments ni son facteur de marge avec un autre scénario.
 
+La première version utilise une chronologie plate. L'évolution prévue est un bloc répété local et non imbriqué, composé d'une séquence de segments et d'un nombre de répétitions strictement positif. Cette extension devra préserver le calcul déterministe et l'édition annulable.
+
 ## Résultats et diagnostics
 
 Un calcul réussi retourne un instantané contenant au minimum :

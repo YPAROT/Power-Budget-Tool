@@ -51,6 +51,14 @@ private:
     void renameMode();
     void deleteMode();
     void toggleComponent(const domain::ComponentId&);
+    void rebuildScenariosPanel();
+    void selectScenario(int index);
+    void createScenario();
+    void renameScenario();
+    void deleteScenario();
+    void addScenarioSegment();
+    void removeScenarioSegment();
+    void moveScenarioSegment(int offset);
 
     application::ProjectService service_;
     QGraphicsScene* scene_{};
@@ -69,8 +77,15 @@ private:
     QTableWidget* modeTable_{};
     QPushButton* renameModeButton_{};
     QPushButton* deleteModeButton_{};
+    QComboBox* scenarioSelector_{};
+    QDoubleSpinBox* scenarioMargin_{};
+    QTableWidget* scenarioTable_{};
+    QLabel* scenarioResult_{};
+    QPushButton* renameScenarioButton_{};
+    QPushButton* deleteScenarioButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
     std::optional<domain::ModeId> activeMode_;
+    std::optional<domain::ScenarioId> activeScenario_;
     std::optional<domain::ConnectionId> selectedConnection_;
     std::optional<domain::RailId> selectedRail_;
     QString currentFile_;

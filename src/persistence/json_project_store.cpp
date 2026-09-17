@@ -351,6 +351,10 @@ LoadResult loadProject(const QJsonObject& root) {
     if (!modeValidation.accepted) {
         return {{}, QString::fromStdString(modeValidation.diagnostics.front().message)};
     }
+    const auto scenarioValidation = validateScenarios(project);
+    if (!scenarioValidation.accepted) {
+        return {{}, QString::fromStdString(scenarioValidation.diagnostics.front().message)};
+    }
 
     return {std::move(project), {}};
 }
