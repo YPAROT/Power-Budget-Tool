@@ -26,4 +26,5 @@ struct Point{double x{},y{};};struct ComponentLayout{Point position;};struct Con
 struct Project{std::string name;Schematic schematic;std::map<ModeId,OperatingMode> modes;std::map<ScenarioId,OperationalScenario> scenarios;std::map<ProfileId,AnalysisProfile> profiles;std::vector<AnalysisSnapshot> snapshots;PresentationData presentation;};
 OperationResult validateModes(const Project&);
 OperationResult validateScenarios(const Project&);
+OperationResult validateProfiles(const Project&);
 }

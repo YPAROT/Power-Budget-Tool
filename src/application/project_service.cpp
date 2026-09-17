@@ -236,6 +236,12 @@ OperationResult ProjectService::removeScenarioSegment(const ScenarioId& id,std::
 
 OperationResult ProjectService::deleteScenario(const ScenarioId& id){return mutate([&](Project& project){if(!project.scenarios.erase(id))return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};return OperationResult{};});}
 
+OperationResult ProjectService::createProfile(ProfileId id,std::string name){return mutate([id=std::move(id),name=std::move(name)](Project& project){if(id.empty()||project.profiles.contains(id))return OperationResult{false,{error("profile.id","Identifiant de profil invalide",id.value())}};project.profiles.emplace(id,AnalysisProfile{id,std::move(name)});return validateProfiles(project);});}
+
+OperationResult ProjectService::updateProfile(AnalysisProfile profile){return mutate([profile=std::move(profile)](Project& project)mutable{if(!project.profiles.contains(profile.id))return OperationResult{false,{error("profile.missing","Profil absent",profile.id.value())}};project.profiles[profile.id]=std::move(profile);return validateProfiles(project);});}
+
+OperationResult ProjectService::deleteProfile(const ProfileId& id){return mutate([&](Project& project){if(!project.profiles.erase(id))return OperationResult{false,{error("profile.missing","Profil absent",id.value())}};return OperationResult{};});}
+
 OperationResult ProjectService::execute(std::unique_ptr<Command> command) {
     auto result = command->apply(project_);
     if (result.accepted) {

@@ -15,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QTableWidget;
+class QTableWidgetItem;
 class QPointF;
 
 namespace pbt::presentation {
@@ -59,6 +60,12 @@ private:
     void addScenarioSegment();
     void removeScenarioSegment();
     void moveScenarioSegment(int offset);
+    void rebuildProfilesPanel();
+    void selectProfile(int index);
+    void createProfile();
+    void renameProfile();
+    void deleteProfile();
+    void updateProfileThreshold(QTableWidgetItem*);
 
     application::ProjectService service_;
     QGraphicsScene* scene_{};
@@ -83,9 +90,16 @@ private:
     QLabel* scenarioResult_{};
     QPushButton* renameScenarioButton_{};
     QPushButton* deleteScenarioButton_{};
+    QComboBox* profileSelector_{};
+    QTableWidget* profileTable_{};
+    QCheckBox* globalLossEnabled_{};
+    QDoubleSpinBox* globalLossLimit_{};
+    QPushButton* renameProfileButton_{};
+    QPushButton* deleteProfileButton_{};
     std::optional<domain::ComponentId> inspectedComponent_;
     std::optional<domain::ModeId> activeMode_;
     std::optional<domain::ScenarioId> activeScenario_;
+    std::optional<domain::ProfileId> activeProfile_;
     std::optional<domain::ConnectionId> selectedConnection_;
     std::optional<domain::RailId> selectedRail_;
     QString currentFile_;
