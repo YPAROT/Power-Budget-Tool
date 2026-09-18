@@ -1,27 +1,30 @@
 #include "presentation/power_analysis_window.h"
-#include "persistence/xlsx_exporter.h"
 #include "domain/display_labels.h"
+#include "persistence/xlsx_exporter.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
-#include <QFileDialog>
 #include <QDateTime>
-#include <QGraphicsScene>
+#include <QFileDialog>
+#include <QFutureWatcher>
 #include <QGraphicsRectItem>
+#include <QGraphicsScene>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
-#include <QInputDialog>
 #include <QPainterPath>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
 #include <ranges>
@@ -29,56 +32,776 @@
 namespace pbt::presentation {
 namespace {
 using namespace domain;
-QString statusName(AnalysisStatus s){return s==AnalysisStatus::Incomplete?"Incomplet":s==AnalysisStatus::Warning?"Warning":"Valide";}
-QString metricName(PowerSeriesMetric m){return m==PowerSeriesMetric::Input?"Pin":m==PowerSeriesMetric::Output?"Pout":m==PowerSeriesMetric::Loss?"Pertes":"Puissance";}
-QString limitMetricName(LimitMetric m){switch(m){case LimitMetric::SystemPower:return"Puissance système";case LimitMetric::SourcePower:return"Puissance source";case LimitMetric::SourceCurrent:return"Courant source";case LimitMetric::ComponentLoss:return"Pertes composant";case LimitMetric::ContainerLoss:return"Pertes conteneur";}return"Mesure";}
-QString limitUnit(LimitMetric m){return m==LimitMetric::SourceCurrent?"A":"W";}
-Qt::PenStyle metricStyle(PowerSeriesMetric m){return m==PowerSeriesMetric::Output?Qt::DashDotLine:m==PowerSeriesMetric::Loss?Qt::DotLine:Qt::SolidLine;}
-double niceCeiling(double v){if(!std::isfinite(v)||v<=0)return 1;const double p=std::pow(10.0,std::floor(std::log10(v))),n=v/p;return(n<=1?1:n<=2?2:n<=5?5:10)*p;}
-RgbColor defaultColor(const PowerEntityKey& key){const auto token=QString::number(int(key.entity))+"|"+QString::fromStdString(key.entityId);quint32 hash=2166136261u;for(auto c:token)hash=(hash^c.unicode())*16777619u;const auto color=QColor::fromHsv(int(hash%360),170,190);return{color.red(),color.green(),color.blue()};}
-QColor toColor(RgbColor c){return{c.red,c.green,c.blue};}
+QString statusName(AnalysisStatus s) {
+  return s == AnalysisStatus::Incomplete ? "Incomplet"
+         : s == AnalysisStatus::Warning  ? "Warning"
+                                         : "Valide";
+}
+QString metricName(PowerSeriesMetric m) {
+  return m == PowerSeriesMetric::Input    ? "Pin"
+         : m == PowerSeriesMetric::Output ? "Pout"
+         : m == PowerSeriesMetric::Loss   ? "Pertes"
+                                          : "Puissance";
+}
+QString limitMetricName(LimitMetric m) {
+  switch (m) {
+  case LimitMetric::SystemPower:
+    return "Puissance système";
+  case LimitMetric::SourcePower:
+    return "Puissance source";
+  case LimitMetric::SourceCurrent:
+    return "Courant source";
+  case LimitMetric::ComponentLoss:
+    return "Pertes composant";
+  case LimitMetric::ContainerLoss:
+    return "Pertes conteneur";
+  }
+  return "Mesure";
+}
+QString limitUnit(LimitMetric m) {
+  return m == LimitMetric::SourceCurrent ? "A" : "W";
+}
+Qt::PenStyle metricStyle(PowerSeriesMetric m) {
+  return m == PowerSeriesMetric::Output ? Qt::DashDotLine
+         : m == PowerSeriesMetric::Loss ? Qt::DotLine
+                                        : Qt::SolidLine;
+}
+double niceCeiling(double v) {
+  if (!std::isfinite(v) || v <= 0)
+    return 1;
+  const double p = std::pow(10.0, std::floor(std::log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+RgbColor defaultColor(const PowerEntityKey &key) {
+  const auto token = QString::number(int(key.entity)) + "|" +
+                     QString::fromStdString(key.entityId);
+  quint32 hash = 2166136261u;
+  for (auto c : token)
+    hash = (hash ^ c.unicode()) * 16777619u;
+  const auto color = QColor::fromHsv(int(hash % 360), 170, 190);
+  return {color.red(), color.green(), color.blue()};
+}
+QColor toColor(RgbColor c) { return {c.red, c.green, c.blue}; }
+} // namespace
+
+PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
+                                         QWidget *parent)
+    : QDialog(parent), service_(service) {
+  setWindowTitle("Analyse de puissance");
+  setAttribute(Qt::WA_DeleteOnClose, false);
+  resize(1250, 760);
+  auto *root = new QVBoxLayout(this);
+  auto *selectors = new QHBoxLayout;
+  scenarioSelector_ = new QComboBox(this);
+  profileSelector_ = new QComboBox(this);
+  snapshotSelector_ = new QComboBox(this);
+  auto *createSnapshotButton = new QPushButton("Créer instantané", this);
+  auto *deleteSnapshotButton = new QPushButton("Supprimer instantané", this);
+  auto *exportButton = new QPushButton("Exporter XLSX…", this);
+  selectors->addWidget(new QLabel("Scénario", this));
+  selectors->addWidget(scenarioSelector_, 1);
+  selectors->addWidget(new QLabel("Profil", this));
+  selectors->addWidget(profileSelector_, 1);
+  selectors->addWidget(new QLabel("Référence", this));
+  selectors->addWidget(snapshotSelector_, 1);
+  selectors->addWidget(createSnapshotButton);
+  selectors->addWidget(deleteSnapshotButton);
+  selectors->addWidget(exportButton);
+  root->addLayout(selectors);
+  auto *body = new QHBoxLayout;
+  auto *choices = new QVBoxLayout;
+  entityTree_ = new QTreeWidget(this);
+  entityTree_->setColumnCount(2);
+  entityTree_->setHeaderLabels({"Objet", "Couleur"});
+  entityTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  entityTree_->setMinimumWidth(310);
+  choices->addWidget(entityTree_, 1);
+  auto *measures = new QGroupBox("Mesures des composants et conteneurs", this);
+  auto *measureLayout = new QHBoxLayout(measures);
+  inputMeasure_ = new QCheckBox("Pin", measures);
+  outputMeasure_ = new QCheckBox("Pout", measures);
+  lossMeasure_ = new QCheckBox("Pertes", measures);
+  measureLayout->addWidget(inputMeasure_);
+  measureLayout->addWidget(outputMeasure_);
+  measureLayout->addWidget(lossMeasure_);
+  choices->addWidget(measures);
+  chartScene_ = new QGraphicsScene(this);
+  chartView_ = new QGraphicsView(chartScene_, this);
+  chartView_->setRenderHint(QPainter::Antialiasing);
+  body->addLayout(choices);
+  body->addWidget(chartView_, 1);
+  root->addLayout(body, 1);
+  violations_ = new QLabel(this);
+  violations_->setWordWrap(true);
+  root->addWidget(violations_);
+  trends_ = new QLabel(this);
+  trends_->setWordWrap(true);
+  root->addWidget(trends_);
+  connect(
+      scenarioSelector_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (rebuilding_)
+          return;
+        scenario_ =
+            i < 0
+                ? std::nullopt
+                : std::optional<ScenarioId>{ScenarioId{
+                      scenarioSelector_->itemData(i).toString().toStdString()}};
+        rebuildEntities();
+        rebuildMeasures();
+        rebuildChart();
+        rebuildTrends();
+      });
+  connect(
+      profileSelector_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (rebuilding_)
+          return;
+        profile_ =
+            i <= 0
+                ? std::nullopt
+                : std::optional<ProfileId>{ProfileId{
+                      profileSelector_->itemData(i).toString().toStdString()}};
+        scheduleCalculation();
+      });
+  connect(
+      snapshotSelector_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (rebuilding_)
+          return;
+        snapshot_ =
+            i <= 0
+                ? std::nullopt
+                : std::optional<SnapshotId>{SnapshotId{
+                      snapshotSelector_->itemData(i).toString().toStdString()}};
+        rebuildTrends();
+      });
+  connect(entityTree_, &QTreeWidget::itemChanged, this,
+          [this](auto *item, int column) { changeEntity(item, column); });
+  connect(entityTree_, &QTreeWidget::itemClicked, this,
+          [this](auto *item, int column) {
+            if (column != 1 || !scenario_ || !itemKeys_.contains(item))
+              return;
+            auto style = styleFor(itemKeys_.at(item));
+            const auto chosen = QColorDialog::getColor(
+                toColor(style.color), this, "Couleur de l'objet");
+            if (!chosen.isValid())
+              return;
+            style.color = {chosen.red(), chosen.green(), chosen.blue()};
+            service_.setPowerEntityStyle(*scenario_, itemKeys_.at(item), style);
+            rebuildEntities();
+            rebuildChart();
+          });
+  connect(inputMeasure_, &QCheckBox::toggled, this,
+          [this](bool v) { changeMeasure(PowerSeriesMetric::Input, v); });
+  connect(outputMeasure_, &QCheckBox::toggled, this,
+          [this](bool v) { changeMeasure(PowerSeriesMetric::Output, v); });
+  connect(lossMeasure_, &QCheckBox::toggled, this,
+          [this](bool v) { changeMeasure(PowerSeriesMetric::Loss, v); });
+  connect(createSnapshotButton, &QPushButton::clicked, this,
+          [this] { createSnapshot(); });
+  connect(deleteSnapshotButton, &QPushButton::clicked, this,
+          [this] { deleteSnapshot(); });
+  connect(exportButton, &QPushButton::clicked, this, [this] { exportXlsx(); });
+  calculationTimer_ = new QTimer(this);
+  calculationTimer_->setSingleShot(true);
+  calculationTimer_->setInterval(80);
+  connect(calculationTimer_, &QTimer::timeout, this,
+          [this] { startCalculation(); });
 }
 
-PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService& service,QWidget* parent):QDialog(parent),service_(service){
-    setWindowTitle("Analyse de puissance");setAttribute(Qt::WA_DeleteOnClose,false);resize(1250,760);
-    auto* root=new QVBoxLayout(this);auto* selectors=new QHBoxLayout;scenarioSelector_=new QComboBox(this);profileSelector_=new QComboBox(this);snapshotSelector_=new QComboBox(this);auto* createSnapshotButton=new QPushButton("Créer instantané",this);auto* deleteSnapshotButton=new QPushButton("Supprimer instantané",this);auto* exportButton=new QPushButton("Exporter XLSX…",this);selectors->addWidget(new QLabel("Scénario",this));selectors->addWidget(scenarioSelector_,1);selectors->addWidget(new QLabel("Profil",this));selectors->addWidget(profileSelector_,1);selectors->addWidget(new QLabel("Référence",this));selectors->addWidget(snapshotSelector_,1);selectors->addWidget(createSnapshotButton);selectors->addWidget(deleteSnapshotButton);selectors->addWidget(exportButton);root->addLayout(selectors);
-    auto* body=new QHBoxLayout;auto* choices=new QVBoxLayout;entityTree_=new QTreeWidget(this);entityTree_->setColumnCount(2);entityTree_->setHeaderLabels({"Objet","Couleur"});entityTree_->header()->setSectionResizeMode(0,QHeaderView::Stretch);entityTree_->setMinimumWidth(310);choices->addWidget(entityTree_,1);auto* measures=new QGroupBox("Mesures des composants et conteneurs",this);auto* measureLayout=new QHBoxLayout(measures);inputMeasure_=new QCheckBox("Pin",measures);outputMeasure_=new QCheckBox("Pout",measures);lossMeasure_=new QCheckBox("Pertes",measures);measureLayout->addWidget(inputMeasure_);measureLayout->addWidget(outputMeasure_);measureLayout->addWidget(lossMeasure_);choices->addWidget(measures);chartScene_=new QGraphicsScene(this);chartView_=new QGraphicsView(chartScene_,this);chartView_->setRenderHint(QPainter::Antialiasing);body->addLayout(choices);body->addWidget(chartView_,1);root->addLayout(body,1);violations_=new QLabel(this);violations_->setWordWrap(true);root->addWidget(violations_);trends_=new QLabel(this);trends_->setWordWrap(true);root->addWidget(trends_);
-    connect(scenarioSelector_,&QComboBox::currentIndexChanged,this,[this](int i){if(rebuilding_)return;scenario_=i<0?std::nullopt:std::optional<ScenarioId>{ScenarioId{scenarioSelector_->itemData(i).toString().toStdString()}};rebuildEntities();rebuildMeasures();rebuildChart();rebuildTrends();});
-    connect(profileSelector_,&QComboBox::currentIndexChanged,this,[this](int i){if(rebuilding_)return;profile_=i<=0?std::nullopt:std::optional<ProfileId>{ProfileId{profileSelector_->itemData(i).toString().toStdString()}};rebuildChart();rebuildTrends();});
-    connect(snapshotSelector_,&QComboBox::currentIndexChanged,this,[this](int i){if(rebuilding_)return;snapshot_=i<=0?std::nullopt:std::optional<SnapshotId>{SnapshotId{snapshotSelector_->itemData(i).toString().toStdString()}};rebuildTrends();});
-    connect(entityTree_,&QTreeWidget::itemChanged,this,[this](auto* item,int column){changeEntity(item,column);});
-    connect(entityTree_,&QTreeWidget::itemClicked,this,[this](auto* item,int column){if(column!=1||!scenario_||!itemKeys_.contains(item))return;auto style=styleFor(itemKeys_.at(item));const auto chosen=QColorDialog::getColor(toColor(style.color),this,"Couleur de l'objet");if(!chosen.isValid())return;style.color={chosen.red(),chosen.green(),chosen.blue()};service_.setPowerEntityStyle(*scenario_,itemKeys_.at(item),style);rebuildEntities();rebuildChart();});
-    connect(inputMeasure_,&QCheckBox::toggled,this,[this](bool v){changeMeasure(PowerSeriesMetric::Input,v);});connect(outputMeasure_,&QCheckBox::toggled,this,[this](bool v){changeMeasure(PowerSeriesMetric::Output,v);});connect(lossMeasure_,&QCheckBox::toggled,this,[this](bool v){changeMeasure(PowerSeriesMetric::Loss,v);});connect(createSnapshotButton,&QPushButton::clicked,this,[this]{createSnapshot();});connect(deleteSnapshotButton,&QPushButton::clicked,this,[this]{deleteSnapshot();});connect(exportButton,&QPushButton::clicked,this,[this]{exportXlsx();});
+void PowerAnalysisWindow::refresh(std::optional<ScenarioId> scenario,
+                                  std::optional<ProfileId> profile) {
+  if (scenario && service_.project().scenarios.contains(*scenario))
+    scenario_ = scenario;
+  if (profile && service_.project().profiles.contains(*profile))
+    profile_ = profile;
+  if (scenario_ && !service_.project().scenarios.contains(*scenario_))
+    scenario_.reset();
+  if (profile_ && !service_.project().profiles.contains(*profile_))
+    profile_.reset();
+  rebuildSelectors();
+  rebuildEntities();
+  rebuildMeasures();
+  scheduleCalculation();
+}
+void PowerAnalysisWindow::rebuildSelectors() {
+  rebuilding_ = true;
+  scenarioSelector_->clear();
+  for (const auto &[id, s] : service_.project().scenarios) {
+    scenarioSelector_->addItem(QString::fromStdString(s.name),
+                               QString::fromStdString(id.value()));
+    if (!scenario_)
+      scenario_ = id;
+  }
+  if (scenario_) {
+    const int i =
+        scenarioSelector_->findData(QString::fromStdString(scenario_->value()));
+    if (i >= 0)
+      scenarioSelector_->setCurrentIndex(i);
+  }
+  profileSelector_->clear();
+  profileSelector_->addItem("Sans profil", QString{});
+  for (const auto &[id, p] : service_.project().profiles)
+    profileSelector_->addItem(QString::fromStdString(p.name),
+                              QString::fromStdString(id.value()));
+  if (profile_) {
+    const int i =
+        profileSelector_->findData(QString::fromStdString(profile_->value()));
+    if (i >= 0)
+      profileSelector_->setCurrentIndex(i);
+  }
+  snapshotSelector_->clear();
+  snapshotSelector_->addItem("Aucune référence", QString{});
+  for (const auto &value : service_.project().snapshots)
+    snapshotSelector_->addItem(
+        QString("%1 — %2").arg(QString::fromStdString(value.name),
+                               QString::fromStdString(value.timestamp)),
+        QString::fromStdString(value.id.value()));
+  if (snapshot_) {
+    const int i =
+        snapshotSelector_->findData(QString::fromStdString(snapshot_->value()));
+    if (i >= 0)
+      snapshotSelector_->setCurrentIndex(i);
+    else
+      snapshot_.reset();
+  }
+  rebuilding_ = false;
+}
+PowerEntityStyle
+PowerAnalysisWindow::styleFor(const PowerEntityKey &key) const {
+  if (scenario_) {
+    const auto layout =
+        service_.project().presentation.scenarioCharts.find(*scenario_);
+    if (layout != service_.project().presentation.scenarioCharts.end()) {
+      const auto found = layout->second.entities.find(key);
+      if (found != layout->second.entities.end())
+        return found->second;
+    }
+  }
+  return {key.entity == PowerSeriesEntity::System, defaultColor(key)};
+}
+void PowerAnalysisWindow::rebuildEntities() {
+  rebuilding_ = true;
+  entityTree_->clear();
+  itemKeys_.clear();
+  if (!scenario_) {
+    rebuilding_ = false;
+    return;
+  }
+  auto group = [&](QString title) {
+    auto *item = new QTreeWidgetItem(entityTree_, {title});
+    item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
+    return item;
+  };
+  auto add = [&](QTreeWidgetItem *parent, PowerEntityKey key, QString name) {
+    auto *item = new QTreeWidgetItem(parent, {name});
+    item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+    const auto style = styleFor(key);
+    item->setCheckState(0, style.visible ? Qt::Checked : Qt::Unchecked);
+    item->setBackground(1, toColor(style.color));
+    item->setText(1, "   ");
+    itemKeys_[item] = std::move(key);
+  };
+  auto *system = group("Système");
+  add(system, {PowerSeriesEntity::System, ""}, "Puissance totale");
+  auto *sources = group("Sources");
+  auto *components = group("Composants");
+  for (const auto &[id, c] : service_.project().schematic.components()) {
+    const auto type = std::holds_alternative<SourceSpec>(c.spec)
+                          ? PowerSeriesEntity::Source
+                          : PowerSeriesEntity::Component;
+    add(type == PowerSeriesEntity::Source ? sources : components,
+        {type, id.value()}, QString::fromStdString(c.name));
+  }
+  auto *containers = group("Conteneurs");
+  for (const auto &[id, c] : service_.project().schematic.containers())
+    add(containers, {PowerSeriesEntity::Container, id.value()},
+        QString::fromStdString(c.name));
+  auto *rails = group("Rails");
+  for (const auto &[id, r] : service_.project().schematic.nets())
+    add(rails, {PowerSeriesEntity::Rail, id.value()},
+        QString::fromStdString(r.name));
+  auto *connections = group("Connexions");
+  for (const auto &[railId, rail] : service_.project().schematic.nets()) {
+    (void)railId;
+    for (const auto &connection : rail.connections)
+      if (connection.endpointA && connection.endpointB)
+        add(connections, {PowerSeriesEntity::Connection, connection.id.value()},
+            QString::fromStdString(
+                connectionDisplayName(service_.project(), connection.id)));
+  }
+  entityTree_->expandAll();
+  rebuilding_ = false;
+}
+void PowerAnalysisWindow::rebuildMeasures() {
+  rebuilding_ = true;
+  const QSignalBlocker a(inputMeasure_), b(outputMeasure_), c(lossMeasure_);
+  ScenarioChartLayout layout;
+  if (scenario_) {
+    const auto found =
+        service_.project().presentation.scenarioCharts.find(*scenario_);
+    if (found != service_.project().presentation.scenarioCharts.end())
+      layout = found->second;
+  }
+  inputMeasure_->setChecked(layout.showInput);
+  outputMeasure_->setChecked(layout.showOutput);
+  lossMeasure_->setChecked(layout.showLoss);
+  const bool enabled = scenario_.has_value();
+  inputMeasure_->setEnabled(enabled);
+  outputMeasure_->setEnabled(enabled);
+  lossMeasure_->setEnabled(enabled);
+  rebuilding_ = false;
+}
+void PowerAnalysisWindow::changeEntity(QTreeWidgetItem *item, int column) {
+  if (rebuilding_ || column != 0 || !scenario_ || !itemKeys_.contains(item))
+    return;
+  auto style = styleFor(itemKeys_.at(item));
+  style.visible = item->checkState(0) == Qt::Checked;
+  const auto result =
+      service_.setPowerEntityStyle(*scenario_, itemKeys_.at(item), style);
+  if (!result.accepted)
+    QMessageBox::warning(
+        this, "Analyse",
+        QString::fromStdString(result.diagnostics.front().message));
+  rebuildChart();
+  rebuildTrends();
 }
 
-void PowerAnalysisWindow::refresh(std::optional<ScenarioId> scenario,std::optional<ProfileId> profile){if(scenario&&service_.project().scenarios.contains(*scenario))scenario_=scenario;if(profile&&service_.project().profiles.contains(*profile))profile_=profile;if(scenario_&&!service_.project().scenarios.contains(*scenario_))scenario_.reset();if(profile_&&!service_.project().profiles.contains(*profile_))profile_.reset();rebuildSelectors();rebuildEntities();rebuildMeasures();rebuildChart();rebuildTrends();}
-void PowerAnalysisWindow::rebuildSelectors(){rebuilding_=true;scenarioSelector_->clear();for(const auto&[id,s]:service_.project().scenarios){scenarioSelector_->addItem(QString::fromStdString(s.name),QString::fromStdString(id.value()));if(!scenario_)scenario_=id;}if(scenario_){const int i=scenarioSelector_->findData(QString::fromStdString(scenario_->value()));if(i>=0)scenarioSelector_->setCurrentIndex(i);}profileSelector_->clear();profileSelector_->addItem("Sans profil",QString{});for(const auto&[id,p]:service_.project().profiles)profileSelector_->addItem(QString::fromStdString(p.name),QString::fromStdString(id.value()));if(profile_){const int i=profileSelector_->findData(QString::fromStdString(profile_->value()));if(i>=0)profileSelector_->setCurrentIndex(i);}snapshotSelector_->clear();snapshotSelector_->addItem("Aucune référence",QString{});for(const auto& value:service_.project().snapshots)snapshotSelector_->addItem(QString("%1 — %2").arg(QString::fromStdString(value.name),QString::fromStdString(value.timestamp)),QString::fromStdString(value.id.value()));if(snapshot_){const int i=snapshotSelector_->findData(QString::fromStdString(snapshot_->value()));if(i>=0)snapshotSelector_->setCurrentIndex(i);else snapshot_.reset();}rebuilding_=false;}
-PowerEntityStyle PowerAnalysisWindow::styleFor(const PowerEntityKey& key)const{if(scenario_){const auto layout=service_.project().presentation.scenarioCharts.find(*scenario_);if(layout!=service_.project().presentation.scenarioCharts.end()){const auto found=layout->second.entities.find(key);if(found!=layout->second.entities.end())return found->second;}}return{key.entity==PowerSeriesEntity::System,defaultColor(key)};}
-void PowerAnalysisWindow::rebuildEntities(){rebuilding_=true;entityTree_->clear();itemKeys_.clear();if(!scenario_){rebuilding_=false;return;}auto group=[&](QString title){auto* item=new QTreeWidgetItem(entityTree_,{title});item->setFlags(item->flags()&~Qt::ItemIsUserCheckable);return item;};auto add=[&](QTreeWidgetItem* parent,PowerEntityKey key,QString name){auto* item=new QTreeWidgetItem(parent,{name});item->setFlags(item->flags()|Qt::ItemIsUserCheckable);const auto style=styleFor(key);item->setCheckState(0,style.visible?Qt::Checked:Qt::Unchecked);item->setBackground(1,toColor(style.color));item->setText(1,"   ");itemKeys_[item]=std::move(key);};auto* system=group("Système");add(system,{PowerSeriesEntity::System,""},"Puissance totale");auto* sources=group("Sources");auto* components=group("Composants");for(const auto&[id,c]:service_.project().schematic.components()){const auto type=std::holds_alternative<SourceSpec>(c.spec)?PowerSeriesEntity::Source:PowerSeriesEntity::Component;add(type==PowerSeriesEntity::Source?sources:components,{type,id.value()},QString::fromStdString(c.name));}auto* containers=group("Conteneurs");for(const auto&[id,c]:service_.project().schematic.containers())add(containers,{PowerSeriesEntity::Container,id.value()},QString::fromStdString(c.name));auto* rails=group("Rails");for(const auto&[id,r]:service_.project().schematic.nets())add(rails,{PowerSeriesEntity::Rail,id.value()},QString::fromStdString(r.name));auto* connections=group("Connexions");for(const auto&[railId,rail]:service_.project().schematic.nets()){(void)railId;for(const auto& connection:rail.connections)if(connection.endpointA&&connection.endpointB)add(connections,{PowerSeriesEntity::Connection,connection.id.value()},QString::fromStdString(connectionDisplayName(service_.project(),connection.id)));}entityTree_->expandAll();rebuilding_=false;}
-void PowerAnalysisWindow::rebuildMeasures(){rebuilding_=true;const QSignalBlocker a(inputMeasure_),b(outputMeasure_),c(lossMeasure_);ScenarioChartLayout layout;if(scenario_){const auto found=service_.project().presentation.scenarioCharts.find(*scenario_);if(found!=service_.project().presentation.scenarioCharts.end())layout=found->second;}inputMeasure_->setChecked(layout.showInput);outputMeasure_->setChecked(layout.showOutput);lossMeasure_->setChecked(layout.showLoss);const bool enabled=scenario_.has_value();inputMeasure_->setEnabled(enabled);outputMeasure_->setEnabled(enabled);lossMeasure_->setEnabled(enabled);rebuilding_=false;}
-void PowerAnalysisWindow::changeEntity(QTreeWidgetItem* item,int column){if(rebuilding_||column!=0||!scenario_||!itemKeys_.contains(item))return;auto style=styleFor(itemKeys_.at(item));style.visible=item->checkState(0)==Qt::Checked;const auto result=service_.setPowerEntityStyle(*scenario_,itemKeys_.at(item),style);if(!result.accepted)QMessageBox::warning(this,"Analyse",QString::fromStdString(result.diagnostics.front().message));rebuildChart();rebuildTrends();}
-void PowerAnalysisWindow::changeMeasure(PowerSeriesMetric metric,bool visible){if(rebuilding_||!scenario_)return;const auto result=service_.setPowerMetricVisible(*scenario_,metric,visible);if(!result.accepted)QMessageBox::warning(this,"Analyse",QString::fromStdString(result.diagnostics.front().message));rebuildChart();rebuildTrends();}
-
-std::vector<PowerSeriesKey> PowerAnalysisWindow::visibleSeries()const{std::vector<PowerSeriesKey> result;for(const auto&[item,entity]:itemKeys_)if(item->checkState(0)==Qt::Checked){if(entity.entity==PowerSeriesEntity::Component||entity.entity==PowerSeriesEntity::Container){if(inputMeasure_->isChecked())result.push_back({entity.entity,entity.entityId,PowerSeriesMetric::Input});if(outputMeasure_->isChecked())result.push_back({entity.entity,entity.entityId,PowerSeriesMetric::Output});if(lossMeasure_->isChecked())result.push_back({entity.entity,entity.entityId,PowerSeriesMetric::Loss});}else result.push_back({entity.entity,entity.entityId,PowerSeriesMetric::Power});}return result;}
-QString PowerAnalysisWindow::seriesName(const PowerSeriesKey& key)const{if(key.entity==PowerSeriesEntity::System)return"Puissance totale système";if(key.entity==PowerSeriesEntity::Source||key.entity==PowerSeriesEntity::Component){const auto found=service_.project().schematic.components().find(ComponentId{key.entityId});return found==service_.project().schematic.components().end()?"Composant absent":QString("%1 — %2").arg(QString::fromStdString(found->second.name),metricName(key.metric));}if(key.entity==PowerSeriesEntity::Container){const auto found=service_.project().schematic.containers().find(ContainerId{key.entityId});return found==service_.project().schematic.containers().end()?"Conteneur absent":QString("%1 — %2").arg(QString::fromStdString(found->second.name),metricName(key.metric));}if(key.entity==PowerSeriesEntity::Connection)return QString::fromStdString(connectionDisplayName(service_.project(),ConnectionId{key.entityId}))+" — Puissance";const auto found=service_.project().schematic.nets().find(RailId{key.entityId});return found==service_.project().schematic.nets().end()?"Rail absent":QString("%1 — Puissance").arg(QString::fromStdString(found->second.name));}
-double PowerAnalysisWindow::seriesValue(const PowerSeriesKey& key,const AnalysisResult& analysis)const{if(key.entity==PowerSeriesEntity::System)return analysis.totalSourcePower.value;if(key.entity==PowerSeriesEntity::Source)return analysis.components.at(ComponentId{key.entityId}).output.value;if(key.entity==PowerSeriesEntity::Component){const auto& v=analysis.components.at(ComponentId{key.entityId});return key.metric==PowerSeriesMetric::Input?v.input.value:key.metric==PowerSeriesMetric::Output?v.output.value:v.loss.value;}if(key.entity==PowerSeriesEntity::Container){const auto& v=analysis.containers.at(ContainerId{key.entityId});return key.metric==PowerSeriesMetric::Input?v.input.value:key.metric==PowerSeriesMetric::Output?v.output.value:v.loss.value;}if(key.entity==PowerSeriesEntity::Connection)return analysis.connections.at(ConnectionId{key.entityId}).power.value;return analysis.rails.at(RailId{key.entityId}).power.value;}
-std::optional<double> PowerAnalysisWindow::seriesLimit(const PowerSeriesKey& key)const{if(!profile_)return{};const auto& p=service_.project().profiles.at(*profile_);if(key.entity==PowerSeriesEntity::System)return p.globalLossMax?std::optional<double>{p.globalLossMax->value}:std::nullopt;if(key.entity==PowerSeriesEntity::Source){const auto f=p.sourcePowerMax.find(ComponentId{key.entityId});if(f!=p.sourcePowerMax.end())return f->second.value;}if(key.entity==PowerSeriesEntity::Component&&key.metric==PowerSeriesMetric::Loss){const auto f=p.componentLossMax.find(ComponentId{key.entityId});if(f!=p.componentLossMax.end())return f->second.value;}if(key.entity==PowerSeriesEntity::Container&&key.metric==PowerSeriesMetric::Loss){const auto f=p.containerLossMax.find(ContainerId{key.entityId});if(f!=p.containerLossMax.end())return f->second.value;}return{};}
-
-void PowerAnalysisWindow::rebuildChart(){chartScene_->clear();violations_->clear();if(!scenario_){chartScene_->addText("Aucun scénario");return;}const auto results=Calculator{}.calculateScenarios(service_.project(),profile_);const auto found=std::ranges::find_if(results,[&](const auto& r){return r.scenario==*scenario_;});if(found==results.end())return;const auto visible=visibleSeries();double duration=0,maxValue=0;for(const auto& segment:found->segments){duration+=segment.duration.value;for(const auto& key:visible)maxValue=std::max(maxValue,seriesValue(key,segment.analysis));}for(const auto& key:visible)if(const auto limit=seriesLimit(key))maxValue=std::max(maxValue,*limit);const double yMax=niceCeiling(maxValue),left=65,top=25,bottom=365,width=std::max(800.0,duration*4.0),height=bottom-top;chartScene_->addLine(left,top,left,bottom,QPen(Qt::black));chartScene_->addLine(left,bottom,left+width,bottom,QPen(Qt::black));for(int tick=0;tick<=5;++tick){const double value=yMax*tick/5.0,y=bottom-height*tick/5.0;chartScene_->addLine(left-4,y,left+width,y,QPen(QColor("#dddddd")));auto* label=chartScene_->addText(QString("%1 W").arg(value,0,'g',5));label->setPos(0,y-10);}for(int tick=0;tick<=5;++tick){const double time=duration*tick/5.0,x=left+(duration?width*time/duration:0);chartScene_->addLine(x,bottom,x,bottom+4,QPen(Qt::black));auto* label=chartScene_->addText(QString("%1 s").arg(time,0,'g',5));label->setPos(x-15,bottom+5);}double legendY=top;for(const auto& key:visible){const QColor color=toColor(styleFor({key.entity,key.entityId}).color);QPainterPath path;double time=0;bool first=true;for(const auto& segment:found->segments){const double value=seriesValue(key,segment.analysis),x1=left+(duration?width*time/duration:0),x2=left+(duration?width*(time+segment.duration.value)/duration:0),y=bottom-height*value/yMax;if(first){path.moveTo(x1,y);first=false;}else path.lineTo(x1,y);path.lineTo(x2,y);const auto mode=service_.project().modes.find(segment.mode);const auto modeName=mode==service_.project().modes.end()?QString("Mode absent"):QString::fromStdString(mode->second.name);auto* hit=chartScene_->addRect(x1,y-5,std::max(2.0,x2-x1),10,QPen(Qt::NoPen),QBrush(QColor(0,0,0,1)));hit->setToolTip(QString("%1\nMode : %2\n%3–%4 s\nValeur : %5 W\nStatut : %6").arg(seriesName(key),modeName).arg(time,0,'g',8).arg(time+segment.duration.value,0,'g',8).arg(value,0,'g',8).arg(statusName(segment.analysis.status)));time+=segment.duration.value;}chartScene_->addPath(path,QPen(color,2,metricStyle(key.metric)));if(const auto limit=seriesLimit(key)){const double y=bottom-height*(*limit)/yMax;chartScene_->addLine(left,y,left+width,y,QPen(color,1.5,Qt::DashLine));auto* label=chartScene_->addText(QString("%1 — limite %2 W").arg(seriesName(key)).arg(*limit,0,'g',8));label->setDefaultTextColor(color);label->setPos(left+5,y-20);}chartScene_->addLine(left+width+20,legendY+8,left+width+50,legendY+8,QPen(color,3,metricStyle(key.metric)));auto* legend=chartScene_->addText(seriesName(key));legend->setPos(left+width+55,legendY-5);legendY+=24;}QStringList warnings;for(const auto& segment:found->segments)for(const auto& violation:segment.analysis.limitViolations){const auto entity=QString::fromStdString(entityDisplayName(service_.project(),violation.entity,violation.entityId));const auto unit=limitUnit(violation.metric);warnings<<QString("%1 — %2 : %3 %4 > %5 %4").arg(entity,limitMetricName(violation.metric)).arg(violation.actual,0,'g',8).arg(unit).arg(violation.limit,0,'g',8);}warnings.removeDuplicates();violations_->setText(warnings.isEmpty()?"Aucun dépassement de seuil.":"Dépassements :\n• "+warnings.join("\n• "));chartScene_->setSceneRect(0,0,left+width+300,bottom+45);}
-
-void PowerAnalysisWindow::exportXlsx(){if(!scenario_)return;QString path=QFileDialog::getSaveFileName(this,"Exporter l'analyse",{},"Classeur Excel (*.xlsx)");if(path.isEmpty())return;if(!path.endsWith(".xlsx",Qt::CaseInsensitive))path+=".xlsx";const auto results=Calculator{}.calculateScenarios(service_.project(),profile_);const auto found=std::ranges::find_if(results,[&](const auto& r){return r.scenario==*scenario_;});if(found==results.end())return;const auto visible=visibleSeries();persistence::XlsxSheet summary{"Résumé"};const auto& scenario=service_.project().scenarios.at(*scenario_);summary.rows={{{QString("Projet"),QString::fromStdString(service_.project().name)}},{{QString("Scénario"),QString::fromStdString(scenario.name)}},{{QString("Profil"),profile_?QString::fromStdString(service_.project().profiles.at(*profile_).name):QString("Sans profil")}},{{QString("Durée totale (s)"),0.0}},{{QString("Énergie nominale (J)"),found->nominalEnergyJ}},{{QString("Énergie avec marge (J)"),found->marginEnergyJ}},{{QString("Statut"),statusName(found->status)}}};double totalDuration=0;for(const auto& segment:found->segments)totalDuration+=segment.duration.value;summary.rows[3][1]=totalDuration;summary.rows.push_back({QString{}});summary.rows.push_back({QString("Dépassements")});summary.rows.push_back({QString("Entité"),QString("Mesure"),QString("Valeur"),QString("Limite"),QString("Unité")});for(const auto& segment:found->segments)for(const auto& v:segment.analysis.limitViolations)summary.rows.push_back({QString::fromStdString(entityDisplayName(service_.project(),v.entity,v.entityId)),limitMetricName(v.metric),v.actual,v.limit,limitUnit(v.metric)});persistence::XlsxSheet data{"Données"};std::vector<persistence::XlsxCell> header{QString("Début (s)"),QString("Fin (s)"),QString("Durée (s)"),QString("Mode"),QString("Statut")};for(const auto& key:visible){header.push_back(seriesName(key)+" (W)");header.push_back(seriesName(key)+" — limite (W)");}data.rows.push_back(std::move(header));double start=0;for(const auto& segment:found->segments){const auto mode=service_.project().modes.find(segment.mode);std::vector<persistence::XlsxCell> row{start,start+segment.duration.value,segment.duration.value,mode==service_.project().modes.end()?QString("Mode absent"):QString::fromStdString(mode->second.name),statusName(segment.analysis.status)};for(const auto& key:visible){row.push_back(seriesValue(key,segment.analysis));if(const auto limit=seriesLimit(key))row.push_back(*limit);else row.push_back(QString{});}data.rows.push_back(std::move(row));start+=segment.duration.value;}QString error;if(!persistence::XlsxExporter::save(path,{summary,data},&error))QMessageBox::critical(this,"Export XLSX",error);}
-void PowerAnalysisWindow::rebuildTrends(){
-    trends_->clear();if(!snapshot_||!scenario_)return;
-    const auto snapshot=std::ranges::find_if(service_.project().snapshots,[&](const auto& value){return value.id==*snapshot_;});if(snapshot==service_.project().snapshots.end())return;
-    const auto baseline=snapshot->scenarios.find(*scenario_);if(baseline==snapshot->scenarios.end()){trends_->setText("Tendance : ce scénario n'existait pas dans l'instantané.");return;}
-    const auto currentResults=Calculator{}.calculateScenarios(service_.project(),profile_);const auto current=std::ranges::find_if(currentResults,[&](const auto& value){return value.scenario==*scenario_;});if(current==currentResults.end())return;
-    auto delta=[](double value,double reference){const double absolute=value-reference;return reference==0?QString("%1 (référence nulle)").arg(absolute,0,'g',8):QString("%1 (%2 %)").arg(absolute,0,'g',8).arg(100.0*absolute/std::abs(reference),0,'g',6);};
-    QStringList lines;lines<<QString("Énergie nominale : %1 J, référence %2 J, Δ %3").arg(current->nominalEnergyJ,0,'g',8).arg(baseline->second.nominalEnergyJ,0,'g',8).arg(delta(current->nominalEnergyJ,baseline->second.nominalEnergyJ));
-    for(const auto& key:visibleSeries()){double currentPeak=0,baselinePeak=0;bool available=true;for(const auto& segment:current->segments)currentPeak=std::max(currentPeak,seriesValue(key,segment.analysis));for(const auto& segment:baseline->second.segments){try{baselinePeak=std::max(baselinePeak,seriesValue(key,segment.analysis));}catch(const std::out_of_range&){available=false;break;}}lines<<(available?QString("%1 : pic %2 W, référence %3 W, Δ %4").arg(seriesName(key)).arg(currentPeak,0,'g',8).arg(baselinePeak,0,'g',8).arg(delta(currentPeak,baselinePeak)):QString("%1 : nouvelle entité").arg(seriesName(key)));}
-    trends_->setText(QString("Comparaison à « %1 » (%2)\n• %3").arg(QString::fromStdString(snapshot->name),QString::fromStdString(snapshot->timestamp),lines.join("\n• ")));
+void PowerAnalysisWindow::scheduleCalculation() {
+  ++calculationGeneration_;
+  calculationTimer_->start();
+  chartScene_->clear();
+  chartScene_->addText("Calcul…");
 }
 
-void PowerAnalysisWindow::createSnapshot(){bool ok=false;const auto name=QInputDialog::getText(this,"Nouvel instantané","Nom",QLineEdit::Normal,{},&ok).trimmed();if(!ok||name.isEmpty())return;const auto comment=QInputDialog::getMultiLineText(this,"Nouvel instantané","Commentaire",{},&ok);if(!ok)return;const auto id=newId<SnapshotTag>();const auto result=service_.createSnapshot(id,name.toStdString(),QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString(),comment.toStdString(),profile_);if(!result.accepted){QMessageBox::warning(this,"Instantané",QString::fromStdString(result.diagnostics.front().message));return;}snapshot_=id;rebuildSelectors();rebuildTrends();}
-void PowerAnalysisWindow::deleteSnapshot(){if(!snapshot_)return;if(QMessageBox::question(this,"Supprimer l'instantané","Supprimer définitivement l'instantané sélectionné ?")!=QMessageBox::Yes)return;const auto result=service_.deleteSnapshot(*snapshot_);if(!result.accepted){QMessageBox::warning(this,"Instantané",QString::fromStdString(result.diagnostics.front().message));return;}snapshot_.reset();rebuildSelectors();rebuildTrends();}
+void PowerAnalysisWindow::startCalculation() {
+  const auto generation = calculationGeneration_;
+  const auto project = service_.project();
+  const auto profile = profile_;
+  auto *watcher = new QFutureWatcher<std::vector<ScenarioResult>>(this);
+  connect(watcher, &QFutureWatcher<std::vector<ScenarioResult>>::finished, this,
+          [this, watcher, generation] {
+            auto results = watcher->result();
+            watcher->deleteLater();
+            if (generation != calculationGeneration_)
+              return;
+            scenarioResults_ = std::move(results);
+            rebuildChart();
+            rebuildTrends();
+          });
+  watcher->setFuture(QtConcurrent::run([project, profile] {
+    return Calculator{}.calculateScenarios(project, profile);
+  }));
+}
+void PowerAnalysisWindow::changeMeasure(PowerSeriesMetric metric,
+                                        bool visible) {
+  if (rebuilding_ || !scenario_)
+    return;
+  const auto result =
+      service_.setPowerMetricVisible(*scenario_, metric, visible);
+  if (!result.accepted)
+    QMessageBox::warning(
+        this, "Analyse",
+        QString::fromStdString(result.diagnostics.front().message));
+  rebuildChart();
+  rebuildTrends();
+}
+
+std::vector<PowerSeriesKey> PowerAnalysisWindow::visibleSeries() const {
+  std::vector<PowerSeriesKey> result;
+  for (const auto &[item, entity] : itemKeys_)
+    if (item->checkState(0) == Qt::Checked) {
+      if (entity.entity == PowerSeriesEntity::Component ||
+          entity.entity == PowerSeriesEntity::Container) {
+        if (inputMeasure_->isChecked())
+          result.push_back(
+              {entity.entity, entity.entityId, PowerSeriesMetric::Input});
+        if (outputMeasure_->isChecked())
+          result.push_back(
+              {entity.entity, entity.entityId, PowerSeriesMetric::Output});
+        if (lossMeasure_->isChecked())
+          result.push_back(
+              {entity.entity, entity.entityId, PowerSeriesMetric::Loss});
+      } else
+        result.push_back(
+            {entity.entity, entity.entityId, PowerSeriesMetric::Power});
+    }
+  return result;
+}
+QString PowerAnalysisWindow::seriesName(const PowerSeriesKey &key) const {
+  if (key.entity == PowerSeriesEntity::System)
+    return "Puissance totale système";
+  if (key.entity == PowerSeriesEntity::Source ||
+      key.entity == PowerSeriesEntity::Component) {
+    const auto found = service_.project().schematic.components().find(
+        ComponentId{key.entityId});
+    return found == service_.project().schematic.components().end()
+               ? "Composant absent"
+               : QString("%1 — %2").arg(
+                     QString::fromStdString(found->second.name),
+                     metricName(key.metric));
+  }
+  if (key.entity == PowerSeriesEntity::Container) {
+    const auto found = service_.project().schematic.containers().find(
+        ContainerId{key.entityId});
+    return found == service_.project().schematic.containers().end()
+               ? "Conteneur absent"
+               : QString("%1 — %2").arg(
+                     QString::fromStdString(found->second.name),
+                     metricName(key.metric));
+  }
+  if (key.entity == PowerSeriesEntity::Connection)
+    return QString::fromStdString(connectionDisplayName(
+               service_.project(), ConnectionId{key.entityId})) +
+           " — Puissance";
+  const auto found =
+      service_.project().schematic.nets().find(RailId{key.entityId});
+  return found == service_.project().schematic.nets().end()
+             ? "Rail absent"
+             : QString("%1 — Puissance")
+                   .arg(QString::fromStdString(found->second.name));
+}
+double PowerAnalysisWindow::seriesValue(const PowerSeriesKey &key,
+                                        const AnalysisResult &analysis) const {
+  if (key.entity == PowerSeriesEntity::System)
+    return analysis.totalSourcePower.value;
+  if (key.entity == PowerSeriesEntity::Source)
+    return analysis.components.at(ComponentId{key.entityId}).output.value;
+  if (key.entity == PowerSeriesEntity::Component) {
+    const auto &v = analysis.components.at(ComponentId{key.entityId});
+    return key.metric == PowerSeriesMetric::Input    ? v.input.value
+           : key.metric == PowerSeriesMetric::Output ? v.output.value
+                                                     : v.loss.value;
+  }
+  if (key.entity == PowerSeriesEntity::Container) {
+    const auto &v = analysis.containers.at(ContainerId{key.entityId});
+    return key.metric == PowerSeriesMetric::Input    ? v.input.value
+           : key.metric == PowerSeriesMetric::Output ? v.output.value
+                                                     : v.loss.value;
+  }
+  if (key.entity == PowerSeriesEntity::Connection)
+    return analysis.connections.at(ConnectionId{key.entityId}).power.value;
+  return analysis.rails.at(RailId{key.entityId}).power.value;
+}
+std::optional<double>
+PowerAnalysisWindow::seriesLimit(const PowerSeriesKey &key) const {
+  if (!profile_)
+    return {};
+  const auto &p = service_.project().profiles.at(*profile_);
+  if (key.entity == PowerSeriesEntity::System)
+    return p.globalLossMax ? std::optional<double>{p.globalLossMax->value}
+                           : std::nullopt;
+  if (key.entity == PowerSeriesEntity::Source) {
+    const auto f = p.sourcePowerMax.find(ComponentId{key.entityId});
+    if (f != p.sourcePowerMax.end())
+      return f->second.value;
+  }
+  if (key.entity == PowerSeriesEntity::Component &&
+      key.metric == PowerSeriesMetric::Loss) {
+    const auto f = p.componentLossMax.find(ComponentId{key.entityId});
+    if (f != p.componentLossMax.end())
+      return f->second.value;
+  }
+  if (key.entity == PowerSeriesEntity::Container &&
+      key.metric == PowerSeriesMetric::Loss) {
+    const auto f = p.containerLossMax.find(ContainerId{key.entityId});
+    if (f != p.containerLossMax.end())
+      return f->second.value;
+  }
+  return {};
+}
+
+void PowerAnalysisWindow::rebuildChart() {
+  chartScene_->clear();
+  violations_->clear();
+  if (!scenario_) {
+    chartScene_->addText("Aucun scénario");
+    return;
+  }
+  const auto &results = scenarioResults_;
+  const auto found = std::ranges::find_if(
+      results, [&](const auto &r) { return r.scenario == *scenario_; });
+  if (found == results.end())
+    return;
+  const auto visible = visibleSeries();
+  double duration = 0, maxValue = 0;
+  for (const auto &segment : found->segments) {
+    duration += segment.duration.value;
+    for (const auto &key : visible)
+      maxValue = std::max(maxValue, seriesValue(key, segment.analysis));
+  }
+  for (const auto &key : visible)
+    if (const auto limit = seriesLimit(key))
+      maxValue = std::max(maxValue, *limit);
+  const double yMax = niceCeiling(maxValue), left = 65, top = 25, bottom = 365,
+               width = std::max(800.0, duration * 4.0), height = bottom - top;
+  chartScene_->addLine(left, top, left, bottom, QPen(Qt::black));
+  chartScene_->addLine(left, bottom, left + width, bottom, QPen(Qt::black));
+  for (int tick = 0; tick <= 5; ++tick) {
+    const double value = yMax * tick / 5.0, y = bottom - height * tick / 5.0;
+    chartScene_->addLine(left - 4, y, left + width, y, QPen(QColor("#dddddd")));
+    auto *label = chartScene_->addText(QString("%1 W").arg(value, 0, 'g', 5));
+    label->setPos(0, y - 10);
+  }
+  for (int tick = 0; tick <= 5; ++tick) {
+    const double time = duration * tick / 5.0,
+                 x = left + (duration ? width * time / duration : 0);
+    chartScene_->addLine(x, bottom, x, bottom + 4, QPen(Qt::black));
+    auto *label = chartScene_->addText(QString("%1 s").arg(time, 0, 'g', 5));
+    label->setPos(x - 15, bottom + 5);
+  }
+  double legendY = top;
+  for (const auto &key : visible) {
+    const QColor color = toColor(styleFor({key.entity, key.entityId}).color);
+    QPainterPath path;
+    double time = 0;
+    bool first = true;
+    for (const auto &segment : found->segments) {
+      const double value = seriesValue(key, segment.analysis),
+                   x1 = left + (duration ? width * time / duration : 0),
+                   x2 = left + (duration
+                                    ? width * (time + segment.duration.value) /
+                                          duration
+                                    : 0),
+                   y = bottom - height * value / yMax;
+      if (first) {
+        path.moveTo(x1, y);
+        first = false;
+      } else
+        path.lineTo(x1, y);
+      path.lineTo(x2, y);
+      const auto mode = service_.project().modes.find(segment.mode);
+      const auto modeName = mode == service_.project().modes.end()
+                                ? QString("Mode absent")
+                                : QString::fromStdString(mode->second.name);
+      auto *hit =
+          chartScene_->addRect(x1, y - 5, std::max(2.0, x2 - x1), 10,
+                               QPen(Qt::NoPen), QBrush(QColor(0, 0, 0, 1)));
+      hit->setToolTip(
+          QString("%1\nMode : %2\n%3–%4 s\nValeur : %5 W\nStatut : %6")
+              .arg(seriesName(key), modeName)
+              .arg(time, 0, 'g', 8)
+              .arg(time + segment.duration.value, 0, 'g', 8)
+              .arg(value, 0, 'g', 8)
+              .arg(statusName(segment.analysis.status)));
+      time += segment.duration.value;
+    }
+    chartScene_->addPath(path, QPen(color, 2, metricStyle(key.metric)));
+    if (const auto limit = seriesLimit(key)) {
+      const double y = bottom - height * (*limit) / yMax;
+      chartScene_->addLine(left, y, left + width, y,
+                           QPen(color, 1.5, Qt::DashLine));
+      auto *label = chartScene_->addText(QString("%1 — limite %2 W")
+                                             .arg(seriesName(key))
+                                             .arg(*limit, 0, 'g', 8));
+      label->setDefaultTextColor(color);
+      label->setPos(left + 5, y - 20);
+    }
+    chartScene_->addLine(left + width + 20, legendY + 8, left + width + 50,
+                         legendY + 8, QPen(color, 3, metricStyle(key.metric)));
+    auto *legend = chartScene_->addText(seriesName(key));
+    legend->setPos(left + width + 55, legendY - 5);
+    legendY += 24;
+  }
+  QStringList warnings;
+  for (const auto &segment : found->segments)
+    for (const auto &violation : segment.analysis.limitViolations) {
+      const auto entity = QString::fromStdString(entityDisplayName(
+          service_.project(), violation.entity, violation.entityId));
+      const auto unit = limitUnit(violation.metric);
+      warnings << QString("%1 — %2 : %3 %4 > %5 %4")
+                      .arg(entity, limitMetricName(violation.metric))
+                      .arg(violation.actual, 0, 'g', 8)
+                      .arg(unit)
+                      .arg(violation.limit, 0, 'g', 8);
+    }
+  warnings.removeDuplicates();
+  violations_->setText(warnings.isEmpty()
+                           ? "Aucun dépassement de seuil."
+                           : "Dépassements :\n• " + warnings.join("\n• "));
+  chartScene_->setSceneRect(0, 0, left + width + 300, bottom + 45);
+}
+
+void PowerAnalysisWindow::exportXlsx() {
+  if (!scenario_)
+    return;
+  QString path = QFileDialog::getSaveFileName(this, "Exporter l'analyse", {},
+                                              "Classeur Excel (*.xlsx)");
+  if (path.isEmpty())
+    return;
+  if (!path.endsWith(".xlsx", Qt::CaseInsensitive))
+    path += ".xlsx";
+  const auto &results = scenarioResults_;
+  const auto found = std::ranges::find_if(
+      results, [&](const auto &r) { return r.scenario == *scenario_; });
+  if (found == results.end())
+    return;
+  const auto visible = visibleSeries();
+  persistence::XlsxSheet summary{"Résumé"};
+  const auto &scenario = service_.project().scenarios.at(*scenario_);
+  summary.rows = {
+      {{QString("Projet"), QString::fromStdString(service_.project().name)}},
+      {{QString("Scénario"), QString::fromStdString(scenario.name)}},
+      {{QString("Profil"),
+        profile_ ? QString::fromStdString(
+                       service_.project().profiles.at(*profile_).name)
+                 : QString("Sans profil")}},
+      {{QString("Durée totale (s)"), 0.0}},
+      {{QString("Énergie nominale (J)"), found->nominalEnergyJ}},
+      {{QString("Énergie avec marge (J)"), found->marginEnergyJ}},
+      {{QString("Statut"), statusName(found->status)}}};
+  double totalDuration = 0;
+  for (const auto &segment : found->segments)
+    totalDuration += segment.duration.value;
+  summary.rows[3][1] = totalDuration;
+  summary.rows.push_back({QString{}});
+  summary.rows.push_back({QString("Dépassements")});
+  summary.rows.push_back({QString("Entité"), QString("Mesure"),
+                          QString("Valeur"), QString("Limite"),
+                          QString("Unité")});
+  for (const auto &segment : found->segments)
+    for (const auto &v : segment.analysis.limitViolations)
+      summary.rows.push_back(
+          {QString::fromStdString(
+               entityDisplayName(service_.project(), v.entity, v.entityId)),
+           limitMetricName(v.metric), v.actual, v.limit, limitUnit(v.metric)});
+  persistence::XlsxSheet data{"Données"};
+  std::vector<persistence::XlsxCell> header{
+      QString("Début (s)"), QString("Fin (s)"), QString("Durée (s)"),
+      QString("Mode"), QString("Statut")};
+  for (const auto &key : visible) {
+    header.push_back(seriesName(key) + " (W)");
+    header.push_back(seriesName(key) + " — limite (W)");
+  }
+  data.rows.push_back(std::move(header));
+  double start = 0;
+  for (const auto &segment : found->segments) {
+    const auto mode = service_.project().modes.find(segment.mode);
+    std::vector<persistence::XlsxCell> row{
+        start, start + segment.duration.value, segment.duration.value,
+        mode == service_.project().modes.end()
+            ? QString("Mode absent")
+            : QString::fromStdString(mode->second.name),
+        statusName(segment.analysis.status)};
+    for (const auto &key : visible) {
+      row.push_back(seriesValue(key, segment.analysis));
+      if (const auto limit = seriesLimit(key))
+        row.push_back(*limit);
+      else
+        row.push_back(QString{});
+    }
+    data.rows.push_back(std::move(row));
+    start += segment.duration.value;
+  }
+  QString error;
+  if (!persistence::XlsxExporter::save(path, {summary, data}, &error))
+    QMessageBox::critical(this, "Export XLSX", error);
+}
+void PowerAnalysisWindow::rebuildTrends() {
+  trends_->clear();
+  if (!snapshot_ || !scenario_)
+    return;
+  const auto snapshot = std::ranges::find_if(
+      service_.project().snapshots,
+      [&](const auto &value) { return value.id == *snapshot_; });
+  if (snapshot == service_.project().snapshots.end())
+    return;
+  const auto baseline = snapshot->scenarios.find(*scenario_);
+  if (baseline == snapshot->scenarios.end()) {
+    trends_->setText(
+        "Tendance : ce scénario n'existait pas dans l'instantané.");
+    return;
+  }
+  const auto &currentResults = scenarioResults_;
+  const auto current =
+      std::ranges::find_if(currentResults, [&](const auto &value) {
+        return value.scenario == *scenario_;
+      });
+  if (current == currentResults.end())
+    return;
+  auto delta = [](double value, double reference) {
+    const double absolute = value - reference;
+    return reference == 0
+               ? QString("%1 (référence nulle)").arg(absolute, 0, 'g', 8)
+               : QString("%1 (%2 %)")
+                     .arg(absolute, 0, 'g', 8)
+                     .arg(100.0 * absolute / std::abs(reference), 0, 'g', 6);
+  };
+  QStringList lines;
+  lines << QString("Énergie nominale : %1 J, référence %2 J, Δ %3")
+               .arg(current->nominalEnergyJ, 0, 'g', 8)
+               .arg(baseline->second.nominalEnergyJ, 0, 'g', 8)
+               .arg(delta(current->nominalEnergyJ,
+                          baseline->second.nominalEnergyJ));
+  for (const auto &key : visibleSeries()) {
+    double currentPeak = 0, baselinePeak = 0;
+    bool available = true;
+    for (const auto &segment : current->segments)
+      currentPeak = std::max(currentPeak, seriesValue(key, segment.analysis));
+    for (const auto &segment : baseline->second.segments) {
+      try {
+        baselinePeak =
+            std::max(baselinePeak, seriesValue(key, segment.analysis));
+      } catch (const std::out_of_range &) {
+        available = false;
+        break;
+      }
+    }
+    lines << (available ? QString("%1 : pic %2 W, référence %3 W, Δ %4")
+                              .arg(seriesName(key))
+                              .arg(currentPeak, 0, 'g', 8)
+                              .arg(baselinePeak, 0, 'g', 8)
+                              .arg(delta(currentPeak, baselinePeak))
+                        : QString("%1 : nouvelle entité").arg(seriesName(key)));
+  }
+  trends_->setText(QString("Comparaison à « %1 » (%2)\n• %3")
+                       .arg(QString::fromStdString(snapshot->name),
+                            QString::fromStdString(snapshot->timestamp),
+                            lines.join("\n• ")));
+}
+
+void PowerAnalysisWindow::createSnapshot() {
+  bool ok = false;
+  const auto name = QInputDialog::getText(this, "Nouvel instantané", "Nom",
+                                          QLineEdit::Normal, {}, &ok)
+                        .trimmed();
+  if (!ok || name.isEmpty())
+    return;
+  const auto comment = QInputDialog::getMultiLineText(this, "Nouvel instantané",
+                                                      "Commentaire", {}, &ok);
+  if (!ok)
+    return;
+  const auto id = newId<SnapshotTag>();
+  const auto result = service_.createSnapshot(
+      id, name.toStdString(),
+      QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString(),
+      comment.toStdString(), profile_);
+  if (!result.accepted) {
+    QMessageBox::warning(
+        this, "Instantané",
+        QString::fromStdString(result.diagnostics.front().message));
+    return;
+  }
+  snapshot_ = id;
+  rebuildSelectors();
+  rebuildTrends();
+}
+void PowerAnalysisWindow::deleteSnapshot() {
+  if (!snapshot_)
+    return;
+  if (QMessageBox::question(
+          this, "Supprimer l'instantané",
+          "Supprimer définitivement l'instantané sélectionné ?") !=
+      QMessageBox::Yes)
+    return;
+  const auto result = service_.deleteSnapshot(*snapshot_);
+  if (!result.accepted) {
+    QMessageBox::warning(
+        this, "Instantané",
+        QString::fromStdString(result.diagnostics.front().message));
+    return;
+  }
+  snapshot_.reset();
+  rebuildSelectors();
+  rebuildTrends();
+}
 
 } // namespace pbt::presentation

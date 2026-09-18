@@ -95,6 +95,8 @@ La sauvegarde `.pbt.json` version 4.4 conserve séparément les rails, leurs lab
 
 Après une première sauvegarde normale, un projet modifié est également autosauvegardé toutes les 30 secondes dans un fichier distinct. L'application propose sa récupération au prochain démarrage ou à la prochaine ouverture. Le fichier principal n'est remplacé qu'après une sauvegarde normale réussie, qui supprime alors l'autosave.
 
+Les recalculs automatiques sont temporisés puis exécutés hors du thread de l'interface sur un instantané du projet. Si une nouvelle modification survient pendant un calcul, son résultat devenu obsolète est ignoré.
+
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
 
 ## Compilation
