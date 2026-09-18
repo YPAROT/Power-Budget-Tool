@@ -5,6 +5,7 @@
 #include "domain/display_labels.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
@@ -31,6 +32,7 @@
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QSignalBlocker>
+#include <QSettings>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -316,6 +318,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(containerSelector_,&QComboBox::currentIndexChanged,this,[this](int index){selectContainer(index);});connect(createContainerButton,&QPushButton::clicked,this,[this]{createContainer();});connect(deleteContainerButton_,&QPushButton::clicked,this,[this]{deleteContainer();});connect(applyContainerButton,&QPushButton::clicked,this,[this]{applyContainer();});connect(containerEnabled_,&QCheckBox::checkStateChanged,this,[this](Qt::CheckState state){if(!activeContainer_||state==Qt::PartiallyChecked)return;auto result=service_.setContainerEnabled(*activeContainer_,state==Qt::Checked,activeMode_);if(!result.accepted)QMessageBox::warning(this,"Conteneur",firstDiagnostic(result));refreshScene();});
     clearInspector();
     refreshScene();
+    autosaveTimer_=new QTimer(this);autosaveTimer_->setInterval(30000);connect(autosaveTimer_,&QTimer::timeout,this,[this]{autosave();});autosaveTimer_->start();
+    QTimer::singleShot(0,this,[this]{recoverAutosaveAtStartup();});
 }
 
 void MainWindow::addSource() {
@@ -479,6 +483,7 @@ void MainWindow::updatePosition(const ComponentId& id, double x, double y) {
 }
 
 void MainWindow::refreshScene() {
+    setWindowTitle(QString("Power Budget Tool V2%1").arg(service_.isModified()?" *":""));
     globalLossEnabled_->setText("Puissance système max.");
     const QSignalBlocker sceneBlocker(scene_);
     if (activeMode_ && !service_.project().modes.contains(*activeMode_)) activeMode_.reset();
@@ -895,21 +900,24 @@ void MainWindow::save() {
     QString error;
     if (!persistence::JsonProjectStore::save(service_.project(), currentFile_, &error)) {
         QMessageBox::critical(this, "Sauvegarde", error);
+        return;
     }
+    persistence::JsonProjectStore::discardAutosave(currentFile_);service_.markSaved();lastAutosaveSerial_=service_.changeSerial();QSettings{}.setValue("recentProject",currentFile_);setWindowTitle("Power Budget Tool V2");statusBar()->showMessage("Projet sauvegardé",3000);
 }
 
 void MainWindow::open() {
+    autosave();
     const auto file = QFileDialog::getOpenFileName(this, "Ouvrir", {}, "Power Budget (*.pbt.json)");
     if (file.isEmpty()) return;
-    auto result = persistence::JsonProjectStore::load(file);
-    if (!result.project) {
-        QMessageBox::critical(this, "Ouverture", result.error);
-        return;
-    }
-    service_.replaceProject(std::move(*result.project));
-    currentFile_ = file;
-    inspectedComponent_.reset();
-    refreshScene();
+    loadProjectFile(file,true);
 }
+
+void MainWindow::autosave(){setWindowTitle(QString("Power Budget Tool V2%1").arg(service_.isModified()?" *":""));if(currentFile_.isEmpty()||!service_.isModified()||lastAutosaveSerial_==service_.changeSerial())return;QString error;if(persistence::JsonProjectStore::saveAutosave(service_.project(),currentFile_,&error)){lastAutosaveSerial_=service_.changeSerial();statusBar()->showMessage("Sauvegarde automatique effectuée",2000);}else statusBar()->showMessage("Échec de la sauvegarde automatique : "+error,5000);}
+
+bool MainWindow::loadProjectFile(const QString& file,bool offerRecovery){QString path=file;bool recovered=false;if(offerRecovery&&persistence::JsonProjectStore::hasAutosave(file)){const auto choice=QMessageBox::question(this,"Récupération disponible","Une sauvegarde automatique plus récente ou non validée existe. Voulez-vous la récupérer ?",QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::Yes);if(choice==QMessageBox::Cancel)return false;if(choice==QMessageBox::Yes){path=persistence::JsonProjectStore::autosavePath(file);recovered=true;}else persistence::JsonProjectStore::discardAutosave(file);}auto result=persistence::JsonProjectStore::load(path);if(!result.project){QMessageBox::critical(this,recovered?"Récupération":"Ouverture",result.error);return false;}service_.replaceProject(std::move(*result.project),recovered);currentFile_=file;lastAutosaveSerial_=recovered?0:service_.changeSerial();QSettings{}.setValue("recentProject",file);inspectedComponent_.reset();inspectedRail_.reset();selectedConnection_.reset();selectedRail_.reset();activeMode_.reset();activeScenario_.reset();activeProfile_.reset();activeContainer_.reset();refreshScene();if(recovered)statusBar()->showMessage("Sauvegarde automatique récupérée — sauvegardez pour la valider",8000);return true;}
+
+void MainWindow::recoverAutosaveAtStartup(){const auto file=QSettings{}.value("recentProject").toString();if(!file.isEmpty()&&persistence::JsonProjectStore::hasAutosave(file))loadProjectFile(file,true);}
+
+void MainWindow::closeEvent(QCloseEvent* event){autosave();QMainWindow::closeEvent(event);}
 
 } // namespace pbt::presentation

@@ -30,10 +30,12 @@ private:
 
 } // namespace
 
-void ProjectService::replaceProject(Project project) {
+void ProjectService::replaceProject(Project project,bool modified) {
     project_ = std::move(project);
     undo_.clear();
     redo_.clear();
+    modified_=modified;
+    ++changeSerial_;
 }
 
 OperationResult ProjectService::mutate(const std::function<OperationResult(Project&)>& mutation) {
@@ -334,6 +336,8 @@ OperationResult ProjectService::execute(std::unique_ptr<Command> command) {
     if (result.accepted) {
         undo_.push_back(std::move(command));
         redo_.clear();
+        modified_=true;
+        ++changeSerial_;
     }
     return result;
 }
@@ -344,6 +348,8 @@ bool ProjectService::undo() {
     undo_.pop_back();
     command->undo(project_);
     redo_.push_back(std::move(command));
+    modified_=true;
+    ++changeSerial_;
     return true;
 }
 
@@ -354,6 +360,8 @@ bool ProjectService::redo() {
     auto result = command->apply(project_);
     if (!result.accepted) return false;
     undo_.push_back(std::move(command));
+    modified_=true;
+    ++changeSerial_;
     return true;
 }
 

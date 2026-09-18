@@ -5,6 +5,7 @@
 #include <QMainWindow>
 
 #include <optional>
+#include <cstdint>
 
 class QCheckBox;
 class QComboBox;
@@ -17,6 +18,8 @@ class QPushButton;
 class QTableWidget;
 class QTableWidgetItem;
 class QPointF;
+class QTimer;
+class QCloseEvent;
 
 namespace pbt::presentation {
 
@@ -25,6 +28,9 @@ class PowerAnalysisWindow;
 class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent*) override;
 
 private:
     void addSource();
@@ -44,6 +50,9 @@ private:
     void calculate();
     void save();
     void open();
+    void autosave();
+    void recoverAutosaveAtStartup();
+    bool loadProjectFile(const QString&, bool offerRecovery);
     void updatePosition(const domain::ComponentId&, double, double);
     void updateInspectorFromSelection();
     void showComponentInInspector(const domain::ComponentId&);
@@ -134,6 +143,8 @@ private:
     std::optional<domain::ConnectionId> selectedConnection_;
     std::optional<domain::RailId> selectedRail_;
     QString currentFile_;
+    QTimer* autosaveTimer_{};
+    std::uint64_t lastAutosaveSerial_{};
     int placementIndex_{};
 };
 

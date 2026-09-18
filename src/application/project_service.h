@@ -3,6 +3,7 @@
 #include "domain/calculator.h"
 
 #include <functional>
+#include <cstdint>
 #include <memory>
 
 namespace pbt::application {
@@ -19,7 +20,10 @@ public:
     const domain::Project& project() const { return project_; }
     domain::Project& bootstrapProject() { return project_; }
 
-    void replaceProject(domain::Project);
+    void replaceProject(domain::Project, bool modified = false);
+    bool isModified() const { return modified_; }
+    std::uint64_t changeSerial() const { return changeSerial_; }
+    void markSaved() { modified_ = false; }
     domain::OperationResult mutate(const std::function<domain::OperationResult(domain::Project&)>&);
     domain::OperationResult addComponent(domain::Component, domain::Point position);
     domain::OperationResult deleteComponent(const domain::ComponentId&);
@@ -83,6 +87,8 @@ private:
     domain::Project project_;
     std::vector<std::unique_ptr<Command>> undo_;
     std::vector<std::unique_ptr<Command>> redo_;
+    bool modified_{};
+    std::uint64_t changeSerial_{};
 };
 
 } // namespace pbt::application

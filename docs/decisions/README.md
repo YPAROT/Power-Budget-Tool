@@ -19,3 +19,4 @@ Décisions initiales :
 - [0009 — Labels automatiques et mesures globales](0009-labels-rails-mesures-globales.md)
 - [0010 — Résultats et libellés des connexions](0010-resultats-par-connexion.md)
 - [0011 — Instantanés de résultats et tendances](0011-instantanes-resultats-et-tendances.md)
+- [0012 — Autosave et récupération](0012-autosave-et-recuperation.md)

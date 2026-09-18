@@ -25,7 +25,10 @@ private slots:
     void createsParentFromComponentsAndContainers();
     void editsPowerEntityStyleWithUndo();
     void capturesAndDeletesDetailedSnapshots();
+    void tracksModifiedStateAndSerial();
 };
+
+void ApplicationTests::tracksModifiedStateAndSerial(){ProjectService service;QVERIFY(!service.isModified());const auto initial=service.changeSerial();QVERIFY(service.addComponent(makeLoad("L",{1}),{0,0}).accepted);QVERIFY(service.isModified());QVERIFY(service.changeSerial()>initial);const auto edited=service.changeSerial();service.markSaved();QVERIFY(!service.isModified());QVERIFY(service.undo());QVERIFY(service.isModified());QVERIFY(service.changeSerial()>edited);Project clean;service.replaceProject(clean);QVERIFY(!service.isModified());service.replaceProject(clean,true);QVERIFY(service.isModified());}
 
 void ApplicationTests::capturesAndDeletesDetailedSnapshots(){ProjectService service;auto source=makeSource("S",{10}),load=makeLoad("L",{4});auto sourceId=source.id,loadId=load.id;QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(load,{200,0}).accepted);QVERIFY(service.dropConnection(*source.output,*load.input,{200,0}).accepted);auto modeId=newId<ModeTag>();QVERIFY(service.createMode(modeId,"On").accepted);auto scenarioId=newId<ScenarioTag>();QVERIFY(service.createScenario(scenarioId,"Mission").accepted);QVERIFY(service.addScenarioSegment(scenarioId,modeId,{5}).accepted);auto snapshotId=newId<SnapshotTag>();QVERIFY(service.createSnapshot(snapshotId,"Baseline","2026-09-18T12:00:00Z","Reference").accepted);const auto& snapshot=service.project().snapshots.front();QCOMPARE(snapshot.nominal.totalSourcePower.value,4.0);QCOMPARE(snapshot.nominal.components.at(sourceId).output.value,4.0);QCOMPARE(snapshot.nominal.components.at(loadId).input.value,4.0);QCOMPARE(snapshot.scenarios.at(scenarioId).nominalEnergyJ,20.0);QVERIFY(service.deleteSnapshot(snapshotId).accepted);QVERIFY(service.project().snapshots.empty());QVERIFY(service.undo());QCOMPARE(service.project().snapshots.front().id,snapshotId);}
 
