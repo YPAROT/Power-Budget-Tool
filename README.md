@@ -91,7 +91,7 @@ Les conteneurs regroupent explicitement des composants et peuvent former une hi�
 
 Un composant sélectionné peut être supprimé avec l'action « Supprimer ». La commande retire atomiquement ses ports, ses connexions, les rails devenus vides, ses états dans les modes, son appartenance aux conteneurs, ses seuils d'analyse et ses données graphiques. L'ensemble peut être annulé ou rétabli en une seule opération.
 
-La sauvegarde `.pbt.json` version 4.2 conserve séparément les rails, leurs labels automatiques ou manuels, les connexions identifiées, leur disposition graphique, les modes, les scénarios, les profils d'analyse, les réglages des courbes et les métadonnées des instantanés. La fenêtre d'analyse exporte les séries visibles dans un classeur `.xlsx` généré directement au format OOXML, sans bibliothèque tierce. Les formats de développement antérieurs à la version majeure 4 ne sont pas compatibles.
+La sauvegarde `.pbt.json` version 4.3 conserve séparément les rails, leurs labels automatiques ou manuels, les connexions identifiées, leur disposition graphique, les modes, les scénarios, les profils d'analyse, les réglages des courbes et les métadonnées des instantanés. La fenêtre d'analyse expose aussi les connexions complètes sous un libellé lisible `rail — producteur → consommateur` et exporte les séries visibles dans un classeur `.xlsx` généré directement au format OOXML, sans bibliothèque tierce. Les formats de développement antérieurs à la version majeure 4 ne sont pas compatibles.
 
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
 

@@ -23,7 +23,7 @@ struct OperatingMode{ModeId id;std::string name;std::map<ComponentId,bool> state
 struct AnalysisProfile{ProfileId id;std::string name;std::map<ComponentId,CurrentA> sourceCurrentMax;std::map<ComponentId,PowerW> sourcePowerMax;std::map<ComponentId,PowerW> componentLossMax;std::map<ContainerId,PowerW> containerLossMax;std::optional<PowerW> globalLossMax;};
 struct AnalysisSnapshot{SnapshotId id;std::string name,timestamp,comment;ProfileId profile;};
 struct Point{double x{},y{};};struct ComponentLayout{Point position;};struct ContainerLayout{Point position;double extraMargin{};};struct ConnectionLayout{std::vector<Point> waypoints;std::optional<Point> danglingA,danglingB;};struct RailLayout{std::optional<Point> labelPosition;};
-enum class PowerSeriesEntity{System,Source,Component,Container,Rail};enum class PowerSeriesMetric{Power,Input,Output,Loss};
+enum class PowerSeriesEntity{System,Source,Component,Container,Rail,Connection};enum class PowerSeriesMetric{Power,Input,Output,Loss};
 struct PowerSeriesKey{PowerSeriesEntity entity{PowerSeriesEntity::System};std::string entityId;PowerSeriesMetric metric{PowerSeriesMetric::Power};auto operator<=>(const PowerSeriesKey&)const=default;};
 struct PowerEntityKey{PowerSeriesEntity entity{PowerSeriesEntity::System};std::string entityId;auto operator<=>(const PowerEntityKey&)const=default;};
 struct RgbColor{int red{},green{},blue{};};struct PowerEntityStyle{bool visible{};RgbColor color;};struct ScenarioChartLayout{std::map<PowerEntityKey,PowerEntityStyle> entities;bool showInput{},showOutput{},showLoss{true};};

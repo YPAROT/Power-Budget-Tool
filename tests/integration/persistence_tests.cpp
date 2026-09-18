@@ -38,7 +38,7 @@ static Project sample(){
     p.presentation.components[load.id]={Point{220,42}};
     p.presentation.connections[connectionId].waypoints={{100,20},{150,20}};
     p.presentation.rails[n.id].labelPosition=Point{125,12};
-    p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::System,""}]={true,{17,34,51}};p.presentation.scenarioCharts[scenarioId].showInput=true;
+    p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::System,""}]={true,{17,34,51}};p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::Connection,connectionId.value()}]={true,{80,90,100}};p.presentation.scenarioCharts[scenarioId].showInput=true;
     Container container{newId<ContainerTag>(),"Payload box",{}, {load.id}};p.schematic.addContainer(container);p.presentation.containers[container.id]={{0,0},12};
     return p;
 }
@@ -71,7 +71,7 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.schematic.nets().begin()->second.name,std::string("28V"));
     QVERIFY(loaded.schematic.nets().begin()->second.automaticName);
     QCOMPARE(loaded.presentation.rails.begin()->second.labelPosition->x,125.0);
-    const auto& layout=loaded.presentation.scenarioCharts.at(loaded.scenarios.begin()->first);const auto& chart=layout.entities.begin()->second;QVERIFY(chart.visible);QCOMPARE(chart.color.green,34);QVERIFY(layout.showInput);QVERIFY(layout.showLoss);
+    const auto& layout=loaded.presentation.scenarioCharts.at(loaded.scenarios.begin()->first);QCOMPARE(layout.entities.size(),size_t(2));QVERIFY(layout.entities.at({PowerSeriesEntity::System,""}).visible);QCOMPARE(layout.entities.at({PowerSeriesEntity::System,""}).color.green,34);QCOMPARE(layout.entities.at({PowerSeriesEntity::Connection,loaded.schematic.nets().begin()->second.connections.front().id.value()}).color.blue,100);QVERIFY(layout.showInput);QVERIFY(layout.showLoss);
     bool foundDcDc=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<DcDcConverterSpec>(&component.spec)){foundDcDc=true;QCOMPARE(spec->curve.size(),size_t(2));QCOMPARE(spec->curve.back().efficiency.value,0.9);}}QVERIFY(foundDcDc);
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}

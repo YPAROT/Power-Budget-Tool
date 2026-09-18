@@ -48,6 +48,7 @@ private:
     void updateInspectorFromSelection();
     void showComponentInInspector(const domain::ComponentId&);
     void showRailInInspector(const domain::RailId&);
+    void showConnectionInInspector(const domain::ConnectionId&);
     void updateRailLabelPosition(const domain::RailId&, double, double);
     void clearInspector();
     void applyInspector();

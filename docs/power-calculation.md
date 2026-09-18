@@ -9,7 +9,9 @@
 - Un composant désactivé contribue par des puissances nulles.
 - La puissance totale du système est la somme des puissances fournies par toutes les sources actives.
 
-Les dépassements de profil sont retournés sous forme structurée : mesure, identifiant de l'entité, valeur observée et limite. La limite globale s'applique à la puissance totale du système ; les limites de dissipation restent attachées aux pertes du composant ou du conteneur concerné.
+Les dépassements de profil sont retournés sous forme structurée : type et identifiant de l'entité, mesure, valeur observée et limite. La limite globale s'applique à la puissance totale du système ; les limites de dissipation restent attachées aux pertes du composant ou du conteneur concerné.
+
+Chaque connexion complète transporte la puissance d'entrée de son composant consommateur. Son courant vaut `P / |V_rail|`. La puissance agrégée d'un rail est la somme des puissances de ses connexions, ce qui permet de vérifier directement la cohérence entre résultats détaillés et globaux. Une connexion pendante produit un résultat nul en erreur et un diagnostic `Incomplete`.
 
 ## Calcul par composant
 

@@ -2,6 +2,7 @@
 #include "presentation/power_analysis_window.h"
 
 #include "persistence/json_project_store.h"
+#include "domain/display_labels.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -589,7 +590,7 @@ void MainWindow::refreshScene() {
 void MainWindow::updateInspectorFromSelection() {
     const auto selected = scene_->selectedItems();
     for(auto*item:selected)if(item->data(1).toString()=="rail-label"){selectedRail_=RailId{item->data(0).toString().toStdString()};showRailInInspector(*selectedRail_);return;}
-    for(auto*item:selected)if(item->data(1).toString()=="connection"){selectedConnection_=ConnectionId{item->data(0).toString().toStdString()};clearInspector();return;}
+    for(auto*item:selected)if(item->data(1).toString()=="connection"){selectedConnection_=ConnectionId{item->data(0).toString().toStdString()};showConnectionInInspector(*selectedConnection_);return;}
     for(auto*item:selected)if(item->data(1).toString()=="container"){activeContainer_=ContainerId{item->data(0).toString().toStdString()};rebuildContainersPanel();clearInspector();return;}
     if (selected.size() != 1 || selected.front()->data(1).toString() != "component") {
         clearInspector();
@@ -661,6 +662,17 @@ void MainWindow::showRailInInspector(const RailId& id) {
     const auto analysis=service_.analyze(activeMode_,activeProfile_);QString values;
     if(const auto result=analysis.rails.find(id);result!=analysis.rails.end())values=QString("\nPuissance : %1 W\nCourant : %2 A").arg(result->second.power.value,0,'g',8).arg(result->second.current.value,0,'g',8);
     inspectorHint_->setText(QString("Identifiant : %1\nConnexions : %2\nSortie productrice : %3%4").arg(QString::fromStdString(id.value())).arg(found->second.connections.size()).arg(producer,values));
+}
+
+void MainWindow::showConnectionInInspector(const ConnectionId& id){
+    const Net* rail=nullptr;const Connection* found=nullptr;
+    for(const auto&[railId,candidate]:service_.project().schematic.nets()){(void)railId;for(const auto& connection:candidate.connections)if(connection.id==id){rail=&candidate;found=&connection;break;}if(found)break;}
+    if(!found||!rail){clearInspector();return;}
+    inspectedComponent_.reset();inspectedRail_.reset();inspectorTitle_->setText("CONNEXION");
+    nameEdit_->setText(QString::fromStdString(connectionDisplayName(service_.project(),id)));nameEdit_->setEnabled(false);enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();efficiencyTable_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();applyButton_->setEnabled(false);
+    auto endpointName=[&](const std::optional<PortId>& endpoint){if(!endpoint)return QString("Pendante");const auto& port=service_.project().schematic.ports().at(*endpoint);const auto& component=service_.project().schematic.components().at(port.owner);return QString("%1 (%2)").arg(QString::fromStdString(component.name),port.direction==PortDirection::Output?"sortie":"entrée");};
+    const auto analysis=service_.analyze(activeMode_,activeProfile_);QString resultText="Indisponible";if(const auto result=analysis.connections.find(id);result!=analysis.connections.end()){const auto state=result->second.state==EntityState::Powered?"Alimentée":result->second.state==EntityState::Off?"Off":result->second.state==EntityState::Unpowered?"Non alimentée":"Erreur";resultText=QString("%1\nPuissance : %2 W\nCourant : %3 A").arg(state).arg(result->second.power.value,0,'g',8).arg(result->second.current.value,0,'g',8);}
+    inspectorHint_->setText(QString("Identifiant : %1\nRail : %2\nExtrémité A : %3\nExtrémité B : %4\nÉtat : %5").arg(QString::fromStdString(id.value()),QString::fromStdString(rail->name),endpointName(found->endpointA),endpointName(found->endpointB),resultText));
 }
 
 void MainWindow::updateRailLabelPosition(const RailId& id,double x,double y){const auto result=service_.setRailLabelPosition(id,{x,y});if(!result.accepted)QMessageBox::warning(this,"Rail",firstDiagnostic(result));QTimer::singleShot(0,this,[this]{refreshScene();});}

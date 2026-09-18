@@ -17,3 +17,4 @@ Décisions initiales :
 - [0007 — Unifier les DC/DC et détailler les scénarios](0007-dcdc-conteneurs-timeline.md)
 - [0008 — Analyse multi-courbes et export XLSX natif](0008-analyse-puissance-xlsx-natif.md)
 - [0009 — Labels automatiques et mesures globales](0009-labels-rails-mesures-globales.md)
+- [0010 — Résultats et libellés des connexions](0010-resultats-par-connexion.md)
