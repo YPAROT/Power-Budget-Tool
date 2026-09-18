@@ -27,9 +27,12 @@ private:
     void rebuildEntities();
     void rebuildMeasures();
     void rebuildChart();
+    void rebuildTrends();
     void changeEntity(QTreeWidgetItem*, int column);
     void changeMeasure(domain::PowerSeriesMetric, bool visible);
     void exportXlsx();
+    void createSnapshot();
+    void deleteSnapshot();
     domain::PowerEntityStyle styleFor(const domain::PowerEntityKey&) const;
     std::vector<domain::PowerSeriesKey> visibleSeries() const;
     QString seriesName(const domain::PowerSeriesKey&) const;
@@ -39,6 +42,7 @@ private:
     application::ProjectService& service_;
     QComboBox* scenarioSelector_{};
     QComboBox* profileSelector_{};
+    QComboBox* snapshotSelector_{};
     QTreeWidget* entityTree_{};
     QCheckBox* inputMeasure_{};
     QCheckBox* outputMeasure_{};
@@ -46,9 +50,11 @@ private:
     QGraphicsScene* chartScene_{};
     QGraphicsView* chartView_{};
     QLabel* violations_{};
+    QLabel* trends_{};
     std::map<QTreeWidgetItem*,domain::PowerEntityKey> itemKeys_;
     std::optional<domain::ScenarioId> scenario_;
     std::optional<domain::ProfileId> profile_;
+    std::optional<domain::SnapshotId> snapshot_;
     bool rebuilding_{};
 };
 

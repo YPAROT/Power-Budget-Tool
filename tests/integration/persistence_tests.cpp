@@ -3,6 +3,7 @@
 #include <QTemporaryDir>
 #include "persistence/json_project_store.h"
 #include "persistence/xlsx_exporter.h"
+#include "domain/calculator.h"
 using namespace pbt::domain;using namespace pbt::persistence;
 class PersistenceTests : public QObject {
     Q_OBJECT
@@ -33,7 +34,7 @@ static Project sample(){
     profile.componentLossMax[load.id]={15};
     profile.globalLossMax=PowerW{20};
     p.profiles[profile.id]=profile;
-    p.snapshots.push_back({newId<SnapshotTag>(),"Baseline","2026-09-16T10:00:00Z","Reference",profile.id});
+    AnalysisSnapshot snapshot{newId<SnapshotTag>(),"Baseline","2026-09-16T10:00:00Z","Reference",profile.id};snapshot.nominal=Calculator{}.calculate(p,std::nullopt,profile.id);for(auto result:Calculator{}.calculateScenarios(p,profile.id))snapshot.scenarios[result.scenario]=std::move(result);p.snapshots.push_back(std::move(snapshot));
     p.presentation.components[source.id]={Point{12.5,42}};
     p.presentation.components[load.id]={Point{220,42}};
     p.presentation.connections[connectionId].waypoints={{100,20},{150,20}};
@@ -55,6 +56,8 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.profiles.size(),size_t(1));
     QCOMPARE(loaded.snapshots.size(),size_t(1));
     QCOMPARE(loaded.snapshots.front().comment,std::string("Reference"));
+    QCOMPARE(loaded.snapshots.front().nominal.totalSourcePower.value,12.0);
+    QCOMPARE(loaded.snapshots.front().scenarios.begin()->second.nominalEnergyJ,120.0);
     QCOMPARE(loaded.profiles.begin()->second.globalLossMax->value,20.0);
     QCOMPARE(loaded.presentation.components.size(),size_t(2));
     QCOMPARE(loaded.schematic.containers().size(),size_t(1));

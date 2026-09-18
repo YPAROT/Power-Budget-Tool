@@ -62,6 +62,10 @@ public:
     domain::OperationResult createProfile(domain::ProfileId, std::string name);
     domain::OperationResult updateProfile(domain::AnalysisProfile);
     domain::OperationResult deleteProfile(const domain::ProfileId&);
+    domain::OperationResult createSnapshot(domain::SnapshotId, std::string name,
+                                           std::string timestamp, std::string comment,
+                                           std::optional<domain::ProfileId> = std::nullopt);
+    domain::OperationResult deleteSnapshot(const domain::SnapshotId&);
     domain::OperationResult createContainer(domain::Container,
                                             std::vector<domain::ContainerId> childContainers = {},
                                             double extraMargin = 0.0);

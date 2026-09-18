@@ -16,7 +16,7 @@ namespace {
 using namespace domain;
 
 constexpr int formatMajor = 4;
-constexpr int formatMinor = 3;
+constexpr int formatMinor = 4;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
 std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
@@ -99,6 +99,30 @@ QJsonObject valueMapToJson(const std::map<Id, Value>& values) {
     }
     return result;
 }
+
+QJsonObject analysisToJson(const AnalysisResult& result){
+    QJsonObject components;for(const auto&[id,value]:result.components){QJsonObject o{{"state",int(value.state)},{"input",value.input.value},{"output",value.output.value},{"loss",value.loss.value},{"current",value.current.value}};if(value.inputVoltage)o["inputVoltage"]=value.inputVoltage->value;if(value.outputVoltage)o["outputVoltage"]=value.outputVoltage->value;components[toQString(id.value())]=o;}
+    QJsonObject containers;for(const auto&[id,value]:result.containers)containers[toQString(id.value())]=QJsonObject{{"input",value.input.value},{"output",value.output.value},{"loss",value.loss.value}};
+    QJsonObject connections;for(const auto&[id,value]:result.connections){QJsonObject o{{"state",int(value.state)},{"power",value.power.value},{"current",value.current.value},{"rail",toQString(value.rail.value())}};if(value.voltage)o["voltage"]=value.voltage->value;connections[toQString(id.value())]=o;}
+    QJsonObject rails;for(const auto&[id,value]:result.rails){QJsonObject o{{"state",int(value.state)},{"power",value.power.value},{"current",value.current.value}};if(value.voltage)o["voltage"]=value.voltage->value;rails[toQString(id.value())]=o;}
+    QJsonArray diagnostics;for(const auto& value:result.diagnostics)diagnostics.append(QJsonObject{{"code",toQString(value.code)},{"severity",int(value.severity)},{"message",toQString(value.message)},{"entityId",toQString(value.entityId)}});
+    QJsonArray violations;for(const auto& value:result.limitViolations)violations.append(QJsonObject{{"entity",int(value.entity)},{"metric",int(value.metric)},{"entityId",toQString(value.entityId)},{"actual",value.actual},{"limit",value.limit}});
+    return{{"status",int(result.status)},{"totalSourcePower",result.totalSourcePower.value},{"globalLoss",result.globalLoss.value},{"components",components},{"containers",containers},{"connections",connections},{"rails",rails},{"diagnostics",diagnostics},{"violations",violations}};
+}
+
+AnalysisResult analysisFromJson(const QJsonObject& object){
+    AnalysisResult result;result.status=AnalysisStatus(object["status"].toInt());result.totalSourcePower={object["totalSourcePower"].toDouble()};result.globalLoss={object["globalLoss"].toDouble()};
+    const auto components=object["components"].toObject();for(auto it=components.begin();it!=components.end();++it){const auto o=it.value().toObject();ComponentResult value;value.state=EntityState(o["state"].toInt());value.input={o["input"].toDouble()};value.output={o["output"].toDouble()};value.loss={o["loss"].toDouble()};value.current={o["current"].toDouble()};if(o.contains("inputVoltage"))value.inputVoltage=VoltageV{o["inputVoltage"].toDouble()};if(o.contains("outputVoltage"))value.outputVoltage=VoltageV{o["outputVoltage"].toDouble()};result.components[ComponentId{it.key().toStdString()}]=value;}
+    const auto containers=object["containers"].toObject();for(auto it=containers.begin();it!=containers.end();++it){const auto o=it.value().toObject();result.containers[ContainerId{it.key().toStdString()}]={{o["input"].toDouble()},{o["output"].toDouble()},{o["loss"].toDouble()}};}
+    const auto connections=object["connections"].toObject();for(auto it=connections.begin();it!=connections.end();++it){const auto o=it.value().toObject();ConnectionResult value;value.state=EntityState(o["state"].toInt());value.power={o["power"].toDouble()};value.current={o["current"].toDouble()};value.rail=RailId{toString(o["rail"])};if(o.contains("voltage"))value.voltage=VoltageV{o["voltage"].toDouble()};result.connections[ConnectionId{it.key().toStdString()}]=value;}
+    const auto rails=object["rails"].toObject();for(auto it=rails.begin();it!=rails.end();++it){const auto o=it.value().toObject();RailResult value;value.state=EntityState(o["state"].toInt());value.power={o["power"].toDouble()};value.current={o["current"].toDouble()};if(o.contains("voltage"))value.voltage=VoltageV{o["voltage"].toDouble()};result.rails[RailId{it.key().toStdString()}]=value;}
+    for(const auto& item:object["diagnostics"].toArray()){const auto o=item.toObject();result.diagnostics.push_back({toString(o["code"]),Severity(o["severity"].toInt()),toString(o["message"]),toString(o["entityId"])});}
+    for(const auto& item:object["violations"].toArray()){const auto o=item.toObject();result.limitViolations.push_back({LimitEntity(o["entity"].toInt()),LimitMetric(o["metric"].toInt()),toString(o["entityId"]),o["actual"].toDouble(),o["limit"].toDouble()});}
+    return result;
+}
+
+QJsonObject scenarioResultToJson(const ScenarioResult& result){QJsonArray segments;for(const auto& segment:result.segments)segments.append(QJsonObject{{"mode",toQString(segment.mode.value())},{"duration",segment.duration.value},{"energy",segment.energyJ},{"analysis",analysisToJson(segment.analysis)}});return{{"scenario",toQString(result.scenario.value())},{"nominalEnergy",result.nominalEnergyJ},{"marginEnergy",result.marginEnergyJ},{"status",int(result.status)},{"segments",segments}};}
+ScenarioResult scenarioResultFromJson(const QJsonObject& object){ScenarioResult result;result.scenario=ScenarioId{toString(object["scenario"])};result.nominalEnergyJ=object["nominalEnergy"].toDouble();result.marginEnergyJ=object["marginEnergy"].toDouble();result.status=AnalysisStatus(object["status"].toInt());for(const auto& item:object["segments"].toArray()){const auto o=item.toObject();result.segments.push_back({ModeId{toString(o["mode"])},{o["duration"].toDouble()},analysisFromJson(o["analysis"].toObject()),o["energy"].toDouble()});}return result;}
 
 QJsonObject projectToJson(const Project& project) {
     QJsonObject root{{"formatVersion", QJsonObject{{"major", formatMajor}, {"minor", formatMinor}}},
@@ -184,11 +208,8 @@ QJsonObject projectToJson(const Project& project) {
 
     QJsonArray snapshots;
     for (const auto& snapshot : project.snapshots) {
-        snapshots.append(QJsonObject{{"id", toQString(snapshot.id.value())},
-                                     {"name", toQString(snapshot.name)},
-                                     {"timestamp", toQString(snapshot.timestamp)},
-                                     {"comment", toQString(snapshot.comment)},
-                                     {"profile", toQString(snapshot.profile.value())}});
+        QJsonArray scenarioResults;for(const auto&[scenarioId,result]:snapshot.scenarios){(void)scenarioId;scenarioResults.append(scenarioResultToJson(result));}
+        QJsonObject object{{"id", toQString(snapshot.id.value())},{"name", toQString(snapshot.name)},{"timestamp", toQString(snapshot.timestamp)},{"comment", toQString(snapshot.comment)},{"nominal",analysisToJson(snapshot.nominal)},{"scenarios",scenarioResults}};if(snapshot.profile)object["profile"]=toQString(snapshot.profile->value());snapshots.append(object);
     }
     root["snapshots"] = snapshots;
 
@@ -325,11 +346,7 @@ LoadResult loadProject(const QJsonObject& root) {
 
     for (const auto& value : root["snapshots"].toArray()) {
         const auto object = value.toObject();
-        project.snapshots.push_back({SnapshotId{toString(object["id"])},
-                                     toString(object["name"]),
-                                     toString(object["timestamp"]),
-                                     toString(object["comment"]),
-                                     ProfileId{toString(object["profile"])}});
+        AnalysisSnapshot snapshot{SnapshotId{toString(object["id"])},toString(object["name"]),toString(object["timestamp"]),toString(object["comment"])};if(object.contains("profile"))snapshot.profile=ProfileId{toString(object["profile"])};snapshot.nominal=analysisFromJson(object["nominal"].toObject());for(const auto& item:object["scenarios"].toArray()){auto result=scenarioResultFromJson(item.toObject());snapshot.scenarios[result.scenario]=std::move(result);}project.snapshots.push_back(std::move(snapshot));
     }
 
     const auto presentation = root["presentation"].toObject();

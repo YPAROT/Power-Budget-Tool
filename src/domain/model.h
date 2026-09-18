@@ -21,7 +21,16 @@ class Schematic{std::map<ComponentId,Component> components_;std::map<PortId,Port
 Component makeSource(std::string,VoltageV);Component makeLoad(std::string,PowerW);Component makeLinearConverter(std::string,VoltageV);Component makeDcDcConverter(std::string,VoltageV,std::vector<EfficiencyPoint>);Net makeNet(std::string);
 struct OperatingMode{ModeId id;std::string name;std::map<ComponentId,bool> states;};struct TimelineSegment{ModeId mode;DurationS duration;};struct OperationalScenario{ScenarioId id;std::string name;double marginFactor{1};std::vector<TimelineSegment> timeline;};
 struct AnalysisProfile{ProfileId id;std::string name;std::map<ComponentId,CurrentA> sourceCurrentMax;std::map<ComponentId,PowerW> sourcePowerMax;std::map<ComponentId,PowerW> componentLossMax;std::map<ContainerId,PowerW> containerLossMax;std::optional<PowerW> globalLossMax;};
-struct AnalysisSnapshot{SnapshotId id;std::string name,timestamp,comment;ProfileId profile;};
+enum class EntityState{Powered,Off,Unpowered,Error};enum class AnalysisStatus{Valid,Warning,Incomplete};enum class LimitMetric{SystemPower,SourcePower,SourceCurrent,ComponentLoss,ContainerLoss};enum class LimitEntity{System,Component,Container};
+struct LimitViolation{LimitEntity entity{LimitEntity::System};LimitMetric metric;std::string entityId;double actual{},limit{};};
+struct ComponentResult{EntityState state{EntityState::Unpowered};PowerW input{},output{},loss{};CurrentA current{};std::optional<VoltageV> inputVoltage,outputVoltage;};
+struct ContainerResult{PowerW input{},output{},loss{};};
+struct ConnectionResult{EntityState state{EntityState::Unpowered};PowerW power{};CurrentA current{};std::optional<VoltageV> voltage;RailId rail;};
+struct RailResult{EntityState state{EntityState::Unpowered};PowerW power{};CurrentA current{};std::optional<VoltageV> voltage;};
+struct AnalysisResult{AnalysisStatus status{AnalysisStatus::Valid};PowerW totalSourcePower{},globalLoss{};std::map<ComponentId,ComponentResult> components;std::map<ContainerId,ContainerResult> containers;std::map<ConnectionId,ConnectionResult> connections;std::map<RailId,RailResult> rails;std::vector<Diagnostic> diagnostics;std::vector<LimitViolation> limitViolations;};
+struct ScenarioSegmentResult{ModeId mode;DurationS duration;AnalysisResult analysis;double energyJ{};};
+struct ScenarioResult{ScenarioId scenario;double nominalEnergyJ{},marginEnergyJ{};AnalysisStatus status{AnalysisStatus::Valid};std::vector<ScenarioSegmentResult> segments;};
+struct AnalysisSnapshot{SnapshotId id;std::string name,timestamp,comment;std::optional<ProfileId> profile;AnalysisResult nominal;std::map<ScenarioId,ScenarioResult> scenarios;};
 struct Point{double x{},y{};};struct ComponentLayout{Point position;};struct ContainerLayout{Point position;double extraMargin{};};struct ConnectionLayout{std::vector<Point> waypoints;std::optional<Point> danglingA,danglingB;};struct RailLayout{std::optional<Point> labelPosition;};
 enum class PowerSeriesEntity{System,Source,Component,Container,Rail,Connection};enum class PowerSeriesMetric{Power,Input,Output,Loss};
 struct PowerSeriesKey{PowerSeriesEntity entity{PowerSeriesEntity::System};std::string entityId;PowerSeriesMetric metric{PowerSeriesMetric::Power};auto operator<=>(const PowerSeriesKey&)const=default;};

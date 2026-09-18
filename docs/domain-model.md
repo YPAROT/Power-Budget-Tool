@@ -113,6 +113,8 @@ Un calcul réussi retourne un instantané contenant au minimum :
 
 Chaque résultat de scénario conserve l'`AnalysisResult` complet de chacun de ses segments : puissance système, résultats des sources, composants, conteneurs et rails, énergie, statut, diagnostics et violations de seuil structurées. La puissance système est la somme des puissances fournies par les sources actives.
 
+Un instantané d'analyse ne copie pas le schéma. Il conserve les métadonnées de la capture, le profil éventuellement utilisé, l'analyse nominale complète et les résultats complets de chaque scénario. Les entités y restent indexées par leurs identifiants stables afin de calculer ultérieurement les écarts malgré les renommages.
+
 Les préférences d'affichage ne sont pas électriques. Elles sont indexées par scénario et par une clé stable `type d'entité + identifiant`, avec visibilité et couleur RGB. Trois indicateurs globaux contrôlent Pin, Pout et Pertes pour tous les composants et conteneurs sélectionnés.
 
 Un diagnostic contient un code stable, une sévérité, un message lisible et, si possible, l'identifiant de l'entité concernée. Les messages ne servent pas de clé logique.
