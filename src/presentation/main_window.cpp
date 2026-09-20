@@ -1,4 +1,5 @@
 #include "presentation/main_window.h"
+#include "presentation/component_card_item.h"
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
@@ -55,39 +56,6 @@ namespace pbt::presentation {
 namespace {
 
 using namespace domain;
-
-class ComponentItem final : public QGraphicsRectItem {
-public:
-  ComponentItem(std::function<void(QPointF)> moved,
-                std::function<void()> toggled)
-      : QGraphicsRectItem(0, 0, 150, 78), moved_(std::move(moved)),
-        toggled_(std::move(toggled)) {
-    setFlags(ItemIsMovable | ItemIsSelectable);
-  }
-
-protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
-    dragStart_ = pos();
-    QGraphicsRectItem::mousePressEvent(event);
-  }
-
-  void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override {
-    QGraphicsRectItem::mouseReleaseEvent(event);
-    if (pos() != dragStart_) {
-      moved_(pos());
-    }
-  }
-
-  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override {
-    QGraphicsRectItem::mouseDoubleClickEvent(event);
-    toggled_();
-  }
-
-private:
-  std::function<void(QPointF)> moved_;
-  std::function<void()> toggled_;
-  QPointF dragStart_;
-};
 
 class ConnectionItem final : public QGraphicsPathItem {
 public:
@@ -299,23 +267,6 @@ private:
   QGraphicsPathItem *preview_{};
 };
 
-QString componentTypeName(const ComponentSpec &spec) {
-  return std::visit(
-      [](const auto &value) {
-        using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<T, SourceSpec>)
-          return QString("SOURCE");
-        if constexpr (std::is_same_v<T, ConstantPowerLoadSpec>)
-          return QString("CHARGE");
-        if constexpr (std::is_same_v<T, LinearConverterSpec>)
-          return QString("CV LINÉAIRE");
-        if constexpr (std::is_same_v<T, DcDcConverterSpec>)
-          return QString("DC/DC");
-        return QString("LOI PERSONNALISÉE");
-      },
-      spec);
-}
-
 QString firstDiagnostic(const OperationResult &result) {
   return result.diagnostics.empty()
              ? QString("Modification refusée")
@@ -396,12 +347,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
       "Ajouter une loi personnalisée", this, [this] { addCustomLaw(); });
   auto *containerAction = schematicMenu->addAction(
       "Créer un conteneur", this, [this] { createContainer(); });
-  sourceAction->setIcon(QIcon(":/icons/resources/source.svg"));
-  loadAction->setIcon(QIcon(":/icons/resources/load.svg"));
-  linearAction->setIcon(QIcon(":/icons/resources/linear.svg"));
-  dcDcAction->setIcon(QIcon(":/icons/resources/dcdc.svg"));
-  customAction->setIcon(QIcon(":/icons/resources/custom-law.svg"));
-  containerAction->setIcon(QIcon(":/icons/resources/container.svg"));
+  const auto assignThemedIcon = [this](QAction *action, const char *path) {
+    action->setProperty("pbtIconPath", path);
+    action->setIcon(themedIcon(QString::fromLatin1(path), palette()));
+    themedActions_.push_back(action);
+  };
+  assignThemedIcon(sourceAction, ":/icons/resources/source.svg");
+  assignThemedIcon(loadAction, ":/icons/resources/load.svg");
+  assignThemedIcon(linearAction, ":/icons/resources/linear.svg");
+  assignThemedIcon(dcDcAction, ":/icons/resources/dcdc.svg");
+  assignThemedIcon(customAction, ":/icons/resources/custom-law.svg");
+  assignThemedIcon(containerAction, ":/icons/resources/container.svg");
   schematicMenu->addSeparator();
   schematicMenu->addAction("Recalculer", QKeySequence(Qt::Key_F5), this,
                            [this] { calculate(); });
@@ -1077,27 +1033,28 @@ void MainWindow::renderScene(CalculationBundle bundle) {
           return diagnostic.severity == Severity::Warning &&
                  diagnostic.entityId == id.value();
         });
-    const QColor color = state == EntityState::Off         ? QColor("#dddddd")
-                         : state == EntityState::Unpowered ? QColor("#d9d7ee")
-                         : state == EntityState::Error     ? QColor("#ffaaaa")
-                         : warning                         ? QColor("#ffe082")
-                                                           : QColor("#dceeff");
-    const QString stateText = state == EntityState::Off ? "OFF"
-                              : state == EntityState::Unpowered
-                                  ? "⚡ NON ALIMENTÉ"
-                              : state == EntityState::Error ? "⛔ ERREUR"
-                              : warning                     ? "⚠ WARNING"
-                                                            : "ALIMENTÉ";
-    auto *item = new ComponentItem(
+    const CardVisualState cardState =
+        state == EntityState::Off         ? CardVisualState::Off
+        : state == EntityState::Unpowered ? CardVisualState::Unpowered
+        : state == EntityState::Error     ? CardVisualState::Error
+        : warning                         ? CardVisualState::Warning
+                                          : CardVisualState::Powered;
+    const bool valuesAvailable = state != EntityState::Error;
+    ComponentCardContent card{
+        QString::fromStdString(component.name), componentTypeName(component.spec),
+        componentIconPixmap(component.spec, palette(), {32, 32}), cardState,
+        valuesAvailable ? std::optional(componentResult.input.value)
+                        : std::nullopt,
+        valuesAvailable ? std::optional(componentResult.output.value)
+                        : std::nullopt,
+        valuesAvailable ? std::optional(componentResult.loss.value)
+                        : std::nullopt};
+    auto *item = new ComponentCardItem(
+        std::move(card),
         [this, id](QPointF position) {
           updatePosition(id, position.x(), position.y());
         },
         [this, id] { toggleComponent(id); });
-    item->setPen(QPen(state == EntityState::Error ? Qt::red
-                      : warning                   ? Qt::darkYellow
-                                                  : Qt::black,
-                      state == EntityState::Error || warning ? 3 : 2));
-    item->setBrush(color);
     item->setData(0, QString::fromStdString(id.value()));
     item->setData(1, "component");
     if (const auto layout = service_.project().presentation.components.find(id);
@@ -1105,21 +1062,12 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       item->setPos(layout->second.position.x, layout->second.position.y);
     }
     scene_->addItem(item);
-    auto *text =
-        scene_->addText(QString("%1 — %2\n%3\nPin %4 W  Pout %5 W\nPertes %6 W")
-                            .arg(componentTypeName(component.spec), stateText,
-                                 QString::fromStdString(component.name))
-                            .arg(componentResult.input.value, 0, 'g', 4)
-                            .arg(componentResult.output.value, 0, 'g', 4)
-                            .arg(componentResult.loss.value, 0, 'g', 4));
-    text->setParentItem(item);
-    text->setPos(8, 4);
     if (component.input) {
       auto id = *component.input;
       auto *port =
           new PortItem([this, id](QPointF p) { dropConnection(id, p); });
       port->setParentItem(item);
-      port->setPos(0, 39);
+      port->setPos(ComponentCardItem::inputAnchor());
       port->setData(0, QString::fromStdString(id.value()));
       port->setData(1, "port");
       port->setData(2, "input");
@@ -1129,7 +1077,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       auto *port =
           new PortItem([this, id](QPointF p) { dropConnection(id, p); });
       port->setParentItem(item);
-      port->setPos(150, 39);
+      port->setPos(ComponentCardItem::outputAnchor());
       port->setData(0, QString::fromStdString(id.value()));
       port->setData(1, "port");
       port->setData(2, "output");
@@ -2462,6 +2410,19 @@ void MainWindow::closeEvent(QCloseEvent *event) {
   autosave();
   saveUiState();
   QMainWindow::closeEvent(event);
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+  QMainWindow::changeEvent(event);
+  if (event->type() != QEvent::PaletteChange)
+    return;
+  for (auto *action : themedActions_) {
+    const auto path = action->property("pbtIconPath").toString();
+    if (!path.isEmpty())
+      action->setIcon(themedIcon(path, palette()));
+  }
+  if (recalculationTimer_)
+    refreshScene();
 }
 
 bool MainWindow::eventFilter(QObject *object, QEvent *event) {

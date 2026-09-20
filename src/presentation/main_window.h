@@ -36,6 +36,7 @@ public:
 
 protected:
   void closeEvent(QCloseEvent *) override;
+  void changeEvent(QEvent *) override;
   bool eventFilter(QObject *, QEvent *) override;
 
 private:
@@ -133,6 +134,7 @@ private:
   QMenu *recentFilesMenu_{};
   QAction *scenarioWindowAction_{};
   QAction *analysisWindowAction_{};
+  QList<QAction *> themedActions_;
   QList<QDockWidget *> managedDocks_;
   QComboBox *profileSelector_{};
   QTableWidget *profileTable_{};

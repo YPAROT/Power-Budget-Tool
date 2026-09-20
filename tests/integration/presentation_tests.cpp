@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include "presentation/main_window.h"
+#include "presentation/component_card_item.h"
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
@@ -15,6 +16,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QHeaderView>
+#include <QImage>
 #include <QLabel>
 #include <QLineF>
 #include <QMenu>
@@ -42,6 +44,8 @@ private slots:
   void graphicsViewsUseTheExpectedZoomAxes();
   void recentFilesMigrateAndDiscardMissingEntries();
   void workspaceRestoresDockVisibility();
+  void componentCardsKeepStableGeometryAndElideLongNames();
+  void componentCardsUseSharedIconsAndDistinctStates();
 };
 
 void PresentationTests::initTestCase() {
@@ -224,6 +228,86 @@ void PresentationTests::workspaceRestoresDockVisibility() {
   QVERIFY(!modes->toggleViewAction()->isChecked());
   QVERIFY(restored.frameGeometry().intersects(
       QGuiApplication::primaryScreen()->availableGeometry()));
+}
+
+void PresentationTests::componentCardsKeepStableGeometryAndElideLongNames() {
+  const QString longName = QStringLiteral(
+      "Convertisseur alimentation auxiliaire scientifique particulièrement long");
+  ComponentCardContent content{longName,
+                               QStringLiteral("DC/DC"),
+                               {},
+                               CardVisualState::Unpowered,
+                               0.0,
+                               0.0,
+                               0.0};
+  ComponentCardItem card(content, [](QPointF) {}, [] {});
+  QCOMPARE(card.rect(), QRectF(0, 0, 260, 120));
+  QCOMPARE(ComponentCardItem::inputAnchor(), QPointF(0, 60));
+  QCOMPARE(ComponentCardItem::outputAnchor(), QPointF(260, 60));
+  QVERIFY(!ComponentCardItem::nameArea().intersects(
+      ComponentCardItem::badgeArea()));
+  const auto lines = card.displayedNameLines();
+  QVERIFY(lines.size() <= 2);
+  QCOMPARE(lines.size(), 2);
+  QVERIFY(lines.back().endsWith(QChar(0x2026)));
+  QCOMPARE(card.toolTip(), longName);
+
+  for (const auto state : {CardVisualState::Powered, CardVisualState::Off,
+                           CardVisualState::Unpowered,
+                           CardVisualState::Warning, CardVisualState::Error}) {
+    content.state = state;
+    ComponentCardItem stateCard(content, [](QPointF) {}, [] {});
+    QCOMPARE(stateCard.boundingRect(), card.boundingRect());
+  }
+}
+
+void PresentationTests::componentCardsUseSharedIconsAndDistinctStates() {
+  const std::vector<Component> components{
+      makeSource("Source", {12}),
+      makeLoad("Charge", {2}),
+      makeLinearConverter("Linear", {5}),
+      makeDcDcConverter("DC/DC", {5}, {{{0}, {0.9}}}),
+      makeCustomLawComponent("Custom", {5}, "Pout")};
+  const QStringList expectedTypes{QStringLiteral("SOURCE"),
+                                  QStringLiteral("CHARGE"),
+                                  QStringLiteral("CV LINÉAIRE"),
+                                  QStringLiteral("DC/DC"),
+                                  QStringLiteral("LOI PERSONNALISÉE")};
+  for (std::size_t index = 0; index < components.size(); ++index) {
+    QCOMPARE(componentTypeName(components[index].spec),
+             expectedTypes[static_cast<qsizetype>(index)]);
+    QVERIFY(!componentIconPath(components[index].spec).isEmpty());
+    QVERIFY(!componentIconPixmap(components[index].spec,
+                                 QApplication::palette(), {32, 32})
+                 .isNull());
+  }
+
+  QList<QImage> renderings;
+  for (const auto state : {CardVisualState::Powered, CardVisualState::Off,
+                           CardVisualState::Unpowered,
+                           CardVisualState::Warning, CardVisualState::Error}) {
+    QGraphicsScene scene;
+    auto *card = new ComponentCardItem(
+        {QStringLiteral("Test"), QStringLiteral("DC/DC"),
+         componentIconPixmap(components[3].spec, QApplication::palette(),
+                             {32, 32}),
+         state, state == CardVisualState::Error ? std::nullopt
+                                                : std::optional(1.0),
+         state == CardVisualState::Error ? std::nullopt
+                                        : std::optional(0.9),
+         state == CardVisualState::Error ? std::nullopt
+                                        : std::optional(0.1)},
+        [](QPointF) {}, [] {});
+    scene.addItem(card);
+    QImage image(260, 120, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    scene.render(&painter, QRectF(0, 0, 260, 120), QRectF(0, 0, 260, 120));
+    renderings.push_back(image);
+  }
+  for (int first = 0; first < renderings.size(); ++first)
+    for (int second = first + 1; second < renderings.size(); ++second)
+      QVERIFY(renderings[first] != renderings[second]);
 }
 
 QTEST_MAIN(PresentationTests)
