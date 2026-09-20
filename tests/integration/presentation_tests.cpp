@@ -2,6 +2,7 @@
 
 #include "presentation/main_window.h"
 #include "presentation/component_card_item.h"
+#include "presentation/container_frame_item.h"
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
@@ -46,6 +47,8 @@ private slots:
   void workspaceRestoresDockVisibility();
   void componentCardsKeepStableGeometryAndElideLongNames();
   void componentCardsUseSharedIconsAndDistinctStates();
+  void containerHeadersStayCompactAndExposeWarnings();
+  void containerHeaderKeepsFrameInteraction();
 };
 
 void PresentationTests::initTestCase() {
@@ -308,6 +311,73 @@ void PresentationTests::componentCardsUseSharedIconsAndDistinctStates() {
   for (int first = 0; first < renderings.size(); ++first)
     for (int second = first + 1; second < renderings.size(); ++second)
       QVERIFY(renderings[first] != renderings[second]);
+}
+
+void PresentationTests::containerHeadersStayCompactAndExposeWarnings() {
+  const QRectF bounds(10, 20, 500, 280);
+  const QString longName = QStringLiteral(
+      "Conteneur alimentation auxiliaire scientifique particulièrement long");
+  const auto icon = themedIcon(":/icons/resources/container.svg",
+                               QApplication::palette())
+                        .pixmap(24, 24);
+  ContainerFrameItem normal(
+      bounds, {longName, icon, 5.0, 4.0, 1.0, std::nullopt}, [] {});
+  ContainerFrameItem warning(bounds, {longName, icon, 5.0, 4.0, 1.0, 0.8},
+                             [] {});
+
+  QCOMPARE(normal.rect(), bounds);
+  QCOMPARE(warning.rect(), bounds);
+  QVERIFY(!normal.hasWarning());
+  QVERIFY(warning.hasWarning());
+  QVERIFY(normal.headerRect().width() >=
+          ContainerFrameItem::MinimumHeaderWidth);
+  QVERIFY(normal.headerRect().width() <=
+          ContainerFrameItem::MaximumHeaderWidth);
+  QVERIFY(warning.headerRect().right() <= bounds.right() - 8);
+  QVERIFY(normal.displayedName().endsWith(QChar(0x2026)));
+  QCOMPARE(normal.toolTip(), longName);
+  QVERIFY(warning.toolTip().contains(QStringLiteral("Pertes : 1 W")));
+  QVERIFY(warning.toolTip().contains(QStringLiteral("Limite : 0.8 W")));
+
+  QImage normalImage(520, 300, QImage::Format_ARGB32_Premultiplied);
+  QImage warningImage(520, 300, QImage::Format_ARGB32_Premultiplied);
+  normalImage.fill(Qt::transparent);
+  warningImage.fill(Qt::transparent);
+  {
+    QGraphicsScene scene;
+    scene.addItem(new ContainerFrameItem(
+        bounds, {longName, icon, 5.0, 4.0, 1.0, std::nullopt}, [] {}));
+    QPainter painter(&normalImage);
+    scene.render(&painter, normalImage.rect(), bounds.adjusted(-2, -2, 2, 2));
+  }
+  {
+    QGraphicsScene scene;
+    scene.addItem(new ContainerFrameItem(
+        bounds, {longName, icon, 5.0, 4.0, 1.0, 0.8}, [] {}));
+    QPainter painter(&warningImage);
+    scene.render(&painter, warningImage.rect(), bounds.adjusted(-2, -2, 2, 2));
+  }
+  QVERIFY(normalImage != warningImage);
+}
+
+void PresentationTests::containerHeaderKeepsFrameInteraction() {
+  bool toggled = false;
+  QGraphicsScene scene;
+  auto *item = new ContainerFrameItem(
+      {0, 0, 320, 220},
+      {QStringLiteral("Conteneur"),
+       themedIcon(":/icons/resources/container.svg", QApplication::palette())
+           .pixmap(24, 24),
+       2.0, 1.0, 1.0, std::nullopt},
+      [&] { toggled = true; });
+  scene.addItem(item);
+  QGraphicsView view(&scene);
+  view.resize(400, 300);
+  view.show();
+  const QPoint headerPoint = view.mapFromScene(item->headerRect().center());
+  QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
+                    headerPoint);
+  QVERIFY(toggled);
 }
 
 QTEST_MAIN(PresentationTests)

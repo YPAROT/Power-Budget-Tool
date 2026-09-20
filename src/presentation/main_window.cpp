@@ -1,5 +1,6 @@
 #include "presentation/main_window.h"
 #include "presentation/component_card_item.h"
+#include "presentation/container_frame_item.h"
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
@@ -80,23 +81,6 @@ protected:
 private:
   std::function<void(QPointF)> addWaypoint_;
   std::function<void(bool)> selected_;
-};
-
-class ContainerItem final : public QGraphicsRectItem {
-public:
-  ContainerItem(const QRectF &bounds, std::function<void()> toggled)
-      : QGraphicsRectItem(bounds), toggled_(std::move(toggled)) {
-    setFlag(ItemIsSelectable);
-  }
-
-protected:
-  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override {
-    toggled_();
-    event->accept();
-  }
-
-private:
-  std::function<void()> toggled_;
 };
 
 class RailLabelItem final : public QGraphicsTextItem {
@@ -1113,7 +1097,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     if (auto layout = service_.project().presentation.containers.find(id);
         layout != service_.project().presentation.containers.end())
       extra = layout->second.extraMargin;
-    bounds.adjust(-25 - extra, -35 - extra, 25 + extra, 25 + extra);
+    bounds.adjust(-25 - extra,
+                  -ContainerFrameItem::TopReservation - extra, 25 + extra,
+                  25 + extra);
     containerBounds[id] = bounds;
     return bounds;
   };
@@ -1122,7 +1108,22 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     auto bounds = boundsFor(id);
     if (bounds.isNull())
       continue;
-    auto *frame = new ContainerItem(bounds, [this, id] {
+    std::optional<double> lossLimit;
+    for (const auto &violation : result.limitViolations)
+      if (violation.entity == LimitEntity::Container &&
+          violation.metric == LimitMetric::ContainerLoss &&
+          violation.entityId == id.value()) {
+        lossLimit = violation.limit;
+        break;
+      }
+    const auto &containerResult = result.containers.at(id);
+    ContainerFrameContent frameContent{
+        QString::fromStdString(container.name),
+        themedIcon(":/icons/resources/container.svg", palette()).pixmap(24, 24),
+        containerResult.input.value, containerResult.output.value,
+        containerResult.loss.value, lossLimit};
+    auto *frame = new ContainerFrameItem(bounds, std::move(frameContent),
+                                          [this, id] {
       std::vector<ComponentId> members;
       std::function<void(ContainerId)> collect = [&](ContainerId current) {
         const auto &value =
@@ -1151,23 +1152,14 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     });
     frame->setData(0, QString::fromStdString(id.value()));
     frame->setData(1, "container");
-    frame->setZValue(-2);
-    bool warning =
-        std::ranges::any_of(result.diagnostics, [&](const auto &diagnostic) {
-          return diagnostic.severity == Severity::Warning &&
-                 diagnostic.entityId == id.value();
-        });
-    frame->setPen(QPen(warning ? Qt::darkYellow : Qt::darkGray, warning ? 4 : 2,
-                       Qt::DashLine));
-    frame->setBrush(Qt::NoBrush);
+    int depth = 0;
+    auto parent = container.parent;
+    while (parent) {
+      ++depth;
+      parent = service_.project().schematic.containers().at(*parent).parent;
+    }
+    frame->setZValue(-100 + depth);
     scene_->addItem(frame);
-    auto *label = scene_->addText(
-        QString("%1 — Pin %2 W, pertes %3 W")
-            .arg(QString::fromStdString(container.name))
-            .arg(result.containers.at(id).input.value, 0, 'g', 4)
-            .arg(result.containers.at(id).loss.value, 0, 'g', 4));
-    label->setParentItem(frame);
-    label->setPos(bounds.left() + 5, bounds.top() + 3);
     if (activeContainer_ && *activeContainer_ == id)
       frame->setSelected(true);
   }

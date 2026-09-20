@@ -16,6 +16,7 @@ target_include_directories(pbt_persistence PUBLIC src)
 target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core)
 add_library(pbt_presentation
   src/presentation/component_card_item.cpp
+  src/presentation/container_frame_item.cpp
   src/presentation/main_window.cpp
   src/presentation/navigable_graphics_view.cpp
   src/presentation/power_analysis_window.cpp
