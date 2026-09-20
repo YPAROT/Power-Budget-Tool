@@ -32,6 +32,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTimer>
@@ -460,7 +461,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   scenarioMargin_->setSingleStep(0.05);
   marginRow->addWidget(scenarioMargin_);
   scenarioTable_ = new QTableWidget(0, 2, scenariosWidget);
-  scenarioTable_->setHorizontalHeaderLabels({"Mode", "Durée (s)"});
+  scenarioTable_->setHorizontalHeaderLabels(
+      {"Mode ou bloc", "Durée (s) / répétitions"});
+  scenarioTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+  scenarioTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
   scenarioTable_->horizontalHeader()->setSectionResizeMode(
       0, QHeaderView::Stretch);
   scenarioTable_->horizontalHeader()->setSectionResizeMode(
@@ -470,8 +474,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto *removeSegmentButton = new QPushButton("Retirer", scenariosWidget);
   auto *upSegmentButton = new QPushButton("Monter", scenariosWidget);
   auto *downSegmentButton = new QPushButton("Descendre", scenariosWidget);
+  auto *repeatSegmentButton = new QPushButton("Répéter", scenariosWidget);
+  auto *dissolveRepeatButton = new QPushButton("Dissoudre", scenariosWidget);
   for (auto *button : {addSegmentButton, removeSegmentButton, upSegmentButton,
-                       downSegmentButton})
+                       downSegmentButton, repeatSegmentButton,
+                       dissolveRepeatButton})
     segmentButtons->addWidget(button);
   scenarioResult_ = new QLabel(scenariosWidget);
   scenarioResult_->setWordWrap(true);
@@ -511,6 +518,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           [this] { moveScenarioSegment(-1); });
   connect(downSegmentButton, &QPushButton::clicked, this,
           [this] { moveScenarioSegment(1); });
+  connect(repeatSegmentButton, &QPushButton::clicked, this,
+          [this] { createScenarioRepeatBlock(); });
+  connect(dissolveRepeatButton, &QPushButton::clicked, this,
+          [this] { dissolveScenarioRepeatBlock(); });
   connect(analysisButton, &QPushButton::clicked, this,
           [this] { openPowerAnalysis(); });
   connect(scenarioMargin_, &QDoubleSpinBox::valueChanged, this,
@@ -1767,19 +1778,45 @@ void MainWindow::rebuildScenariosPanel() {
   for (std::size_t index = 0; index < scenario.timeline.size(); ++index) {
     const auto row = scenarioTable_->rowCount();
     scenarioTable_->insertRow(row);
+    if (const auto *block =
+            std::get_if<TimelineRepeatBlock>(&scenario.timeline[index])) {
+      auto *label = new QTableWidgetItem(
+          QString("Bloc répété — %1 segment(s)").arg(block->segments.size()));
+      label->setFlags(label->flags() & ~Qt::ItemIsEditable);
+      label->setBackground(QColor("#e8def8"));
+      scenarioTable_->setItem(row, 0, label);
+      auto *repetitions = new QSpinBox(scenarioTable_);
+      repetitions->setRange(1, 1000000);
+      repetitions->setPrefix("× ");
+      repetitions->setValue(static_cast<int>(block->repetitions));
+      scenarioTable_->setCellWidget(row, 1, repetitions);
+      const auto scenarioId = *activeScenario_;
+      connect(repetitions, &QSpinBox::editingFinished, this,
+              [this, scenarioId, index, repetitions] {
+                const auto result = service_.setScenarioRepeatCount(
+                    scenarioId, index,
+                    static_cast<std::size_t>(repetitions->value()));
+                if (!result.accepted)
+                  QMessageBox::warning(this, "Scénarios",
+                                       firstDiagnostic(result));
+                refreshScene();
+              });
+      continue;
+    }
+    const auto &segment = std::get<TimelineSegment>(scenario.timeline[index]);
     auto *mode = new QComboBox(scenarioTable_);
     int current = 0;
     for (const auto &[modeId, value] : service_.project().modes) {
       mode->addItem(QString::fromStdString(value.name),
                     QString::fromStdString(modeId.value()));
-      if (modeId == scenario.timeline[index].mode)
+      if (modeId == segment.mode)
         current = mode->count() - 1;
     }
     mode->setCurrentIndex(current);
     auto *duration = new QDoubleSpinBox(scenarioTable_);
     duration->setRange(0.001, 1.0e12);
     duration->setDecimals(3);
-    duration->setValue(scenario.timeline[index].duration.value);
+    duration->setValue(segment.duration.value);
     scenarioTable_->setCellWidget(row, 0, mode);
     scenarioTable_->setCellWidget(row, 1, duration);
     const auto scenarioId = *activeScenario_;
@@ -1829,8 +1866,9 @@ void MainWindow::rebuildTimeline() {
     return;
   }
   const auto &scenario = service_.project().scenarios.at(*activeScenario_);
+  const auto expanded = expandedTimeline(scenario);
   double total = 0;
-  for (const auto &segment : scenario.timeline)
+  for (const auto &segment : expanded)
     total += segment.duration.value;
   const double scale = total > 0 ? std::max(1.0, 700.0 / total) : 1.0;
   const auto &scenarioResults = latestScenarioResults_;
@@ -1840,7 +1878,7 @@ void MainWindow::rebuildTimeline() {
       });
   double x = 0;
   std::size_t index = 0;
-  for (const auto &segment : scenario.timeline) {
+  for (const auto &segment : expanded) {
     const auto mode = service_.project().modes.find(segment.mode);
     const QString modeName = mode == service_.project().modes.end()
                                  ? "Mode absent"
@@ -2018,6 +2056,56 @@ void MainWindow::moveScenarioSegment(int offset) {
     QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
   refreshScene();
   scenarioTable_->selectRow(to);
+}
+
+void MainWindow::createScenarioRepeatBlock() {
+  if (!activeScenario_)
+    return;
+  auto rows = scenarioTable_->selectionModel()->selectedRows();
+  if (rows.empty())
+    return;
+  std::ranges::sort(rows, {}, [](const QModelIndex &index) {
+    return index.row();
+  });
+  const int first = rows.front().row();
+  const int last = rows.back().row();
+  if (last - first + 1 != rows.size()) {
+    QMessageBox::warning(this, "Scénarios",
+                         "Sélectionnez des segments consécutifs.");
+    return;
+  }
+  const auto &timeline =
+      service_.project().scenarios.at(*activeScenario_).timeline;
+  for (int row = first; row <= last; ++row)
+    if (!std::holds_alternative<TimelineSegment>(timeline[row])) {
+      QMessageBox::warning(
+          this, "Scénarios",
+          "Un bloc répété ne peut contenir un autre bloc répété.");
+      return;
+    }
+  bool accepted = false;
+  const int repetitions = QInputDialog::getInt(
+      this, "Créer un bloc répété", "Nombre de répétitions", 2, 1, 1000000,
+      1, &accepted);
+  if (!accepted)
+    return;
+  const auto result = service_.createScenarioRepeatBlock(
+      *activeScenario_, static_cast<std::size_t>(first),
+      static_cast<std::size_t>(rows.size()),
+      static_cast<std::size_t>(repetitions));
+  if (!result.accepted)
+    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
+  refreshScene();
+}
+
+void MainWindow::dissolveScenarioRepeatBlock() {
+  if (!activeScenario_ || scenarioTable_->currentRow() < 0)
+    return;
+  const auto result = service_.dissolveScenarioRepeatBlock(
+      *activeScenario_, static_cast<std::size_t>(scenarioTable_->currentRow()));
+  if (!result.accepted)
+    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
+  refreshScene();
 }
 
 void MainWindow::rebuildProfilesPanel() {

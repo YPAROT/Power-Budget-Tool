@@ -27,7 +27,9 @@ static Project sample(){
     OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true},{converter.id,true}}};
     p.modes[m.id]=m;
     const auto scenarioId=newId<ScenarioTag>();
-    p.scenarios.emplace(scenarioId,OperationalScenario{scenarioId,"Ops",1.2,{{m.id,{10}}}});
+    OperationalScenario scenario{scenarioId,"Ops",1.2};
+    scenario.timeline.push_back(TimelineRepeatBlock{{{m.id,{10}}},3});
+    p.scenarios.emplace(scenarioId,std::move(scenario));
     AnalysisProfile profile{newId<ProfileTag>(),"Flight"};
     profile.sourceCurrentMax[source.id]={2.5};
     profile.sourcePowerMax[source.id]={50};
@@ -57,7 +59,8 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.snapshots.size(),size_t(1));
     QCOMPARE(loaded.snapshots.front().comment,std::string("Reference"));
     QCOMPARE(loaded.snapshots.front().nominal.totalSourcePower.value,12.0);
-    QCOMPARE(loaded.snapshots.front().scenarios.begin()->second.nominalEnergyJ,120.0);
+    QCOMPARE(loaded.snapshots.front().scenarios.begin()->second.nominalEnergyJ,360.0);
+    const auto& repeat=std::get<TimelineRepeatBlock>(loaded.scenarios.begin()->second.timeline.front());QCOMPARE(repeat.repetitions,size_t(3));QCOMPARE(repeat.segments.front().duration.value,10.0);
     QCOMPARE(loaded.profiles.begin()->second.globalLossMax->value,20.0);
     QCOMPARE(loaded.presentation.components.size(),size_t(2));
     QCOMPARE(loaded.schematic.containers().size(),size_t(1));

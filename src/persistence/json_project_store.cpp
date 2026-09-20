@@ -16,7 +16,7 @@ namespace {
 using namespace domain;
 
 constexpr int formatMajor = 4;
-constexpr int formatMinor = 4;
+constexpr int formatMinor = 5;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
 std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
@@ -124,6 +124,10 @@ AnalysisResult analysisFromJson(const QJsonObject& object){
 QJsonObject scenarioResultToJson(const ScenarioResult& result){QJsonArray segments;for(const auto& segment:result.segments)segments.append(QJsonObject{{"mode",toQString(segment.mode.value())},{"duration",segment.duration.value},{"energy",segment.energyJ},{"analysis",analysisToJson(segment.analysis)}});return{{"scenario",toQString(result.scenario.value())},{"nominalEnergy",result.nominalEnergyJ},{"marginEnergy",result.marginEnergyJ},{"status",int(result.status)},{"segments",segments}};}
 ScenarioResult scenarioResultFromJson(const QJsonObject& object){ScenarioResult result;result.scenario=ScenarioId{toString(object["scenario"])};result.nominalEnergyJ=object["nominalEnergy"].toDouble();result.marginEnergyJ=object["marginEnergy"].toDouble();result.status=AnalysisStatus(object["status"].toInt());for(const auto& item:object["segments"].toArray()){const auto o=item.toObject();result.segments.push_back({ModeId{toString(o["mode"])},{o["duration"].toDouble()},analysisFromJson(o["analysis"].toObject()),o["energy"].toDouble()});}return result;}
 
+QJsonObject timelineSegmentToJson(const TimelineSegment& segment){return{{"mode",toQString(segment.mode.value())},{"duration",segment.duration.value}};}
+TimelineSegment timelineSegmentFromJson(const QJsonObject& object){return{ModeId{toString(object["mode"])},{object["duration"].toDouble()}};}
+QJsonObject timelineItemToJson(const TimelineItem& item){return std::visit([](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>){auto object=timelineSegmentToJson(value);object["type"]="segment";return object;}else{QJsonArray segments;for(const auto& segment:value.segments)segments.append(timelineSegmentToJson(segment));return QJsonObject{{"type","repeat"},{"repetitions",qint64(value.repetitions)},{"segments",segments}};}},item);}
+
 QJsonObject projectToJson(const Project& project) {
     QJsonObject root{{"formatVersion", QJsonObject{{"major", formatMajor}, {"minor", formatMinor}}},
                      {"name", toQString(project.name)}};
@@ -180,10 +184,7 @@ QJsonObject projectToJson(const Project& project) {
     QJsonArray scenarios;
     for (const auto& [id, scenario] : project.scenarios) {
         QJsonArray timeline;
-        for (const auto& segment : scenario.timeline) {
-            timeline.append(QJsonObject{{"mode", toQString(segment.mode.value())},
-                                        {"duration", segment.duration.value}});
-        }
+        for (const auto& item : scenario.timeline) timeline.append(timelineItemToJson(item));
         scenarios.append(QJsonObject{{"id", toQString(id.value())},
                                      {"name", toQString(scenario.name)},
                                      {"margin", scenario.marginFactor},
@@ -324,9 +325,12 @@ LoadResult loadProject(const QJsonObject& root) {
                                      toString(object["name"]),
                                      object["margin"].toDouble(1.0)};
         for (const auto& item : object["timeline"].toArray()) {
-            const auto segment = item.toObject();
-            scenario.timeline.push_back({ModeId{toString(segment["mode"])},
-                                         {segment["duration"].toDouble()}});
+            const auto entry=item.toObject();
+            if(entry["type"].toString()=="repeat"){
+                TimelineRepeatBlock block;block.repetitions=static_cast<std::size_t>(entry["repetitions"].toInteger());
+                for(const auto& segment:entry["segments"].toArray())block.segments.push_back(timelineSegmentFromJson(segment.toObject()));
+                scenario.timeline.push_back(std::move(block));
+            }else scenario.timeline.push_back(timelineSegmentFromJson(entry));
         }
         project.scenarios[scenario.id] = std::move(scenario);
     }

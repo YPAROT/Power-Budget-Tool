@@ -57,6 +57,11 @@ public:
                                                   domain::ModeId, domain::DurationS);
     domain::OperationResult moveScenarioSegment(const domain::ScenarioId&, std::size_t, std::size_t);
     domain::OperationResult removeScenarioSegment(const domain::ScenarioId&, std::size_t);
+    domain::OperationResult createScenarioRepeatBlock(const domain::ScenarioId&, std::size_t first,
+                                                      std::size_t count, std::size_t repetitions);
+    domain::OperationResult setScenarioRepeatCount(const domain::ScenarioId&, std::size_t index,
+                                                   std::size_t repetitions);
+    domain::OperationResult dissolveScenarioRepeatBlock(const domain::ScenarioId&, std::size_t index);
     domain::OperationResult deleteScenario(const domain::ScenarioId&);
     domain::OperationResult setPowerEntityStyle(const domain::ScenarioId&,
                                                 domain::PowerEntityKey,

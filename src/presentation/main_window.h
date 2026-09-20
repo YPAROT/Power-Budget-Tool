@@ -85,6 +85,8 @@ private:
   void addScenarioSegment();
   void removeScenarioSegment();
   void moveScenarioSegment(int offset);
+  void createScenarioRepeatBlock();
+  void dissolveScenarioRepeatBlock();
   void rebuildProfilesPanel();
   void selectProfile(int index);
   void createProfile();

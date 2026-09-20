@@ -19,7 +19,18 @@ struct Connection{ConnectionId id;std::optional<PortId> endpointA,endpointB;};st
 struct Container{ContainerId id;std::string name;std::optional<ContainerId> parent;std::vector<ComponentId> components;};
 class Schematic{std::map<ComponentId,Component> components_;std::map<PortId,Port> ports_;std::map<NetId,Net> nets_;std::map<ContainerId,Container> containers_;OperationResult refreshAutomaticRailNames();public:const auto& components()const{return components_;}const auto& ports()const{return ports_;}const auto& nets()const{return nets_;}const auto& containers()const{return containers_;}OperationResult addComponent(Component);OperationResult updateComponent(Component);OperationResult removeComponent(const ComponentId&);OperationResult addNet(Net);OperationResult renameNet(const NetId&,std::string);OperationResult normalizeRailNames();OperationResult removeNet(const NetId&);OperationResult addContainer(Container);OperationResult updateContainer(Container);OperationResult removeContainer(const ContainerId&);OperationResult addConnection(const NetId&,Connection);OperationResult setConnectionEndpoint(const NetId&,const ConnectionId&,int,std::optional<PortId>);OperationResult removeConnection(const NetId&,const ConnectionId&);};
 Component makeSource(std::string,VoltageV);Component makeLoad(std::string,PowerW);Component makeLinearConverter(std::string,VoltageV);Component makeDcDcConverter(std::string,VoltageV,std::vector<EfficiencyPoint>);Net makeNet(std::string);
-struct OperatingMode{ModeId id;std::string name;std::map<ComponentId,bool> states;};struct TimelineSegment{ModeId mode;DurationS duration;};struct OperationalScenario{ScenarioId id;std::string name;double marginFactor{1};std::vector<TimelineSegment> timeline;};
+struct OperatingMode{ModeId id;std::string name;std::map<ComponentId,bool> states;};
+struct TimelineSegment{ModeId mode;DurationS duration;};
+struct TimelineRepeatBlock{std::vector<TimelineSegment> segments;std::size_t repetitions{1};};
+using TimelineItem=std::variant<TimelineSegment,TimelineRepeatBlock>;
+inline constexpr std::size_t maxTimelineOccurrences=1000000;
+struct OperationalScenario{
+  ScenarioId id;std::string name;double marginFactor{1};std::vector<TimelineItem> timeline;
+  OperationalScenario()=default;
+  OperationalScenario(ScenarioId valueId,std::string valueName,double margin=1):id(std::move(valueId)),name(std::move(valueName)),marginFactor(margin){}
+  OperationalScenario(ScenarioId valueId,std::string valueName,double margin,std::initializer_list<TimelineSegment> segments):OperationalScenario(std::move(valueId),std::move(valueName),margin){for(const auto& segment:segments)timeline.emplace_back(segment);}
+};
+std::vector<TimelineSegment> expandedTimeline(const OperationalScenario&);
 struct AnalysisProfile{ProfileId id;std::string name;std::map<ComponentId,CurrentA> sourceCurrentMax;std::map<ComponentId,PowerW> sourcePowerMax;std::map<ComponentId,PowerW> componentLossMax;std::map<ContainerId,PowerW> containerLossMax;std::optional<PowerW> globalLossMax;};
 enum class EntityState{Powered,Off,Unpowered,Error};enum class AnalysisStatus{Valid,Warning,Incomplete};enum class LimitMetric{SystemPower,SourcePower,SourceCurrent,ComponentLoss,ContainerLoss};enum class LimitEntity{System,Component,Container};
 struct LimitViolation{LimitEntity entity{LimitEntity::System};LimitMetric metric;std::string entityId;double actual{},limit{};};

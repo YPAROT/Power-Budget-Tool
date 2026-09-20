@@ -89,3 +89,5 @@ E_avec_marge = E_nominal × facteur_de_marge
 ```
 
 L'énergie totale d'un scénario est la somme des énergies de ses segments. Le facteur de marge du scénario doit être fini et supérieur ou égal à 1.
+
+Un bloc répété est développé avant le calcul. Si sa séquence interne contient les segments `s1…sn` et que son multiplicateur vaut `N`, la séquence calculée est `(s1…sn)` répétée `N` fois. Le multiplicateur doit être strictement positif et les blocs imbriqués sont interdits.

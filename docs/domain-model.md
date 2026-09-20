@@ -94,13 +94,13 @@ Chaque composant possède au plus un conteneur direct. Une commande de bascule a
 
 Un projet peut contenir zéro, un ou plusieurs scénarios opérationnels. Un `OperationalScenario` possède un identifiant stable, un nom d'affichage et une chronologie.
 
-Une chronologie est une suite ordonnée de segments. Chaque segment référence un mode et porte une durée strictement positive.
+Une chronologie est une suite ordonnée d'éléments. Un élément est soit un segment référençant un mode avec une durée strictement positive, soit un bloc répété local contenant une séquence non vide de segments et un nombre de répétitions strictement positif. Un bloc ne peut pas contenir un autre bloc.
 
 L'énergie nominale d'un segment vaut `puissance_du_mode × durée`. La marge est appliquée comme un facteur explicite au résultat et ne modifie pas le schéma.
 
 La durée et l'énergie sont calculées séparément pour chaque scénario. Un scénario ne partage pas ses segments ni son facteur de marge avec un autre scénario.
 
-La première version utilise une chronologie plate. L'évolution prévue est un bloc répété local et non imbriqué, composé d'une séquence de segments et d'un nombre de répétitions strictement positif. Cette extension devra préserver le calcul déterministe et l'édition annulable.
+Pour le calcul, la timeline et l'export, les blocs sont développés dans leur ordre naturel. Dans le modèle éditorial, un bloc reste toutefois une seule unité déplaçable, supprimable et annulable. Le dissoudre restitue une occurrence de ses segments internes afin de permettre leur édition individuelle.
 
 ## Résultats et diagnostics
 

@@ -279,7 +279,7 @@ OperationResult ProjectService::deleteMode(const ModeId& id, bool deleteReferenc
         }
         std::vector<ScenarioId> referencedBy;
         for (const auto& [scenarioId, scenario] : project.scenarios) {
-            if (std::ranges::any_of(scenario.timeline, [&](const auto& segment) { return segment.mode == id; })) {
+            if (std::ranges::any_of(scenario.timeline, [&](const auto& item) { return std::visit([&](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>)return value.mode==id;else return std::ranges::any_of(value.segments,[&](const auto& segment){return segment.mode==id;});},item); })) {
                 referencedBy.push_back(scenarioId);
             }
         }
@@ -287,7 +287,10 @@ OperationResult ProjectService::deleteMode(const ModeId& id, bool deleteReferenc
             return OperationResult{false, {error("mode.referenced", "Mode référencé par un scénario", id.value())}};
         }
         if (deleteReferencingScenarios) {
-            for (const auto& scenarioId : referencedBy) project.scenarios.erase(scenarioId);
+            for (const auto& scenarioId : referencedBy) {
+                project.scenarios.erase(scenarioId);
+                project.presentation.scenarioCharts.erase(scenarioId);
+            }
         }
         project.modes.erase(id);
         return validateModes(project);
@@ -302,11 +305,17 @@ OperationResult ProjectService::setScenarioMargin(const ScenarioId& id,double ma
 
 OperationResult ProjectService::addScenarioSegment(const ScenarioId& id,ModeId mode,DurationS duration,std::optional<std::size_t> index){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end())return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};auto position=index.value_or(scenario->second.timeline.size());if(position>scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.index","Position de segment invalide",id.value())}};scenario->second.timeline.insert(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(position),TimelineSegment{mode,duration});return validateScenarios(project);});}
 
-OperationResult ProjectService::updateScenarioSegment(const ScenarioId& id,std::size_t index,ModeId mode,DurationS duration){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};scenario->second.timeline[index]={mode,duration};return validateScenarios(project);});}
+OperationResult ProjectService::updateScenarioSegment(const ScenarioId& id,std::size_t index,ModeId mode,DurationS duration){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size()||!std::holds_alternative<TimelineSegment>(scenario->second.timeline[index]))return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};scenario->second.timeline[index]=TimelineSegment{mode,duration};return validateScenarios(project);});}
 
 OperationResult ProjectService::moveScenarioSegment(const ScenarioId& id,std::size_t from,std::size_t to){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||from>=scenario->second.timeline.size()||to>=scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};if(from==to)return OperationResult{};auto segment=scenario->second.timeline[from];scenario->second.timeline.erase(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(from));scenario->second.timeline.insert(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(to),segment);return OperationResult{};});}
 
 OperationResult ProjectService::removeScenarioSegment(const ScenarioId& id,std::size_t index){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size())return OperationResult{false,{error("scenario.segment.missing","Segment absent",id.value())}};scenario->second.timeline.erase(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(index));return OperationResult{};});}
+
+OperationResult ProjectService::createScenarioRepeatBlock(const ScenarioId& id,std::size_t first,std::size_t count,std::size_t repetitions){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end())return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};if(count==0||repetitions==0||first>scenario->second.timeline.size()||count>scenario->second.timeline.size()-first)return OperationResult{false,{error("scenario.repeat.invalid","Bloc répété invalide",id.value())}};TimelineRepeatBlock block;block.repetitions=repetitions;for(std::size_t i=0;i<count;++i){const auto& item=scenario->second.timeline[first+i];if(!std::holds_alternative<TimelineSegment>(item))return OperationResult{false,{error("scenario.repeat.nested","Les blocs répétés ne peuvent pas être imbriqués",id.value())}};block.segments.push_back(std::get<TimelineSegment>(item));}auto begin=scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(first);auto end=begin+static_cast<std::ptrdiff_t>(count);scenario->second.timeline.erase(begin,end);scenario->second.timeline.insert(scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(first),std::move(block));return validateScenarios(project);});}
+
+OperationResult ProjectService::setScenarioRepeatCount(const ScenarioId& id,std::size_t index,std::size_t repetitions){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size()||!std::holds_alternative<TimelineRepeatBlock>(scenario->second.timeline[index])||repetitions==0)return OperationResult{false,{error("scenario.repeat.invalid","Bloc répété invalide",id.value())}};std::get<TimelineRepeatBlock>(scenario->second.timeline[index]).repetitions=repetitions;return OperationResult{};});}
+
+OperationResult ProjectService::dissolveScenarioRepeatBlock(const ScenarioId& id,std::size_t index){return mutate([&](Project& project){auto scenario=project.scenarios.find(id);if(scenario==project.scenarios.end()||index>=scenario->second.timeline.size()||!std::holds_alternative<TimelineRepeatBlock>(scenario->second.timeline[index]))return OperationResult{false,{error("scenario.repeat.missing","Bloc répété absent",id.value())}};auto segments=std::get<TimelineRepeatBlock>(scenario->second.timeline[index]).segments;auto position=scenario->second.timeline.begin()+static_cast<std::ptrdiff_t>(index);position=scenario->second.timeline.erase(position);for(auto it=segments.rbegin();it!=segments.rend();++it)position=scenario->second.timeline.insert(position,*it);return OperationResult{};});}
 
 OperationResult ProjectService::deleteScenario(const ScenarioId& id){return mutate([&](Project& project){if(!project.scenarios.erase(id))return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};project.presentation.scenarioCharts.erase(id);return OperationResult{};});}
 

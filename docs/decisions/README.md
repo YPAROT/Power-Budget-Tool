@@ -21,3 +21,4 @@ Décisions initiales :
 - [0011 — Instantanés de résultats et tendances](0011-instantanes-resultats-et-tendances.md)
 - [0012 — Autosave et récupération](0012-autosave-et-recuperation.md)
 - [0013 — Recalcul asynchrone et résultats obsolètes](0013-recalcul-asynchrone.md)
+- [0014 — Blocs répétés locaux dans les scénarios](0014-blocs-repetes.md)
