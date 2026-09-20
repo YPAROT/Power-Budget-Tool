@@ -56,6 +56,8 @@ La présentation utilise Qt 6. Elle maintient une correspondance entre identifia
 
 Les gestes utilisateur sont convertis en commandes applicatives. La scène se rafraîchit à partir du résultat de ces commandes ; elle ne modifie jamais directement le graphe métier.
 
+Les widgets structurants portent un nom d'objet Qt stable réservé aux tests. Les tests de présentation utilisent la plateforme `offscreen`, attendent les résultats asynchrones et vérifient le comportement observable sans accéder aux membres privés ni déplacer de règle métier dans l'interface.
+
 ### Application exécutable
 
 `src/app` contient uniquement le point d'entrée, la construction des dépendances, la configuration et la fenêtre principale. Il n'héberge aucune règle électrique.

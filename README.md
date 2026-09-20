@@ -97,6 +97,8 @@ Après une première sauvegarde normale, un projet modifié est également autos
 
 Les recalculs automatiques sont temporisés puis exécutés hors du thread de l'interface sur un instantané du projet. Si une nouvelle modification survient pendant un calcul, son résultat devenu obsolète est ignoré.
 
+Quatre suites de tests couvrent séparément le domaine, la persistance, les commandes applicatives et la présentation. La suite de présentation lance Qt en mode hors écran afin de vérifier le démarrage, le recalcul asynchrone et les widgets essentiels sans dépendre d'un serveur graphique ni d'une interaction manuelle.
+
 Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
 
 ## Compilation

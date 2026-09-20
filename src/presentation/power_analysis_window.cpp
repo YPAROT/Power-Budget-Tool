@@ -105,7 +105,9 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   auto *root = new QVBoxLayout(this);
   auto *selectors = new QHBoxLayout;
   scenarioSelector_ = new QComboBox(this);
+  scenarioSelector_->setObjectName("analysisScenarioSelector");
   profileSelector_ = new QComboBox(this);
+  profileSelector_->setObjectName("analysisProfileSelector");
   snapshotSelector_ = new QComboBox(this);
   auto *createSnapshotButton = new QPushButton("Créer instantané", this);
   auto *deleteSnapshotButton = new QPushButton("Supprimer instantané", this);
@@ -123,6 +125,7 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   auto *body = new QHBoxLayout;
   auto *choices = new QVBoxLayout;
   entityTree_ = new QTreeWidget(this);
+  entityTree_->setObjectName("analysisEntityTree");
   entityTree_->setColumnCount(2);
   entityTree_->setHeaderLabels({"Objet", "Couleur"});
   entityTree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
@@ -144,6 +147,7 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   choices->addWidget(measures);
   chartScene_ = new QGraphicsScene(this);
   chartView_ = new QGraphicsView(chartScene_, this);
+  chartView_->setObjectName("powerChartView");
   chartView_->setRenderHint(QPainter::Antialiasing);
   body->addLayout(choices);
   body->addWidget(chartView_, 1);

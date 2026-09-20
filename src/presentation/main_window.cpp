@@ -330,6 +330,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           [this] { updateInspectorFromSelection(); });
 
   status_ = new QLabel(this);
+  status_->setObjectName("calculationStatus");
   statusBar()->addWidget(status_);
 
   auto *fileMenu = menuBar()->addMenu("Fichier");
@@ -468,6 +469,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   scenarioMargin_->setSingleStep(0.05);
   marginRow->addWidget(scenarioMargin_);
   scenarioTable_ = new QTableWidget(0, 2, scenariosWidget);
+  scenarioTable_->setObjectName("scenarioTimelineTable");
   scenarioTable_->setHorizontalHeaderLabels(
       {"Mode ou bloc", "Durée (s) / répétitions"});
   scenarioTable_->setSelectionBehavior(QAbstractItemView::SelectRows);

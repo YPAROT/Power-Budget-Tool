@@ -29,7 +29,11 @@ if(BUILD_TESTING)
   add_executable(pbt_application_tests tests/integration/application_tests.cpp)
   target_link_libraries(pbt_application_tests PRIVATE pbt_application Qt6::Test)
   add_test(NAME pbt_application_tests COMMAND pbt_application_tests)
-  set_tests_properties(pbt_domain_tests pbt_persistence_tests pbt_application_tests PROPERTIES
+  add_executable(pbt_presentation_tests tests/integration/presentation_tests.cpp)
+  target_link_libraries(pbt_presentation_tests PRIVATE pbt_presentation Qt6::Test)
+  add_test(NAME pbt_presentation_tests COMMAND pbt_presentation_tests)
+  set_tests_properties(pbt_domain_tests pbt_persistence_tests pbt_application_tests pbt_presentation_tests PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
   )
+  set_tests_properties(pbt_presentation_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
