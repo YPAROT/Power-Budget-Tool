@@ -70,11 +70,13 @@ Possède une entrée, une sortie et une courbe associant puissance de sortie et 
 
 Entre deux points, le rendement est interpolé linéairement. En dehors de la plage, la valeur du point extrême le plus proche est utilisée.
 
-### CustomLawComponent — évolution future
+### CustomLawComponent
 
-Possède au moins une entrée et une sortie. Sa loi reçoit la puissance de sortie et retourne la puissance d'entrée.
+Possède une entrée, une sortie, une tension de sortie signée non nulle et une expression donnant la puissance d'entrée à partir de la variable `Pout`.
 
-Le langage et le mécanisme d'exécution de cette loi doivent faire l'objet d'une ADR de sécurité avant implémentation. L'ancien moteur Qt Script n'est pas repris implicitement.
+Le langage accepte uniquement des nombres finis utilisant le point décimal, `Pout`, les opérateurs `+`, `-`, `*`, `/`, les signes unaires et les parenthèses. Il n'exécute aucun script, appel de fonction ou accès externe. L'expression est limitée à 512 caractères et à 64 niveaux d'imbrication.
+
+Au point de fonctionnement calculé, le résultat doit être fini, positif ou nul et supérieur ou égal à `Pout`. Une division par zéro ou un résultat physiquement impossible invalide localement la branche.
 
 ## Ports et connexions
 

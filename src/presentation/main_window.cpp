@@ -302,7 +302,9 @@ QString componentTypeName(const ComponentSpec &spec) {
           return QString("CHARGE");
         if constexpr (std::is_same_v<T, LinearConverterSpec>)
           return QString("CV LINÉAIRE");
-        return QString("DC/DC");
+        if constexpr (std::is_same_v<T, DcDcConverterSpec>)
+          return QString("DC/DC");
+        return QString("LOI PERSONNALISÉE");
       },
       spec);
 }
@@ -349,6 +351,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   toolbar->addAction("Charge", this, [this] { addLoad(); });
   toolbar->addAction("CV linéaire", this, [this] { addLinear(); });
   toolbar->addAction("DC/DC", this, [this] { addDcDc(); });
+  toolbar->addAction("Loi personnalisée", this, [this] { addCustomLaw(); });
   toolbar->addAction("Conteneur", this, [this] { createContainer(); });
   toolbar->addSeparator();
   toolbar->addAction("Supprimer", QKeySequence::Delete, this,
@@ -369,6 +372,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   inspectorHint_ = new QLabel(inspector);
   inspectorHint_->setWordWrap(true);
   efficiencyTable_ = new QTableWidget(0, 2, inspector);
+  lawLabel_ = new QLabel("Pin(Pout)", inspector);
+  lawExpression_ = new QLineEdit(inspector);
+  lawExpression_->setPlaceholderText("Pout / 0.9 + 0.2");
   efficiencyTable_->setHorizontalHeaderLabels({"Pout (W)", "Rendement (%)"});
   efficiencyTable_->horizontalHeader()->setSectionResizeMode(
       QHeaderView::Stretch);
@@ -389,6 +395,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   form->addRow(secondaryLabel_, secondaryEdit_);
   form->addRow(inspectorHint_);
   form->addRow(efficiencyTable_);
+  form->addRow(lawLabel_, lawExpression_);
   form->addRow(efficiencyButtons);
   form->addRow(applyButton_);
   inspectorDock->setWidget(inspector);
@@ -476,9 +483,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto *downSegmentButton = new QPushButton("Descendre", scenariosWidget);
   auto *repeatSegmentButton = new QPushButton("Répéter", scenariosWidget);
   auto *dissolveRepeatButton = new QPushButton("Dissoudre", scenariosWidget);
-  for (auto *button : {addSegmentButton, removeSegmentButton, upSegmentButton,
-                       downSegmentButton, repeatSegmentButton,
-                       dissolveRepeatButton})
+  for (auto *button :
+       {addSegmentButton, removeSegmentButton, upSegmentButton,
+        downSegmentButton, repeatSegmentButton, dissolveRepeatButton})
     segmentButtons->addWidget(button);
   scenarioResult_ = new QLabel(scenariosWidget);
   scenarioResult_->setWordWrap(true);
@@ -756,6 +763,35 @@ void MainWindow::addDcDc() {
                                      {{{0}, {efficiency / 100.0}}});
   service_.addComponent(std::move(component),
                         {220.0 + placementIndex_ * 20.0, 280.0});
+  ++placementIndex_;
+  refreshScene();
+}
+
+void MainWindow::addCustomLaw() {
+  bool accepted = false;
+  const auto name =
+      QInputDialog::getText(this, "Composant à loi personnalisée", "Nom",
+                            QLineEdit::Normal, "Loi personnalisée", &accepted);
+  if (!accepted)
+    return;
+  const auto voltage = QInputDialog::getDouble(
+      this, "Composant à loi personnalisée", "Tension de sortie (V)", 5, -10000,
+      10000, 3, &accepted);
+  if (!accepted || voltage == 0)
+    return;
+  const auto expression = QInputDialog::getText(
+      this, "Composant à loi personnalisée", "Expression de Pin utilisant Pout",
+      QLineEdit::Normal, "Pout / 0.9", &accepted);
+  if (!accepted)
+    return;
+  const auto result = service_.addComponent(
+      makeCustomLawComponent(name.toStdString(), {voltage},
+                             expression.toStdString()),
+      {220.0 + placementIndex_ * 20.0, 380.0});
+  if (!result.accepted) {
+    QMessageBox::warning(this, "Loi personnalisée", firstDiagnostic(result));
+    return;
+  }
   ++placementIndex_;
   refreshScene();
 }
@@ -1376,6 +1412,8 @@ void MainWindow::showComponentInInspector(const ComponentId &id) {
   secondaryLabel_->show();
   secondaryEdit_->show();
   efficiencyTable_->hide();
+  lawLabel_->hide();
+  lawExpression_->hide();
   addEfficiencyPointButton_->hide();
   removeEfficiencyPointButton_->hide();
   inspectorHint_->clear();
@@ -1398,7 +1436,7 @@ void MainWindow::showComponentInInspector(const ComponentId &id) {
           primaryEdit_->setValue(spec.outputVoltage.value);
           secondaryLabel_->hide();
           secondaryEdit_->hide();
-        } else {
+        } else if constexpr (std::is_same_v<T, DcDcConverterSpec>) {
           primaryLabel_->setText("Tension de sortie (V)");
           primaryEdit_->setValue(spec.outputVoltage.value);
           secondaryLabel_->hide();
@@ -1418,6 +1456,17 @@ void MainWindow::showComponentInInspector(const ComponentId &id) {
           efficiencyTable_->show();
           addEfficiencyPointButton_->show();
           removeEfficiencyPointButton_->show();
+        } else {
+          primaryLabel_->setText("Tension de sortie (V)");
+          primaryEdit_->setValue(spec.outputVoltage.value);
+          secondaryLabel_->hide();
+          secondaryEdit_->hide();
+          lawExpression_->setText(QString::fromStdString(spec.expression));
+          lawLabel_->show();
+          lawExpression_->show();
+          inspectorHint_->setText(
+              "Expression sûre : Pout, nombres avec point décimal, +, -, *, / "
+              "et parenthèses.");
         }
       },
       value.spec);
@@ -1448,6 +1497,8 @@ void MainWindow::showRailInInspector(const RailId &id) {
   secondaryLabel_->hide();
   secondaryEdit_->hide();
   efficiencyTable_->hide();
+  lawLabel_->hide();
+  lawExpression_->hide();
   addEfficiencyPointButton_->hide();
   removeEfficiencyPointButton_->hide();
   applyButton_->setEnabled(true);
@@ -1504,6 +1555,8 @@ void MainWindow::showConnectionInInspector(const ConnectionId &id) {
   secondaryLabel_->hide();
   secondaryEdit_->hide();
   efficiencyTable_->hide();
+  lawLabel_->hide();
+  lawExpression_->hide();
   addEfficiencyPointButton_->hide();
   removeEfficiencyPointButton_->hide();
   applyButton_->setEnabled(false);
@@ -1562,6 +1615,8 @@ void MainWindow::clearInspector() {
   secondaryLabel_->hide();
   secondaryEdit_->hide();
   efficiencyTable_->hide();
+  lawLabel_->hide();
+  lawExpression_->hide();
   addEfficiencyPointButton_->hide();
   removeEfficiencyPointButton_->hide();
   inspectorHint_->clear();
@@ -1620,6 +1675,8 @@ void MainWindow::applyInspector() {
             std::ranges::sort(spec.curve, {}, [](const auto &point) {
               return point.outputPower.value;
             });
+          } else if constexpr (std::is_same_v<T, CustomLawComponentSpec>) {
+            spec.expression = lawExpression_->text().toStdString();
           }
         }
       },
@@ -2064,9 +2121,8 @@ void MainWindow::createScenarioRepeatBlock() {
   auto rows = scenarioTable_->selectionModel()->selectedRows();
   if (rows.empty())
     return;
-  std::ranges::sort(rows, {}, [](const QModelIndex &index) {
-    return index.row();
-  });
+  std::ranges::sort(rows, {},
+                    [](const QModelIndex &index) { return index.row(); });
   const int first = rows.front().row();
   const int last = rows.back().row();
   if (last - first + 1 != rows.size()) {
@@ -2084,9 +2140,9 @@ void MainWindow::createScenarioRepeatBlock() {
       return;
     }
   bool accepted = false;
-  const int repetitions = QInputDialog::getInt(
-      this, "Créer un bloc répété", "Nombre de répétitions", 2, 1, 1000000,
-      1, &accepted);
+  const int repetitions = QInputDialog::getInt(this, "Créer un bloc répété",
+                                               "Nombre de répétitions", 2, 1,
+                                               1000000, 1, &accepted);
   if (!accepted)
     return;
   const auto result = service_.createScenarioRepeatBlock(

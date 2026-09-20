@@ -42,6 +42,7 @@ private:
   void addLoad();
   void addLinear();
   void addDcDc();
+  void addCustomLaw();
   void addEfficiencyPoint();
   void removeEfficiencyPoint();
   void connectSelection();
@@ -114,6 +115,8 @@ private:
   QLabel *inspectorHint_{};
   QPushButton *applyButton_{};
   QTableWidget *efficiencyTable_{};
+  QLabel *lawLabel_{};
+  QLineEdit *lawExpression_{};
   QPushButton *addEfficiencyPointButton_{};
   QPushButton *removeEfficiencyPointButton_{};
   QComboBox *modeSelector_{};

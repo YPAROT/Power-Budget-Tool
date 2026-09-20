@@ -16,7 +16,7 @@ namespace {
 using namespace domain;
 
 constexpr int formatMajor = 4;
-constexpr int formatMinor = 5;
+constexpr int formatMinor = 6;
 
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
 std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
@@ -46,7 +46,7 @@ QJsonObject componentSpecToJson(const ComponentSpec& spec) {
                 object = {{"type", "load"}, {"power", value.requestedPower.value}};
             } else if constexpr (std::is_same_v<T, LinearConverterSpec>) {
                 object = {{"type", "linear"}, {"vout", value.outputVoltage.value}};
-            } else {
+            } else if constexpr (std::is_same_v<T, DcDcConverterSpec>) {
                 object = {{"type", "dcdc"}, {"vout", value.outputVoltage.value}};
                 QJsonArray curve;
                 for (const auto& point : value.curve) {
@@ -54,6 +54,10 @@ QJsonObject componentSpecToJson(const ComponentSpec& spec) {
                                              {"efficiency", point.efficiency.value}});
                 }
                 object["curve"] = curve;
+            } else {
+                object = {{"type", "customLaw"},
+                          {"vout", value.outputVoltage.value},
+                          {"expression", toQString(value.expression)}};
             }
         },
         spec);
@@ -78,6 +82,10 @@ std::optional<ComponentSpec> componentSpecFromJson(const QJsonObject& object) {
             curve.push_back({{point["power"].toDouble()}, {point["efficiency"].toDouble()}});
         }
         return DcDcConverterSpec{{object["vout"].toDouble()}, std::move(curve)};
+    }
+    if (type == "customLaw") {
+        return CustomLawComponentSpec{{object["vout"].toDouble()},
+                                      toString(object["expression"])};
     }
     return std::nullopt;
 }

@@ -31,7 +31,7 @@ La V1 reste une référence pour comprendre le besoin. Son architecture et son f
 - Charge à puissance constante.
 - Convertisseur linéaire défini par ses tensions d'entrée et de sortie.
 - Convertisseur DC/DC à courbe de rendement, dont une courbe à un point représente un rendement constant.
-- Composant à loi de conversion personnalisée.
+- Composant à loi de conversion personnalisée, défini par une expression arithmétique sûre de `Pout`.
 
 Le modèle doit rester extensible sans imposer de dépendance de l'interface graphique au type concret de chaque composant.
 
@@ -77,7 +77,7 @@ PowerBudgetTool-v2/
 
 Étape actuelle : cœur métier, persistance JSON versionnée et premier éditeur interactif.
 
-L'éditeur permet actuellement d'ajouter les quatre composants du premier cœur (source, charge, convertisseur linéaire et DC/DC à courbe de rendement), de les raccorder directement par leurs ports, de calculer le budget et d'afficher Pin, Pout, pertes et états. L'inspecteur du DC/DC permet d'éditer tous les points puissance/rendement. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
+L'éditeur permet actuellement d'ajouter une source, une charge, un convertisseur linéaire, un DC/DC à courbe de rendement et un composant à loi personnalisée, de les raccorder directement par leurs ports, de calculer le budget et d'afficher Pin, Pout, pertes et états. L'inspecteur du DC/DC permet d'éditer tous les points puissance/rendement. La loi personnalisée exprime `Pin` à partir de `Pout` avec des nombres, les quatre opérations et des parenthèses, sans moteur de script. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
 
 Une connexion se crée directement en faisant glisser la souris depuis un port vers un autre. Elle possède deux extrémités symétriques : le sens électrique est déduit des ports, pas mémorisé par la connexion. Une sortie accepte plusieurs connexions, une entrée une seule. Un dépôt libre ou refusé crée une terminaison pendante, signalée par une croix rouge et par un résultat `Incomplete`. La croix peut être glissée vers un port compatible pour terminer le raccordement. Le routage orthogonal est conservé par connexion.
 
@@ -91,7 +91,7 @@ Les conteneurs regroupent explicitement des composants et peuvent former une hi�
 
 Un composant sélectionné peut être supprimé avec l'action « Supprimer ». La commande retire atomiquement ses ports, ses connexions, les rails devenus vides, ses états dans les modes, son appartenance aux conteneurs, ses seuils d'analyse et ses données graphiques. L'ensemble peut être annulé ou rétabli en une seule opération.
 
-La sauvegarde `.pbt.json` version 4.5 conserve séparément les rails, leurs labels automatiques ou manuels, les connexions identifiées, leur disposition graphique, les modes, les scénarios et leurs blocs répétés, les profils d'analyse, les réglages des courbes et les résultats détaillés des instantanés. La fenêtre d'analyse expose aussi les connexions complètes sous un libellé lisible `rail — producteur → consommateur` et exporte les séries visibles dans un classeur `.xlsx` généré directement au format OOXML, sans bibliothèque tierce. Les formats de développement antérieurs à la version majeure 4 ne sont pas compatibles.
+La sauvegarde `.pbt.json` version 4.6 conserve séparément les rails, leurs labels automatiques ou manuels, les connexions identifiées, leur disposition graphique, les composants et leurs lois, les modes, les scénarios et leurs blocs répétés, les profils d'analyse, les réglages des courbes et les résultats détaillés des instantanés. La fenêtre d'analyse expose aussi les connexions complètes sous un libellé lisible `rail — producteur → consommateur` et exporte les séries visibles dans un classeur `.xlsx` généré directement au format OOXML, sans bibliothèque tierce. Les formats de développement antérieurs à la version majeure 4 ne sont pas compatibles.
 
 Après une première sauvegarde normale, un projet modifié est également autosauvegardé toutes les 30 secondes dans un fichier distinct. L'application propose sa récupération au prochain démarrage ou à la prochaine ouverture. Le fichier principal n'est remplacé qu'après une sauvegarde normale réussie, qui supprime alors l'autosave.
 

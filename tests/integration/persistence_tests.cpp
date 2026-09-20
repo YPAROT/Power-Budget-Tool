@@ -22,9 +22,10 @@ static Project sample(){
     auto n=makeNet("");
     auto so=*source.output,li=*load.input;
     auto converter=makeDcDcConverter("DC/DC",{5},{{{0},{0.8}},{{10},{0.9}}});
-    p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addComponent(converter);p.schematic.addNet(n);
+    auto custom=makeCustomLawComponent("Custom",{-5},"Pout / 0.75 + 0.1");
+    p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addComponent(converter);p.schematic.addComponent(custom);p.schematic.addNet(n);
     auto connectionId=newId<ConnectionTag>();p.schematic.addConnection(n.id,{connectionId,so,li});
-    OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true},{converter.id,true}}};
+    OperatingMode m{newId<ModeTag>(),"On",{{source.id,true},{load.id,true},{converter.id,true},{custom.id,true}}};
     p.modes[m.id]=m;
     const auto scenarioId=newId<ScenarioTag>();
     OperationalScenario scenario{scenarioId,"Ops",1.2};
@@ -51,7 +52,7 @@ void PersistenceTests::roundTrip(){
     auto r=JsonProjectStore::load(path);QVERIFY2(r.project.has_value(),qPrintable(r.error));
     const auto& loaded=*r.project;
     QCOMPARE(loaded.name,std::string("Mission"));
-    QCOMPARE(loaded.schematic.components().size(),size_t(3));
+    QCOMPARE(loaded.schematic.components().size(),size_t(4));
     QCOMPARE(loaded.schematic.nets().size(),size_t(1));
     QCOMPARE(loaded.modes.size(),size_t(1));
     QCOMPARE(loaded.scenarios.size(),size_t(1));
@@ -79,6 +80,7 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.presentation.rails.begin()->second.labelPosition->x,125.0);
     const auto& layout=loaded.presentation.scenarioCharts.at(loaded.scenarios.begin()->first);QCOMPARE(layout.entities.size(),size_t(2));QVERIFY(layout.entities.at({PowerSeriesEntity::System,""}).visible);QCOMPARE(layout.entities.at({PowerSeriesEntity::System,""}).color.green,34);QCOMPARE(layout.entities.at({PowerSeriesEntity::Connection,loaded.schematic.nets().begin()->second.connections.front().id.value()}).color.blue,100);QVERIFY(layout.showInput);QVERIFY(layout.showLoss);
     bool foundDcDc=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<DcDcConverterSpec>(&component.spec)){foundDcDc=true;QCOMPARE(spec->curve.size(),size_t(2));QCOMPARE(spec->curve.back().efficiency.value,0.9);}}QVERIFY(foundDcDc);
+    bool foundCustom=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<CustomLawComponentSpec>(&component.spec)){foundCustom=true;QCOMPARE(spec->outputVoltage.value,-5.0);QCOMPARE(spec->expression,std::string("Pout / 0.75 + 0.1"));}}QVERIFY(foundCustom);
 }
 void PersistenceTests::rejectsFutureMajor(){QTemporaryDir d;auto path=d.filePath("future.pbt.json");QFile f(path);QVERIFY(f.open(QIODevice::WriteOnly));f.write(R"({"formatVersion":{"major":99,"minor":0}})");f.close();auto r=JsonProjectStore::load(path);QVERIFY(!r.project);QVERIFY(!r.error.isEmpty());}
 void PersistenceTests::autosaveLifecycle(){QTemporaryDir d;auto path=d.filePath("x.pbt.json");QString e;QVERIFY(JsonProjectStore::saveAutosave(sample(),path,&e));QVERIFY(JsonProjectStore::hasAutosave(path));QVERIFY(JsonProjectStore::discardAutosave(path));QVERIFY(!JsonProjectStore::hasAutosave(path));}

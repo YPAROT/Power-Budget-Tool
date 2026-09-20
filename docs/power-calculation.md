@@ -42,7 +42,7 @@ Le rendement est évalué en fonction de `P_out`, avec interpolation linéaire e
 
 ### Loi personnalisée
 
-La loi produit `P_in` à partir de `P_out`. Le résultat doit être fini, positif ou nul, et supérieur ou égal à `P_out`. Une valeur qui ne respecte pas ces règles invalide le calcul.
+L'expression arithmétique produit `P_in` à partir de la variable `Pout`, égale à `P_out`. Le résultat doit être fini, positif ou nul, et supérieur ou égal à `P_out`. Une division par zéro ou une valeur qui ne respecte pas ces règles invalide le calcul. Une expression comme `Pout / 0.85 + 0.2` représente un rendement de 85 % et une consommation fixe de 0,2 W.
 
 ## Ordre de calcul
 
