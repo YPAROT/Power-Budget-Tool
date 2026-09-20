@@ -34,6 +34,10 @@ Ces règles s'appliquent à l'ensemble du dossier `PowerBudgetTool-v2`.
 - Les tests de persistance vérifient au minimum l'aller-retour et le rejet d'une version inconnue.
 - Exécuter les tests concernés après chaque changement ; exécuter la suite complète avant de considérer une tâche terminée.
 - Ne pas affaiblir un test pour faire accepter une implémentation incorrecte.
+- Toute fenêtre ou panneau majeur doit rester accessible depuis un menu, même après fermeture.
+- Toute nouvelle interaction graphique doit être testable sur la plateforme Qt `offscreen` et ne doit pas détourner les gestes réservés aux ports, connexions ou composants.
+- Stocker les préférences de poste dans `QSettings`; ne jamais les ajouter au JSON du projet. Inversement, ne jamais placer un choix métier persistant uniquement dans `QSettings`.
+- Ne pas persister globalement un UUID actif, une sélection de projet ou une transformation de caméra.
 
 ## Limites de la première phase
 

@@ -2,7 +2,7 @@
 
 #include "application/project_service.h"
 
-#include <QDialog>
+#include <QMainWindow>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -11,20 +11,29 @@
 class QCheckBox;
 class QComboBox;
 class QGraphicsScene;
-class QGraphicsView;
+class QCloseEvent;
 class QLabel;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTimer;
+class QSplitter;
 
 namespace pbt::presentation {
 
-class PowerAnalysisWindow final : public QDialog {
+class NavigableGraphicsView;
+
+class PowerAnalysisWindow final : public QMainWindow {
 public:
   explicit PowerAnalysisWindow(application::ProjectService &,
                                QWidget *parent = nullptr);
   void refresh(std::optional<domain::ScenarioId> initialScenario = std::nullopt,
                std::optional<domain::ProfileId> initialProfile = std::nullopt);
+  void restoreUiState();
+  void saveUiState() const;
+  void resetUiState();
+
+protected:
+  void closeEvent(QCloseEvent *) override;
 
 private:
   void rebuildSelectors();
@@ -55,7 +64,8 @@ private:
   QCheckBox *outputMeasure_{};
   QCheckBox *lossMeasure_{};
   QGraphicsScene *chartScene_{};
-  QGraphicsView *chartView_{};
+  NavigableGraphicsView *chartView_{};
+  QSplitter *splitter_{};
   QLabel *violations_{};
   QLabel *trends_{};
   std::map<QTreeWidgetItem *, domain::PowerEntityKey> itemKeys_;
@@ -63,6 +73,7 @@ private:
   std::optional<domain::ProfileId> profile_;
   std::optional<domain::SnapshotId> snapshot_;
   bool rebuilding_{};
+  bool fitOnNextChart_{true};
   QTimer *calculationTimer_{};
   std::uint64_t calculationGeneration_{};
   std::vector<domain::ScenarioResult> scenarioResults_;

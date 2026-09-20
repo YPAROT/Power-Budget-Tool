@@ -1,5 +1,8 @@
 #include "presentation/main_window.h"
+#include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
+#include "presentation/scenario_editor_window.h"
+#include "presentation/ui_state.h"
 
 #include "domain/display_labels.h"
 #include "persistence/json_project_store.h"
@@ -9,7 +12,9 @@
 #include <QComboBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QGraphicsEllipseItem>
@@ -23,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -34,6 +40,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTableWidget>
 #include <QTimer>
 #include <QToolBar>
@@ -323,8 +330,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   service_.bootstrapProject().name = "Nouveau projet";
 
   scene_ = new QGraphicsScene(this);
-  view_ = new QGraphicsView(scene_, this);
+  view_ = new NavigableGraphicsView(
+      scene_, NavigableGraphicsView::Mode::Diagram, this);
+  view_->setObjectName("schematicView");
   view_->setRenderHint(QPainter::Antialiasing);
+  view_->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(view_, &QWidget::customContextMenuRequested, this,
+          [this](const QPoint &position) {
+            QMenu menu(this);
+            menu.addAction("Ajuster le schéma à la vue", this,
+                           [this] { fitDiagram(); });
+            menu.addAction("Zoom 100 %", this,
+                           [this] { resetDiagramZoom(); });
+            menu.exec(view_->mapToGlobal(position));
+          });
   setCentralWidget(view_);
   connect(scene_, &QGraphicsScene::selectionChanged, this,
           [this] { updateInspectorFromSelection(); });
@@ -332,34 +351,98 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   status_ = new QLabel(this);
   status_->setObjectName("calculationStatus");
   statusBar()->addWidget(status_);
+  zoomStatus_ = new QLabel("Zoom 100 %", this);
+  statusBar()->addPermanentWidget(zoomStatus_);
+  view_->setZoomChangedCallback([this](double percent) {
+    zoomStatus_->setText(QString("Zoom %1 %").arg(qRound(percent)));
+  });
 
   auto *fileMenu = menuBar()->addMenu("Fichier");
-  fileMenu->addAction("Ouvrir", QKeySequence::Open, this, [this] { open(); });
-  fileMenu->addAction("Sauvegarder", QKeySequence::Save, this,
-                      [this] { save(); });
+  auto *openAction = fileMenu->addAction(
+      style()->standardIcon(QStyle::SP_DialogOpenButton), "Ouvrir…",
+      QKeySequence::Open, this, [this] { open(); });
+  recentFilesMenu_ = fileMenu->addMenu("Fichiers récents");
+  recentFilesMenu_->setObjectName("recentFilesMenu");
+  auto *saveAction = fileMenu->addAction(
+      style()->standardIcon(QStyle::SP_DialogSaveButton), "Sauvegarder",
+      QKeySequence::Save, this, [this] { save(); });
+  fileMenu->addSeparator();
+  fileMenu->addAction("Quitter", QKeySequence::Quit, this, &QWidget::close);
   auto *editMenu = menuBar()->addMenu("Édition");
-  editMenu->addAction("Annuler", QKeySequence::Undo, this, [this] {
+  editMenu->addAction(style()->standardIcon(QStyle::SP_ArrowBack), "Annuler",
+                      QKeySequence::Undo, this, [this] {
     if (service_.undo())
-      refreshScene();
+      notifyProjectChanged();
   });
-  editMenu->addAction("Rétablir", QKeySequence::Redo, this, [this] {
+  editMenu->addAction(style()->standardIcon(QStyle::SP_ArrowForward),
+                      "Rétablir", QKeySequence::Redo, this, [this] {
     if (service_.redo())
-      refreshScene();
+      notifyProjectChanged();
   });
+  editMenu->addAction(style()->standardIcon(QStyle::SP_TrashIcon), "Supprimer",
+                      QKeySequence::Delete, this,
+                      [this] { deleteSelection(); });
+
+  auto *schematicMenu = menuBar()->addMenu("Schéma");
+  auto *sourceAction = schematicMenu->addAction("Ajouter une source", this,
+                                                 [this] { addSource(); });
+  auto *loadAction = schematicMenu->addAction("Ajouter une charge", this,
+                                               [this] { addLoad(); });
+  auto *linearAction = schematicMenu->addAction(
+      "Ajouter un CV linéaire", this, [this] { addLinear(); });
+  auto *dcDcAction = schematicMenu->addAction("Ajouter un DC/DC", this,
+                                               [this] { addDcDc(); });
+  auto *customAction = schematicMenu->addAction(
+      "Ajouter une loi personnalisée", this, [this] { addCustomLaw(); });
+  auto *containerAction = schematicMenu->addAction(
+      "Créer un conteneur", this, [this] { createContainer(); });
+  sourceAction->setIcon(QIcon(":/icons/resources/source.svg"));
+  loadAction->setIcon(QIcon(":/icons/resources/load.svg"));
+  linearAction->setIcon(QIcon(":/icons/resources/linear.svg"));
+  dcDcAction->setIcon(QIcon(":/icons/resources/dcdc.svg"));
+  customAction->setIcon(QIcon(":/icons/resources/custom-law.svg"));
+  containerAction->setIcon(QIcon(":/icons/resources/container.svg"));
+  schematicMenu->addSeparator();
+  schematicMenu->addAction("Recalculer", QKeySequence(Qt::Key_F5), this,
+                           [this] { calculate(); });
+
+  auto *viewMenu = menuBar()->addMenu("Affichage");
+  scenarioWindowAction_ = viewMenu->addAction("Éditeur de scénarios");
+  scenarioWindowAction_->setObjectName("showScenarioEditorAction");
+  scenarioWindowAction_->setCheckable(true);
+  analysisWindowAction_ = viewMenu->addAction("Analyse de puissance");
+  analysisWindowAction_->setObjectName("showPowerAnalysisAction");
+  analysisWindowAction_->setCheckable(true);
+  connect(scenarioWindowAction_, &QAction::triggered, this,
+          [this](bool shown) { shown ? openScenarioEditor()
+                                     : scenarioEditorWindow_->hide(); });
+  connect(analysisWindowAction_, &QAction::triggered, this, [this](bool shown) {
+    shown ? openPowerAnalysis() : powerAnalysisWindow_->hide();
+  });
+  viewMenu->addSeparator();
+  viewMenu->addAction("Ajuster le schéma à la vue", this,
+                      [this] { fitDiagram(); });
+  viewMenu->addAction("Zoom 100 %", this,
+                      [this] { resetDiagramZoom(); });
+  viewMenu->addSeparator();
+  viewMenu->addAction("Réinitialiser la disposition", this,
+                      [this] { resetUiState(); });
 
   auto *toolbar = addToolBar("Schéma");
-  toolbar->addAction("Source", this, [this] { addSource(); });
-  toolbar->addAction("Charge", this, [this] { addLoad(); });
-  toolbar->addAction("CV linéaire", this, [this] { addLinear(); });
-  toolbar->addAction("DC/DC", this, [this] { addDcDc(); });
-  toolbar->addAction("Loi personnalisée", this, [this] { addCustomLaw(); });
-  toolbar->addAction("Conteneur", this, [this] { createContainer(); });
+  toolbar->setObjectName("schematicToolbar");
+  toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  for (auto *action : {sourceAction, loadAction, linearAction, dcDcAction,
+                       customAction, containerAction})
+    toolbar->addAction(action);
   toolbar->addSeparator();
-  toolbar->addAction("Supprimer", QKeySequence::Delete, this,
-                     [this] { deleteSelection(); });
-  toolbar->addAction("Calculer", this, [this] { calculate(); });
+  toolbar->addAction(style()->standardIcon(QStyle::SP_TrashIcon), "Supprimer",
+                     this, [this] { deleteSelection(); });
+  Q_UNUSED(openAction);
+  Q_UNUSED(saveAction);
 
   auto *inspectorDock = new QDockWidget("Propriétés", this);
+  inspectorDock->setObjectName("propertiesDock");
+  managedDocks_.push_back(inspectorDock);
   auto *inspector = new QWidget(inspectorDock);
   auto *form = new QFormLayout(inspector);
   inspectorTitle_ = new QLabel("Aucun composant sélectionné", inspector);
@@ -378,7 +461,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   lawExpression_->setPlaceholderText("Pout / 0.9 + 0.2");
   efficiencyTable_->setHorizontalHeaderLabels({"Pout (W)", "Rendement (%)"});
   efficiencyTable_->horizontalHeader()->setSectionResizeMode(
-      QHeaderView::Stretch);
+      QHeaderView::Interactive);
+  efficiencyTable_->setColumnWidth(0, 120);
+  efficiencyTable_->setColumnWidth(1, 120);
   auto *efficiencyButtons = new QHBoxLayout;
   addEfficiencyPointButton_ = new QPushButton("Ajouter un point", inspector);
   removeEfficiencyPointButton_ = new QPushButton("Retirer", inspector);
@@ -409,6 +494,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           [this] { removeEfficiencyPoint(); });
 
   auto *modesDock = new QDockWidget("Modes", this);
+  modesDock->setObjectName("modesDock");
+  managedDocks_.push_back(modesDock);
   auto *modesWidget = new QWidget(modesDock);
   auto *modesLayout = new QVBoxLayout(modesWidget);
   modeSelector_ = new QComboBox(modesWidget);
@@ -421,9 +508,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   modeButtons->addWidget(deleteModeButton_);
   modeTable_ = new QTableWidget(0, 2, modesWidget);
   modeTable_->setHorizontalHeaderLabels({"Composant", "ON"});
-  modeTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  modeTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
   modeTable_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::ResizeToContents);
+      1, QHeaderView::Interactive);
+  modeTable_->setColumnWidth(0, 210);
+  modeTable_->setColumnWidth(1, 55);
   modesLayout->addWidget(modeSelector_);
   modesLayout->addLayout(modeButtons);
   modesLayout->addWidget(modeTable_);
@@ -450,100 +539,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             refreshScene();
           });
 
-  auto *scenariosDock = new QDockWidget("Scénarios", this);
-  auto *scenariosWidget = new QWidget(scenariosDock);
-  auto *scenariosLayout = new QVBoxLayout(scenariosWidget);
-  scenarioSelector_ = new QComboBox(scenariosWidget);
-  auto *scenarioButtons = new QHBoxLayout;
-  auto *createScenarioButton = new QPushButton("Créer", scenariosWidget);
-  renameScenarioButton_ = new QPushButton("Renommer", scenariosWidget);
-  deleteScenarioButton_ = new QPushButton("Supprimer", scenariosWidget);
-  scenarioButtons->addWidget(createScenarioButton);
-  scenarioButtons->addWidget(renameScenarioButton_);
-  scenarioButtons->addWidget(deleteScenarioButton_);
-  auto *marginRow = new QHBoxLayout;
-  marginRow->addWidget(new QLabel("Facteur de marge", scenariosWidget));
-  scenarioMargin_ = new QDoubleSpinBox(scenariosWidget);
-  scenarioMargin_->setRange(1.0, 100.0);
-  scenarioMargin_->setDecimals(3);
-  scenarioMargin_->setSingleStep(0.05);
-  marginRow->addWidget(scenarioMargin_);
-  scenarioTable_ = new QTableWidget(0, 2, scenariosWidget);
-  scenarioTable_->setObjectName("scenarioTimelineTable");
-  scenarioTable_->setHorizontalHeaderLabels(
-      {"Mode ou bloc", "Durée (s) / répétitions"});
-  scenarioTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-  scenarioTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-  scenarioTable_->horizontalHeader()->setSectionResizeMode(
-      0, QHeaderView::Stretch);
-  scenarioTable_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::ResizeToContents);
-  auto *segmentButtons = new QHBoxLayout;
-  auto *addSegmentButton = new QPushButton("Ajouter", scenariosWidget);
-  auto *removeSegmentButton = new QPushButton("Retirer", scenariosWidget);
-  auto *upSegmentButton = new QPushButton("Monter", scenariosWidget);
-  auto *downSegmentButton = new QPushButton("Descendre", scenariosWidget);
-  auto *repeatSegmentButton = new QPushButton("Répéter", scenariosWidget);
-  auto *dissolveRepeatButton = new QPushButton("Dissoudre", scenariosWidget);
-  for (auto *button :
-       {addSegmentButton, removeSegmentButton, upSegmentButton,
-        downSegmentButton, repeatSegmentButton, dissolveRepeatButton})
-    segmentButtons->addWidget(button);
-  scenarioResult_ = new QLabel(scenariosWidget);
-  scenarioResult_->setWordWrap(true);
-  timelineScene_ = new QGraphicsScene(this);
-  timelineView_ = new QGraphicsView(timelineScene_, scenariosWidget);
-  timelineView_->setInteractive(false);
-  timelineView_->setMinimumHeight(105);
-  timelineView_->setMaximumHeight(145);
-  timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  auto *analysisButton =
-      new QPushButton("Analyse de puissance…", scenariosWidget);
-  scenariosLayout->addWidget(scenarioSelector_);
-  scenariosLayout->addLayout(scenarioButtons);
-  scenariosLayout->addLayout(marginRow);
-  scenariosLayout->addWidget(scenarioTable_);
-  scenariosLayout->addLayout(segmentButtons);
-  scenariosLayout->addWidget(scenarioResult_);
-  scenariosLayout->addWidget(new QLabel("Chronologie", scenariosWidget));
-  scenariosLayout->addWidget(timelineView_);
-  scenariosLayout->addWidget(analysisButton);
-  scenariosDock->setWidget(scenariosWidget);
-  addDockWidget(Qt::LeftDockWidgetArea, scenariosDock);
-  tabifyDockWidget(modesDock, scenariosDock);
-  connect(scenarioSelector_, &QComboBox::currentIndexChanged, this,
-          [this](int index) { selectScenario(index); });
-  connect(createScenarioButton, &QPushButton::clicked, this,
-          [this] { createScenario(); });
-  connect(renameScenarioButton_, &QPushButton::clicked, this,
-          [this] { renameScenario(); });
-  connect(deleteScenarioButton_, &QPushButton::clicked, this,
-          [this] { deleteScenario(); });
-  connect(addSegmentButton, &QPushButton::clicked, this,
-          [this] { addScenarioSegment(); });
-  connect(removeSegmentButton, &QPushButton::clicked, this,
-          [this] { removeScenarioSegment(); });
-  connect(upSegmentButton, &QPushButton::clicked, this,
-          [this] { moveScenarioSegment(-1); });
-  connect(downSegmentButton, &QPushButton::clicked, this,
-          [this] { moveScenarioSegment(1); });
-  connect(repeatSegmentButton, &QPushButton::clicked, this,
-          [this] { createScenarioRepeatBlock(); });
-  connect(dissolveRepeatButton, &QPushButton::clicked, this,
-          [this] { dissolveScenarioRepeatBlock(); });
-  connect(analysisButton, &QPushButton::clicked, this,
-          [this] { openPowerAnalysis(); });
-  connect(scenarioMargin_, &QDoubleSpinBox::valueChanged, this,
-          [this](double value) {
-            if (!activeScenario_)
-              return;
-            auto result = service_.setScenarioMargin(*activeScenario_, value);
-            if (!result.accepted)
-              QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-            refreshScene();
-          });
-
   auto *profilesDock = new QDockWidget("Profils d'analyse", this);
+  profilesDock->setObjectName("profilesDock");
+  managedDocks_.push_back(profilesDock);
   auto *profilesWidget = new QWidget(profilesDock);
   auto *profilesLayout = new QVBoxLayout(profilesWidget);
   profileSelector_ = new QComboBox(profilesWidget);
@@ -566,17 +564,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                                             "P source max. (W)",
                                             "Pertes max. (W)"});
   profileTable_->horizontalHeader()->setSectionResizeMode(0,
-                                                          QHeaderView::Stretch);
+                                                          QHeaderView::Interactive);
   for (int column = 1; column < 4; ++column)
     profileTable_->horizontalHeader()->setSectionResizeMode(
-        column, QHeaderView::ResizeToContents);
+        column, QHeaderView::Interactive);
   containerProfileTable_ = new QTableWidget(0, 2, profilesWidget);
   containerProfileTable_->setHorizontalHeaderLabels(
       {"Conteneur", "Pertes max. (W)"});
   containerProfileTable_->horizontalHeader()->setSectionResizeMode(
-      0, QHeaderView::Stretch);
+      0, QHeaderView::Interactive);
   containerProfileTable_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::ResizeToContents);
+      1, QHeaderView::Interactive);
   profilesLayout->addWidget(profileSelector_);
   profilesLayout->addLayout(profileButtons);
   profilesLayout->addLayout(globalRow);
@@ -620,6 +618,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           updateGlobal);
 
   auto *containersDock = new QDockWidget("Conteneurs", this);
+  containersDock->setObjectName("containersDock");
+  managedDocks_.push_back(containersDock);
   auto *containersWidget = new QWidget(containersDock);
   auto *containersLayout = new QVBoxLayout(containersWidget);
   containerSelector_ = new QComboBox(containersWidget);
@@ -645,9 +645,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   containerMembers_ = new QTableWidget(0, 2, containersWidget);
   containerMembers_->setHorizontalHeaderLabels({"Composant", "Membre"});
   containerMembers_->horizontalHeader()->setSectionResizeMode(
-      0, QHeaderView::Stretch);
+      0, QHeaderView::Interactive);
   containerMembers_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::ResizeToContents);
+      1, QHeaderView::Interactive);
   auto *applyContainerButton = new QPushButton("Appliquer", containersWidget);
   containerResult_ = new QLabel(containersWidget);
   containerResult_->setWordWrap(true);
@@ -678,6 +678,30 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
               QMessageBox::warning(this, "Conteneur", firstDiagnostic(result));
             refreshScene();
           });
+  viewMenu->insertSeparator(scenarioWindowAction_);
+  for (auto *dock : managedDocks_)
+    viewMenu->insertAction(scenarioWindowAction_, dock->toggleViewAction());
+  inspectorDock->raise();
+
+  scenarioEditorWindow_ = new ScenarioEditorWindow(
+      service_, [this] { notifyProjectChanged(); },
+      [this](auto scenario, auto profile) {
+        openPowerAnalysis(scenario, profile);
+      },
+      [this] {
+        if (service_.undo())
+          notifyProjectChanged();
+      },
+      [this] {
+        if (service_.redo())
+          notifyProjectChanged();
+      },
+      this);
+  scenarioEditorWindow_->installEventFilter(this);
+  powerAnalysisWindow_ = new PowerAnalysisWindow(service_, this);
+  powerAnalysisWindow_->installEventFilter(this);
+  scenarioEditorWindow_->restoreUiState();
+  rebuildRecentFilesMenu();
   recalculationTimer_ = new QTimer(this);
   recalculationTimer_->setSingleShot(true);
   recalculationTimer_->setInterval(80);
@@ -689,6 +713,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   autosaveTimer_->setInterval(30000);
   connect(autosaveTimer_, &QTimer::timeout, this, [this] { autosave(); });
   autosaveTimer_->start();
+  restoreUiState();
   QTimer::singleShot(0, this, [this] { recoverAutosaveAtStartup(); });
 }
 
@@ -1029,14 +1054,12 @@ void MainWindow::startRecalculation() {
           });
   watcher->setFuture(QtConcurrent::run([project, mode, profile] {
     Calculator calculator;
-    return CalculationBundle{calculator.calculate(project, mode, profile),
-                             calculator.calculateScenarios(project, profile)};
+    return CalculationBundle{calculator.calculate(project, mode, profile)};
   }));
 }
 
 void MainWindow::renderScene(CalculationBundle bundle) {
   latestAnalysis_ = std::move(bundle.analysis);
-  latestScenarioResults_ = std::move(bundle.scenarios);
   const auto &result = *latestAnalysis_;
   globalLossEnabled_->setText("Puissance système max.");
   const QSignalBlocker sceneBlocker(scene_);
@@ -1353,10 +1376,10 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                        .arg(result.totalSourcePower.value)
                        .arg(result.globalLoss.value));
   rebuildModesPanel();
-  rebuildScenariosPanel();
-  rebuildTimeline();
   rebuildProfilesPanel();
   rebuildContainersPanel();
+  if (scenarioEditorWindow_)
+    scenarioEditorWindow_->refresh();
   if (powerAnalysisWindow_ && powerAnalysisWindow_->isVisible())
     powerAnalysisWindow_->refresh();
 }
@@ -1807,364 +1830,6 @@ void MainWindow::toggleComponent(const ComponentId &id) {
   refreshScene();
 }
 
-void MainWindow::rebuildScenariosPanel() {
-  const QSignalBlocker selectorBlocker(scenarioSelector_);
-  const QSignalBlocker marginBlocker(scenarioMargin_);
-  scenarioSelector_->clear();
-  int selectedIndex = -1;
-  for (const auto &[id, scenario] : service_.project().scenarios) {
-    scenarioSelector_->addItem(QString::fromStdString(scenario.name),
-                               QString::fromStdString(id.value()));
-    if (activeScenario_ && id == *activeScenario_)
-      selectedIndex = scenarioSelector_->count() - 1;
-  }
-  if (selectedIndex < 0)
-    activeScenario_.reset();
-  scenarioSelector_->setCurrentIndex(selectedIndex);
-  const bool enabled = activeScenario_.has_value();
-  renameScenarioButton_->setEnabled(enabled);
-  deleteScenarioButton_->setEnabled(enabled);
-  scenarioMargin_->setEnabled(enabled);
-  scenarioTable_->setEnabled(enabled);
-  scenarioTable_->setRowCount(0);
-  if (!enabled) {
-    scenarioResult_->setText(
-        "Créez un scénario pour construire une chronologie.");
-    return;
-  }
-  const auto &scenario = service_.project().scenarios.at(*activeScenario_);
-  scenarioMargin_->setValue(scenario.marginFactor);
-  for (std::size_t index = 0; index < scenario.timeline.size(); ++index) {
-    const auto row = scenarioTable_->rowCount();
-    scenarioTable_->insertRow(row);
-    if (const auto *block =
-            std::get_if<TimelineRepeatBlock>(&scenario.timeline[index])) {
-      auto *label = new QTableWidgetItem(
-          QString("Bloc répété — %1 segment(s)").arg(block->segments.size()));
-      label->setFlags(label->flags() & ~Qt::ItemIsEditable);
-      label->setBackground(QColor("#e8def8"));
-      scenarioTable_->setItem(row, 0, label);
-      auto *repetitions = new QSpinBox(scenarioTable_);
-      repetitions->setRange(1, 1000000);
-      repetitions->setPrefix("× ");
-      repetitions->setValue(static_cast<int>(block->repetitions));
-      scenarioTable_->setCellWidget(row, 1, repetitions);
-      const auto scenarioId = *activeScenario_;
-      connect(repetitions, &QSpinBox::editingFinished, this,
-              [this, scenarioId, index, repetitions] {
-                const auto result = service_.setScenarioRepeatCount(
-                    scenarioId, index,
-                    static_cast<std::size_t>(repetitions->value()));
-                if (!result.accepted)
-                  QMessageBox::warning(this, "Scénarios",
-                                       firstDiagnostic(result));
-                refreshScene();
-              });
-      continue;
-    }
-    const auto &segment = std::get<TimelineSegment>(scenario.timeline[index]);
-    auto *mode = new QComboBox(scenarioTable_);
-    int current = 0;
-    for (const auto &[modeId, value] : service_.project().modes) {
-      mode->addItem(QString::fromStdString(value.name),
-                    QString::fromStdString(modeId.value()));
-      if (modeId == segment.mode)
-        current = mode->count() - 1;
-    }
-    mode->setCurrentIndex(current);
-    auto *duration = new QDoubleSpinBox(scenarioTable_);
-    duration->setRange(0.001, 1.0e12);
-    duration->setDecimals(3);
-    duration->setValue(segment.duration.value);
-    scenarioTable_->setCellWidget(row, 0, mode);
-    scenarioTable_->setCellWidget(row, 1, duration);
-    const auto scenarioId = *activeScenario_;
-    connect(mode, &QComboBox::currentIndexChanged, this,
-            [this, scenarioId, index, mode, duration](int) {
-              auto id = ModeId{mode->currentData().toString().toStdString()};
-              auto result = service_.updateScenarioSegment(
-                  scenarioId, index, id, {duration->value()});
-              if (!result.accepted)
-                QMessageBox::warning(this, "Scénarios",
-                                     firstDiagnostic(result));
-              QTimer::singleShot(0, this, [this] { refreshScene(); });
-            });
-    connect(duration, &QDoubleSpinBox::editingFinished, this,
-            [this, scenarioId, index, mode, duration] {
-              auto id = ModeId{mode->currentData().toString().toStdString()};
-              auto result = service_.updateScenarioSegment(
-                  scenarioId, index, id, {duration->value()});
-              if (!result.accepted)
-                QMessageBox::warning(this, "Scénarios",
-                                     firstDiagnostic(result));
-              QTimer::singleShot(0, this, [this] { refreshScene(); });
-            });
-  }
-  const auto &results = latestScenarioResults_;
-  auto result = std::ranges::find_if(results, [&](const auto &value) {
-    return value.scenario == *activeScenario_;
-  });
-  if (result == results.end())
-    scenarioResult_->clear();
-  else
-    scenarioResult_->setText(
-        QString("Énergie nominale : %1 J\nAvec marge : %2 J\nStatut : %3")
-            .arg(result->nominalEnergyJ, 0, 'g', 8)
-            .arg(result->marginEnergyJ, 0, 'g', 8)
-            .arg(result->status == AnalysisStatus::Incomplete ? "Incomplet"
-                 : result->status == AnalysisStatus::Warning  ? "Warning"
-                                                              : "Valide"));
-}
-
-void MainWindow::rebuildTimeline() {
-  timelineScene_->clear();
-  if (!activeScenario_ ||
-      !service_.project().scenarios.contains(*activeScenario_)) {
-    timelineScene_->addText("Aucun scénario sélectionné");
-    timelineScene_->setSceneRect(0, 0, 320, 75);
-    return;
-  }
-  const auto &scenario = service_.project().scenarios.at(*activeScenario_);
-  const auto expanded = expandedTimeline(scenario);
-  double total = 0;
-  for (const auto &segment : expanded)
-    total += segment.duration.value;
-  const double scale = total > 0 ? std::max(1.0, 700.0 / total) : 1.0;
-  const auto &scenarioResults = latestScenarioResults_;
-  const auto calculated =
-      std::ranges::find_if(scenarioResults, [&](const auto &value) {
-        return value.scenario == *activeScenario_;
-      });
-  double x = 0;
-  std::size_t index = 0;
-  for (const auto &segment : expanded) {
-    const auto mode = service_.project().modes.find(segment.mode);
-    const QString modeName = mode == service_.project().modes.end()
-                                 ? "Mode absent"
-                                 : QString::fromStdString(mode->second.name);
-    ScenarioSegmentResult result;
-    result.mode = segment.mode;
-    result.duration = segment.duration;
-    result.analysis.status = AnalysisStatus::Incomplete;
-    if (calculated != scenarioResults.end() &&
-        index < calculated->segments.size())
-      result = calculated->segments[index];
-    const double width = std::max(70.0, segment.duration.value * scale);
-    QColor color("#b7cfea");
-    if (result.analysis.status == AnalysisStatus::Incomplete)
-      color = QColor("#ef9a9a");
-    else if (result.analysis.status == AnalysisStatus::Warning)
-      color = QColor("#ffe082");
-    const QString status =
-        result.analysis.status == AnalysisStatus::Incomplete ? "⛔ Incomplet"
-        : result.analysis.status == AnalysisStatus::Warning  ? "⚠ Warning"
-                                                             : "Valide";
-    const QString tooltip =
-        QString("%1\nDurée : %2 s\nPuissance système : %3 W\nÉnergie : %4 "
-                "J\nStatut : %5")
-            .arg(modeName)
-            .arg(segment.duration.value, 0, 'g', 8)
-            .arg(result.analysis.totalSourcePower.value, 0, 'g', 8)
-            .arg(result.energyJ, 0, 'g', 8)
-            .arg(status);
-    auto *block = timelineScene_->addRect(
-        x, 5, width, 55,
-        QPen(result.analysis.status == AnalysisStatus::Incomplete ? Qt::red
-             : result.analysis.status == AnalysisStatus::Warning
-                 ? Qt::darkYellow
-                 : Qt::darkBlue),
-        QBrush(color));
-    block->setToolTip(tooltip);
-    auto *text =
-        timelineScene_->addText(QString("%1\n%2 s — %3")
-                                    .arg(modeName)
-                                    .arg(segment.duration.value, 0, 'g', 6)
-                                    .arg(status));
-    text->setTextWidth(width - 8);
-    text->setPos(x + 4, 8);
-    text->setAcceptedMouseButtons(Qt::NoButton);
-    x += width;
-    ++index;
-  }
-  timelineScene_->setSceneRect(0, 0, std::max(x, 320.0), 70);
-}
-
-void MainWindow::openPowerAnalysis() {
-  if (!powerAnalysisWindow_)
-    powerAnalysisWindow_ = new PowerAnalysisWindow(service_, this);
-  powerAnalysisWindow_->refresh(activeScenario_, activeProfile_);
-  powerAnalysisWindow_->show();
-  powerAnalysisWindow_->raise();
-  powerAnalysisWindow_->activateWindow();
-}
-
-void MainWindow::selectScenario(int index) {
-  if (index < 0) {
-    activeScenario_.reset();
-    rebuildScenariosPanel();
-    rebuildTimeline();
-    return;
-  }
-  activeScenario_ =
-      ScenarioId{scenarioSelector_->itemData(index).toString().toStdString()};
-  rebuildScenariosPanel();
-  rebuildTimeline();
-}
-
-void MainWindow::createScenario() {
-  bool accepted = false;
-  auto name =
-      QInputDialog::getText(this, "Nouveau scénario", "Nom", QLineEdit::Normal,
-                            "Nouveau scénario", &accepted);
-  if (!accepted)
-    return;
-  auto id = newId<ScenarioTag>();
-  auto result = service_.createScenario(id, name.toStdString());
-  if (!result.accepted) {
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-    return;
-  }
-  activeScenario_ = id;
-  refreshScene();
-}
-
-void MainWindow::renameScenario() {
-  if (!activeScenario_)
-    return;
-  bool accepted = false;
-  auto name = QInputDialog::getText(
-      this, "Renommer le scénario", "Nom", QLineEdit::Normal,
-      QString::fromStdString(
-          service_.project().scenarios.at(*activeScenario_).name),
-      &accepted);
-  if (!accepted)
-    return;
-  auto result = service_.renameScenario(*activeScenario_, name.toStdString());
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  refreshScene();
-}
-
-void MainWindow::deleteScenario() {
-  if (!activeScenario_)
-    return;
-  if (QMessageBox::question(this, "Supprimer le scénario",
-                            "Supprimer ce scénario et sa chronologie ?") !=
-      QMessageBox::Yes)
-    return;
-  auto result = service_.deleteScenario(*activeScenario_);
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  else
-    activeScenario_.reset();
-  refreshScene();
-}
-
-void MainWindow::addScenarioSegment() {
-  if (!activeScenario_ || service_.project().modes.empty()) {
-    QMessageBox::information(
-        this, "Scénarios",
-        "Créez au moins un mode avant d'ajouter un segment.");
-    return;
-  }
-  QStringList names;
-  std::vector<ModeId> ids;
-  for (const auto &[id, mode] : service_.project().modes) {
-    ids.push_back(id);
-    names.push_back(QString::fromStdString(mode.name));
-  }
-  bool accepted = false;
-  auto name = QInputDialog::getItem(this, "Ajouter un segment", "Mode", names,
-                                    0, false, &accepted);
-  if (!accepted)
-    return;
-  auto duration =
-      QInputDialog::getDouble(this, "Ajouter un segment", "Durée (s)", 1.0,
-                              0.001, 1.0e12, 3, &accepted);
-  if (!accepted)
-    return;
-  auto index = names.indexOf(name);
-  auto result = service_.addScenarioSegment(
-      *activeScenario_, ids[static_cast<std::size_t>(index)], {duration});
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  refreshScene();
-}
-
-void MainWindow::removeScenarioSegment() {
-  if (!activeScenario_ || scenarioTable_->currentRow() < 0)
-    return;
-  auto result = service_.removeScenarioSegment(
-      *activeScenario_, static_cast<std::size_t>(scenarioTable_->currentRow()));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  refreshScene();
-}
-
-void MainWindow::moveScenarioSegment(int offset) {
-  if (!activeScenario_ || scenarioTable_->currentRow() < 0)
-    return;
-  const auto from = scenarioTable_->currentRow();
-  const auto to = from + offset;
-  if (to < 0 || to >= scenarioTable_->rowCount())
-    return;
-  auto result = service_.moveScenarioSegment(*activeScenario_,
-                                             static_cast<std::size_t>(from),
-                                             static_cast<std::size_t>(to));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  refreshScene();
-  scenarioTable_->selectRow(to);
-}
-
-void MainWindow::createScenarioRepeatBlock() {
-  if (!activeScenario_)
-    return;
-  auto rows = scenarioTable_->selectionModel()->selectedRows();
-  if (rows.empty())
-    return;
-  std::ranges::sort(rows, {},
-                    [](const QModelIndex &index) { return index.row(); });
-  const int first = rows.front().row();
-  const int last = rows.back().row();
-  if (last - first + 1 != rows.size()) {
-    QMessageBox::warning(this, "Scénarios",
-                         "Sélectionnez des segments consécutifs.");
-    return;
-  }
-  const auto &timeline =
-      service_.project().scenarios.at(*activeScenario_).timeline;
-  for (int row = first; row <= last; ++row)
-    if (!std::holds_alternative<TimelineSegment>(timeline[row])) {
-      QMessageBox::warning(
-          this, "Scénarios",
-          "Un bloc répété ne peut contenir un autre bloc répété.");
-      return;
-    }
-  bool accepted = false;
-  const int repetitions = QInputDialog::getInt(this, "Créer un bloc répété",
-                                               "Nombre de répétitions", 2, 1,
-                                               1000000, 1, &accepted);
-  if (!accepted)
-    return;
-  const auto result = service_.createScenarioRepeatBlock(
-      *activeScenario_, static_cast<std::size_t>(first),
-      static_cast<std::size_t>(rows.size()),
-      static_cast<std::size_t>(repetitions));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  refreshScene();
-}
-
-void MainWindow::dissolveScenarioRepeatBlock() {
-  if (!activeScenario_ || scenarioTable_->currentRow() < 0)
-    return;
-  const auto result = service_.dissolveScenarioRepeatBlock(
-      *activeScenario_, static_cast<std::size_t>(scenarioTable_->currentRow()));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Scénarios", firstDiagnostic(result));
-  refreshScene();
-}
 
 void MainWindow::rebuildProfilesPanel() {
   const QSignalBlocker selectorBlocker(profileSelector_);
@@ -2535,6 +2200,92 @@ void MainWindow::deleteContainer() {
 
 void MainWindow::calculate() { refreshScene(); }
 
+void MainWindow::notifyProjectChanged() {
+  refreshScene();
+  if (scenarioEditorWindow_)
+    scenarioEditorWindow_->refresh();
+  if (powerAnalysisWindow_ && powerAnalysisWindow_->isVisible())
+    powerAnalysisWindow_->refresh();
+}
+
+void MainWindow::openScenarioEditor() {
+  scenarioEditorWindow_->refresh();
+  scenarioEditorWindow_->show();
+  scenarioEditorWindow_->raise();
+  scenarioEditorWindow_->activateWindow();
+  scenarioWindowAction_->setChecked(true);
+}
+
+void MainWindow::openPowerAnalysis(std::optional<ScenarioId> scenario,
+                                   std::optional<ProfileId> profile) {
+  powerAnalysisWindow_->refresh(scenario, profile);
+  powerAnalysisWindow_->show();
+  powerAnalysisWindow_->raise();
+  powerAnalysisWindow_->activateWindow();
+  analysisWindowAction_->setChecked(true);
+}
+
+void MainWindow::fitDiagram() { view_->fitContent(); }
+void MainWindow::resetDiagramZoom() { view_->resetZoom(); }
+
+void MainWindow::rememberRecentFile(const QString &file) {
+  const QString normalized = QFileInfo(file).absoluteFilePath();
+  if (normalized.isEmpty())
+    return;
+  QSettings settings;
+  auto files = settings.value("recentProjects").toStringList();
+  files.removeAll(normalized);
+  files.prepend(normalized);
+  while (files.size() > 10)
+    files.removeLast();
+  settings.setValue("recentProjects", files);
+  settings.setValue("recentProject", normalized);
+  rebuildRecentFilesMenu();
+}
+
+void MainWindow::rebuildRecentFilesMenu() {
+  recentFilesMenu_->clear();
+  QSettings settings;
+  auto files = settings.value("recentProjects").toStringList();
+  const auto legacy = settings.value("recentProject").toString();
+  if (!legacy.isEmpty() && !files.contains(legacy))
+    files.prepend(legacy);
+  QStringList existing;
+  for (const auto &file : files) {
+    const QString normalized = QFileInfo(file).absoluteFilePath();
+    if (QFileInfo::exists(normalized) && !existing.contains(normalized))
+      existing.push_back(normalized);
+    if (existing.size() == 10)
+      break;
+  }
+  settings.setValue("recentProjects", existing);
+  for (int index = 0; index < existing.size(); ++index) {
+    const QFileInfo info(existing[index]);
+    const QString text = QString("&%1 %2 — %3")
+                             .arg(index + 1)
+                             .arg(info.fileName(), info.absolutePath());
+    recentFilesMenu_->addAction(text, this,
+                                [this, file = existing[index]] {
+                                  openRecent(file);
+                                });
+  }
+  if (!existing.isEmpty()) {
+    recentFilesMenu_->addSeparator();
+    recentFilesMenu_->addAction("Effacer la liste", this, [this] {
+      QSettings settings;
+      settings.remove("recentProjects");
+      settings.remove("recentProject");
+      rebuildRecentFilesMenu();
+    });
+  }
+  recentFilesMenu_->setEnabled(!existing.isEmpty());
+}
+
+void MainWindow::openRecent(const QString &file) {
+  autosave();
+  loadProjectFile(file, true);
+}
+
 void MainWindow::save() {
   if (currentFile_.isEmpty()) {
     currentFile_ = QFileDialog::getSaveFileName(this, "Sauvegarder", {},
@@ -2551,7 +2302,7 @@ void MainWindow::save() {
   persistence::JsonProjectStore::discardAutosave(currentFile_);
   service_.markSaved();
   lastAutosaveSerial_ = service_.changeSerial();
-  QSettings{}.setValue("recentProject", currentFile_);
+  rememberRecentFile(currentFile_);
   setWindowTitle("Power Budget Tool V2");
   statusBar()->showMessage("Projet sauvegardé", 3000);
 }
@@ -2563,6 +2314,79 @@ void MainWindow::open() {
   if (file.isEmpty())
     return;
   loadProjectFile(file, true);
+}
+
+void MainWindow::saveUiState() {
+  QSettings settings;
+  settings.setValue("ui/layout/v1/main/geometry", saveGeometry());
+  settings.setValue("ui/layout/v1/main/state", saveState(1));
+  settings.setValue("ui/layout/v1/scenarios/visible",
+                    scenarioEditorWindow_->isVisible());
+  settings.setValue("ui/layout/v1/analysis/visible",
+                    powerAnalysisWindow_->isVisible());
+  settings.setValue("ui/layout/v1/main/modesHeader",
+                    modeTable_->horizontalHeader()->saveState());
+  settings.setValue("ui/layout/v1/main/efficiencyHeader",
+                    efficiencyTable_->horizontalHeader()->saveState());
+  settings.setValue("ui/layout/v1/main/profileHeader",
+                    profileTable_->horizontalHeader()->saveState());
+  settings.setValue("ui/layout/v1/main/containerProfileHeader",
+                    containerProfileTable_->horizontalHeader()->saveState());
+  settings.setValue("ui/layout/v1/main/containerMembersHeader",
+                    containerMembers_->horizontalHeader()->saveState());
+  scenarioEditorWindow_->saveUiState();
+  powerAnalysisWindow_->saveUiState();
+}
+
+void MainWindow::restoreUiState() {
+  QSettings settings;
+  if (const auto geometry = settings.value("ui/layout/v1/main/geometry").toByteArray();
+      !geometry.isEmpty())
+    restoreGeometry(geometry);
+  ensureWindowOnAvailableScreen(this);
+  if (const auto state = settings.value("ui/layout/v1/main/state").toByteArray();
+      !state.isEmpty())
+    restoreState(state, 1);
+  const auto restoreHeader = [&settings](QTableWidget *table,
+                                          const QString &key) {
+    const auto state = settings.value(key).toByteArray();
+    if (!state.isEmpty())
+      table->horizontalHeader()->restoreState(state);
+  };
+  restoreHeader(modeTable_, "ui/layout/v1/main/modesHeader");
+  restoreHeader(efficiencyTable_, "ui/layout/v1/main/efficiencyHeader");
+  restoreHeader(profileTable_, "ui/layout/v1/main/profileHeader");
+  restoreHeader(containerProfileTable_,
+                "ui/layout/v1/main/containerProfileHeader");
+  restoreHeader(containerMembers_,
+                "ui/layout/v1/main/containerMembersHeader");
+  powerAnalysisWindow_->restoreUiState();
+  if (settings.value("ui/layout/v1/scenarios/visible", false).toBool())
+    openScenarioEditor();
+  if (settings.value("ui/layout/v1/analysis/visible", false).toBool())
+    openPowerAnalysis();
+}
+
+void MainWindow::resetUiState() {
+  QSettings settings;
+  settings.remove("ui/layout/v1");
+  showNormal();
+  resize(1200, 720);
+  for (auto *dock : managedDocks_)
+    dock->show();
+  addDockWidget(Qt::LeftDockWidgetArea, managedDocks_[1]);
+  addDockWidget(Qt::RightDockWidgetArea, managedDocks_[0]);
+  addDockWidget(Qt::RightDockWidgetArea, managedDocks_[2]);
+  addDockWidget(Qt::RightDockWidgetArea, managedDocks_[3]);
+  tabifyDockWidget(managedDocks_[0], managedDocks_[2]);
+  tabifyDockWidget(managedDocks_[0], managedDocks_[3]);
+  managedDocks_[0]->raise();
+  scenarioEditorWindow_->resetUiState();
+  powerAnalysisWindow_->resetUiState();
+  scenarioEditorWindow_->hide();
+  powerAnalysisWindow_->hide();
+  scenarioWindowAction_->setChecked(false);
+  analysisWindowAction_->setChecked(false);
 }
 
 void MainWindow::autosave() {
@@ -2608,15 +2432,16 @@ bool MainWindow::loadProjectFile(const QString &file, bool offerRecovery) {
   service_.replaceProject(std::move(*result.project), recovered);
   currentFile_ = file;
   lastAutosaveSerial_ = recovered ? 0 : service_.changeSerial();
-  QSettings{}.setValue("recentProject", file);
+  rememberRecentFile(file);
   inspectedComponent_.reset();
   inspectedRail_.reset();
   selectedConnection_.reset();
   selectedRail_.reset();
   activeMode_.reset();
-  activeScenario_.reset();
   activeProfile_.reset();
   activeContainer_.reset();
+  view_->resetZoom();
+  scenarioEditorWindow_->refresh();
   refreshScene();
   if (recovered)
     statusBar()->showMessage(
@@ -2625,14 +2450,30 @@ bool MainWindow::loadProjectFile(const QString &file, bool offerRecovery) {
 }
 
 void MainWindow::recoverAutosaveAtStartup() {
-  const auto file = QSettings{}.value("recentProject").toString();
+  QSettings settings;
+  QString file = settings.value("recentProject").toString();
+  if (file.isEmpty())
+    file = settings.value("recentProjects").toStringList().value(0);
   if (!file.isEmpty() && persistence::JsonProjectStore::hasAutosave(file))
     loadProjectFile(file, true);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
   autosave();
+  saveUiState();
   QMainWindow::closeEvent(event);
+}
+
+bool MainWindow::eventFilter(QObject *object, QEvent *event) {
+  if (object == scenarioEditorWindow_)
+    scenarioWindowAction_->setChecked(event->type() == QEvent::Show ||
+                                      (event->type() != QEvent::Hide &&
+                                       scenarioEditorWindow_->isVisible()));
+  if (object == powerAnalysisWindow_)
+    analysisWindowAction_->setChecked(event->type() == QEvent::Show ||
+                                      (event->type() != QEvent::Hide &&
+                                       powerAnalysisWindow_->isVisible()));
+  return QMainWindow::eventFilter(object, event);
 }
 
 } // namespace pbt::presentation

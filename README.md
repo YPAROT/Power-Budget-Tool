@@ -75,7 +75,13 @@ PowerBudgetTool-v2/
 
 ## État du projet
 
-Étape actuelle : cœur métier, persistance JSON versionnée et premier éditeur interactif.
+Étape actuelle : cœur métier, persistance JSON versionnée et espace de travail graphique multi-fenêtres.
+
+L'espace de travail sépare désormais le schéma, l'éditeur de scénarios et l'analyse de puissance. Les deux fenêtres spécialisées sont non modales, redimensionnables et maximisables. Le menu `Affichage` permet de rouvrir chaque dock ou fenêtre et de rétablir la disposition par défaut. Les géométries, séparateurs et largeurs de colonnes sont restaurés entre les sessions sans être enregistrés dans le projet.
+
+La molette zoome le schéma autour du pointeur sur les deux axes. Le bouton central ou `Espace + glissement gauche` déplace la vue. Les timelines utilisent les mêmes gestes, mais leur zoom est exclusivement horizontal ; un double-clic réaffiche toute la durée. `Maj + molette` déplace horizontalement une timeline.
+
+Le menu `Fichier > Fichiers récents` conserve jusqu'à dix projets valides. Une ouverture récente passe par le même autosave et la même proposition de récupération qu'une ouverture classique.
 
 L'éditeur permet actuellement d'ajouter une source, une charge, un convertisseur linéaire, un DC/DC à courbe de rendement et un composant à loi personnalisée, de les raccorder directement par leurs ports, de calculer le budget et d'afficher Pin, Pout, pertes et états. L'inspecteur du DC/DC permet d'éditer tous les points puissance/rendement. La loi personnalisée exprime `Pin` à partir de `Pout` avec des nombres, les quatre opérations et des parenthèses, sans moteur de script. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
 
@@ -110,6 +116,20 @@ cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+Sous Windows avec l'installation Qt de développement prévue, les presets permettent également :
+
+```sh
+cmake --preset windows-qt-mingw-debug
+cmake --build --preset windows-qt-mingw-debug
+ctest --preset windows-qt-mingw-debug
+
+cmake --preset windows-qt-mingw-release
+cmake --build --preset windows-qt-mingw-release
+cpack --preset windows-qt-mingw-release
+```
+
+Le paquet ZIP Release contient l'exécutable et les bibliothèques Qt nécessaires grâce au script de déploiement généré par Qt/CMake.
 
 ## Documents de référence
 

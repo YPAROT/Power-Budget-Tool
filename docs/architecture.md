@@ -58,6 +58,10 @@ Les gestes utilisateur sont convertis en commandes applicatives. La scène se ra
 
 Les widgets structurants portent un nom d'objet Qt stable réservé aux tests. Les tests de présentation utilisent la plateforme `offscreen`, attendent les résultats asynchrones et vérifient le comportement observable sans accéder aux membres privés ni déplacer de règle métier dans l'interface.
 
+La présentation est composée de trois fenêtres partageant une même instance de `ProjectService` : la fenêtre principale pour le schéma et les modes, l'éditeur de scénarios et la fenêtre d'analyse de puissance. Les fenêtres auxiliaires sont uniques et non modales. Une modification passe toujours par la couche application, puis déclenche le rafraîchissement des vues concernées. Chaque vue asynchrone possède sa propre génération de calcul afin d'ignorer un résultat obsolète.
+
+Les préférences de poste — géométries, docks, séparateurs et largeurs de colonnes — sont stockées par `QSettings`. Elles ne font pas partie du projet et ne peuvent contenir d'identifiant métier sélectionné. Les transformations de caméra restent des états de session propres au document affiché.
+
 ### Application exécutable
 
 `src/app` contient uniquement le point d'entrée, la construction des dépendances, la configuration et la fenêtre principale. Il n'héberge aucune règle électrique.

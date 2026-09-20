@@ -19,8 +19,24 @@
         "CMAKE_CXX_COMPILER": "C:/Qt/Tools/mingw1310_64/bin/g++.exe",
         "CMAKE_MAKE_PROGRAM": "C:/Qt/Tools/Ninja/ninja.exe"
       }
+    },
+    {
+      "name": "windows-qt-mingw-release",
+      "displayName": "Windows - Qt 6.10.1 MinGW 64-bit (Release)",
+      "inherits": "default",
+      "environment": { "PATH": "C:/Qt/Tools/mingw1310_64/bin;C:/Qt/Tools/Ninja;C:/Qt/Tools/CMake_64/bin;C:/Qt/6.10.1/mingw_64/bin;$penv{PATH}" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "C:/Qt/6.10.1/mingw_64",
+        "CMAKE_CXX_COMPILER": "C:/Qt/Tools/mingw1310_64/bin/g++.exe",
+        "CMAKE_MAKE_PROGRAM": "C:/Qt/Tools/Ninja/ninja.exe"
+      }
     }
   ],
-  "buildPresets": [{ "name": "windows-qt-mingw-debug", "configurePreset": "windows-qt-mingw-debug" }],
-  "testPresets": [{ "name": "windows-qt-mingw-debug", "configurePreset": "windows-qt-mingw-debug", "output": { "outputOnFailure": true } }]
+  "buildPresets": [
+    { "name": "windows-qt-mingw-debug", "configurePreset": "windows-qt-mingw-debug" },
+    { "name": "windows-qt-mingw-release", "configurePreset": "windows-qt-mingw-release" }
+  ],
+  "testPresets": [{ "name": "windows-qt-mingw-debug", "configurePreset": "windows-qt-mingw-debug", "output": { "outputOnFailure": true } }],
+  "packagePresets": [{ "name": "windows-qt-mingw-release", "configurePreset": "windows-qt-mingw-release", "generators": ["ZIP"] }]
 }

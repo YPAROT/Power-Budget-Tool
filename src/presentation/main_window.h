@@ -3,18 +3,20 @@
 #include "application/project_service.h"
 
 #include <QMainWindow>
+#include <QList>
 
 #include <cstdint>
 #include <optional>
-#include <vector>
 
 class QCheckBox;
+class QAction;
 class QComboBox;
+class QDockWidget;
 class QDoubleSpinBox;
 class QGraphicsScene;
-class QGraphicsView;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPushButton;
 class QTableWidget;
 class QTableWidgetItem;
@@ -24,7 +26,9 @@ class QCloseEvent;
 
 namespace pbt::presentation {
 
+class NavigableGraphicsView;
 class PowerAnalysisWindow;
+class ScenarioEditorWindow;
 
 class MainWindow : public QMainWindow {
 public:
@@ -32,11 +36,11 @@ public:
 
 protected:
   void closeEvent(QCloseEvent *) override;
+  bool eventFilter(QObject *, QEvent *) override;
 
 private:
   struct CalculationBundle {
     domain::AnalysisResult analysis;
-    std::vector<domain::ScenarioResult> scenarios;
   };
   void addSource();
   void addLoad();
@@ -59,6 +63,9 @@ private:
   void calculate();
   void save();
   void open();
+  void openRecent(const QString &);
+  void rebuildRecentFilesMenu();
+  void rememberRecentFile(const QString &);
   void autosave();
   void recoverAutosaveAtStartup();
   bool loadProjectFile(const QString &, bool offerRecovery);
@@ -76,18 +83,15 @@ private:
   void renameMode();
   void deleteMode();
   void toggleComponent(const domain::ComponentId &);
-  void rebuildScenariosPanel();
-  void rebuildTimeline();
-  void openPowerAnalysis();
-  void selectScenario(int index);
-  void createScenario();
-  void renameScenario();
-  void deleteScenario();
-  void addScenarioSegment();
-  void removeScenarioSegment();
-  void moveScenarioSegment(int offset);
-  void createScenarioRepeatBlock();
-  void dissolveScenarioRepeatBlock();
+  void openScenarioEditor();
+  void openPowerAnalysis(std::optional<domain::ScenarioId> = std::nullopt,
+                         std::optional<domain::ProfileId> = std::nullopt);
+  void notifyProjectChanged();
+  void restoreUiState();
+  void saveUiState();
+  void resetUiState();
+  void fitDiagram();
+  void resetDiagramZoom();
   void rebuildProfilesPanel();
   void selectProfile(int index);
   void createProfile();
@@ -103,8 +107,9 @@ private:
 
   application::ProjectService service_;
   QGraphicsScene *scene_{};
-  QGraphicsView *view_{};
+  NavigableGraphicsView *view_{};
   QLabel *status_{};
+  QLabel *zoomStatus_{};
   QLabel *inspectorTitle_{};
   QLineEdit *nameEdit_{};
   QCheckBox *enabledEdit_{};
@@ -123,15 +128,12 @@ private:
   QTableWidget *modeTable_{};
   QPushButton *renameModeButton_{};
   QPushButton *deleteModeButton_{};
-  QComboBox *scenarioSelector_{};
-  QDoubleSpinBox *scenarioMargin_{};
-  QTableWidget *scenarioTable_{};
-  QLabel *scenarioResult_{};
-  QGraphicsScene *timelineScene_{};
-  QGraphicsView *timelineView_{};
+  ScenarioEditorWindow *scenarioEditorWindow_{};
   PowerAnalysisWindow *powerAnalysisWindow_{};
-  QPushButton *renameScenarioButton_{};
-  QPushButton *deleteScenarioButton_{};
+  QMenu *recentFilesMenu_{};
+  QAction *scenarioWindowAction_{};
+  QAction *analysisWindowAction_{};
+  QList<QDockWidget *> managedDocks_;
   QComboBox *profileSelector_{};
   QTableWidget *profileTable_{};
   QTableWidget *containerProfileTable_{};
@@ -150,7 +152,6 @@ private:
   std::optional<domain::ComponentId> inspectedComponent_;
   std::optional<domain::RailId> inspectedRail_;
   std::optional<domain::ModeId> activeMode_;
-  std::optional<domain::ScenarioId> activeScenario_;
   std::optional<domain::ProfileId> activeProfile_;
   std::optional<domain::ContainerId> activeContainer_;
   std::optional<domain::ConnectionId> selectedConnection_;
@@ -160,7 +161,6 @@ private:
   QTimer *recalculationTimer_{};
   std::uint64_t calculationGeneration_{};
   std::optional<domain::AnalysisResult> latestAnalysis_;
-  std::vector<domain::ScenarioResult> latestScenarioResults_;
   std::uint64_t lastAutosaveSerial_{};
   int placementIndex_{};
 };

@@ -1,0 +1,182 @@
+#include "presentation/navigable_graphics_view.h"
+
+#include <QApplication>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QScrollBar>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace pbt::presentation {
+
+NavigableGraphicsView::NavigableGraphicsView(QGraphicsScene *scene, Mode mode,
+                                             QWidget *parent)
+    : QGraphicsView(scene, parent), mode_(mode) {
+  setTransformationAnchor(NoAnchor);
+  setResizeAnchor(NoAnchor);
+  setFocusPolicy(Qt::StrongFocus);
+  setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+}
+
+void NavigableGraphicsView::resetZoom() {
+  resetTransform();
+  zoom_ = 1.0;
+  if (zoomChanged_)
+    zoomChanged_(zoomPercent());
+}
+
+void NavigableGraphicsView::fitContent() {
+  if (!scene() || scene()->items().empty()) {
+    resetZoom();
+    return;
+  }
+  const auto bounds = scene()->itemsBoundingRect().adjusted(-20, -20, 20, 20);
+  resetTransform();
+  if (mode_ == Mode::Diagram) {
+    const double horizontal = std::max(1, viewport()->width() - 4) /
+                              std::max(1.0, bounds.width());
+    const double vertical = std::max(1, viewport()->height() - 4) /
+                            std::max(1.0, bounds.height());
+    zoom_ = std::clamp(std::min(horizontal, vertical), 0.10, 4.0);
+    scale(zoom_, zoom_);
+    centerOn(bounds.center());
+  } else {
+    const double available = std::max(1, viewport()->width() - 4);
+    zoom_ = std::clamp(available / std::max(1.0, bounds.width()), 0.05, 16.0);
+    scale(zoom_, 1.0);
+    centerOn(bounds.center().x(), bounds.center().y());
+  }
+  if (zoomChanged_)
+    zoomChanged_(zoomPercent());
+}
+
+double NavigableGraphicsView::zoomPercent() const { return zoom_ * 100.0; }
+
+void NavigableGraphicsView::setZoomChangedCallback(
+    std::function<void(double)> callback) {
+  zoomChanged_ = std::move(callback);
+  if (zoomChanged_)
+    zoomChanged_(zoomPercent());
+}
+
+void NavigableGraphicsView::wheelEvent(QWheelEvent *event) {
+  const QPoint delta = event->pixelDelta().isNull() ? event->angleDelta()
+                                                     : event->pixelDelta() * 8;
+  if (event->modifiers().testFlag(Qt::ShiftModifier)) {
+    horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.y());
+    event->accept();
+    return;
+  }
+  const double steps = delta.y() / 120.0;
+  if (std::abs(steps) < 0.01) {
+    QGraphicsView::wheelEvent(event);
+    return;
+  }
+  applyZoom(std::pow(1.15, steps), event->position());
+  event->accept();
+}
+
+void NavigableGraphicsView::applyZoom(double factor,
+                                      const QPointF &viewportAnchor) {
+  const double minimum = mode_ == Mode::Diagram ? 0.10 : 0.05;
+  const double maximum = mode_ == Mode::Diagram ? 4.0 : 16.0;
+  const double target = std::clamp(zoom_ * factor, minimum, maximum);
+  factor = target / zoom_;
+  if (std::abs(factor - 1.0) < 1e-9)
+    return;
+  const QPointF before = mapToScene(viewportAnchor.toPoint());
+  scale(factor, mode_ == Mode::Diagram ? factor : 1.0);
+  zoom_ = target;
+  if (zoomChanged_)
+    zoomChanged_(zoomPercent());
+  const QPointF after = mapToScene(viewportAnchor.toPoint());
+  const QPointF movement = before - after;
+  horizontalScrollBar()->setValue(horizontalScrollBar()->value() +
+                                  qRound(movement.x() * transform().m11()));
+  if (mode_ == Mode::Diagram)
+    verticalScrollBar()->setValue(verticalScrollBar()->value() +
+                                  qRound(movement.y() * transform().m22()));
+}
+
+void NavigableGraphicsView::beginPan(const QPoint &position) {
+  panning_ = true;
+  panStart_ = position;
+  viewport()->setCursor(Qt::ClosedHandCursor);
+}
+
+void NavigableGraphicsView::panTo(const QPoint &position) {
+  const QPoint delta = position - panStart_;
+  panStart_ = position;
+  horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
+  if (mode_ == Mode::Diagram)
+    verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+}
+
+void NavigableGraphicsView::endPan() {
+  panning_ = false;
+  viewport()->unsetCursor();
+}
+
+void NavigableGraphicsView::mousePressEvent(QMouseEvent *event) {
+  if (event->button() == Qt::MiddleButton ||
+      (event->button() == Qt::LeftButton && spacePressed_)) {
+    beginPan(event->position().toPoint());
+    event->accept();
+    return;
+  }
+  QGraphicsView::mousePressEvent(event);
+}
+
+void NavigableGraphicsView::mouseMoveEvent(QMouseEvent *event) {
+  if (panning_) {
+    panTo(event->position().toPoint());
+    event->accept();
+    return;
+  }
+  QGraphicsView::mouseMoveEvent(event);
+}
+
+void NavigableGraphicsView::mouseReleaseEvent(QMouseEvent *event) {
+  if (panning_ && (event->button() == Qt::MiddleButton ||
+                   event->button() == Qt::LeftButton)) {
+    endPan();
+    event->accept();
+    return;
+  }
+  QGraphicsView::mouseReleaseEvent(event);
+}
+
+void NavigableGraphicsView::mouseDoubleClickEvent(QMouseEvent *event) {
+  if (mode_ == Mode::HorizontalTimeline && event->button() == Qt::LeftButton) {
+    fitContent();
+    event->accept();
+    return;
+  }
+  QGraphicsView::mouseDoubleClickEvent(event);
+}
+
+void NavigableGraphicsView::keyPressEvent(QKeyEvent *event) {
+  if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+    spacePressed_ = true;
+    viewport()->setCursor(Qt::OpenHandCursor);
+    event->accept();
+    return;
+  }
+  QGraphicsView::keyPressEvent(event);
+}
+
+void NavigableGraphicsView::keyReleaseEvent(QKeyEvent *event) {
+  if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+    spacePressed_ = false;
+    if (!panning_)
+      viewport()->unsetCursor();
+    event->accept();
+    return;
+  }
+  QGraphicsView::keyReleaseEvent(event);
+}
+
+} // namespace pbt::presentation

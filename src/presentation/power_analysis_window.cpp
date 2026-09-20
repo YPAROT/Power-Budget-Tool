@@ -1,8 +1,11 @@
 #include "presentation/power_analysis_window.h"
 #include "domain/display_labels.h"
 #include "persistence/xlsx_exporter.h"
+#include "presentation/navigable_graphics_view.h"
+#include "presentation/ui_state.h"
 
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
@@ -18,12 +21,15 @@
 #include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
+#include <QSplitter>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -98,11 +104,15 @@ QIcon colorIcon(RgbColor color) {
 
 PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
                                          QWidget *parent)
-    : QDialog(parent), service_(service) {
+    : QMainWindow(parent), service_(service) {
+  setWindowFlag(Qt::Window, true);
+  setObjectName("powerAnalysisWindow");
   setWindowTitle("Analyse de puissance");
-  setAttribute(Qt::WA_DeleteOnClose, false);
+  setAttribute(Qt::WA_QuitOnClose, false);
   resize(1250, 760);
-  auto *root = new QVBoxLayout(this);
+  auto *central = new QWidget(this);
+  auto *root = new QVBoxLayout(central);
+  setCentralWidget(central);
   auto *selectors = new QHBoxLayout;
   scenarioSelector_ = new QComboBox(this);
   scenarioSelector_->setObjectName("analysisScenarioSelector");
@@ -122,9 +132,11 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   selectors->addWidget(deleteSnapshotButton);
   selectors->addWidget(exportButton);
   root->addLayout(selectors);
-  auto *body = new QHBoxLayout;
-  auto *choices = new QVBoxLayout;
-  entityTree_ = new QTreeWidget(this);
+  splitter_ = new QSplitter(Qt::Horizontal, central);
+  splitter_->setObjectName("analysisSplitter");
+  auto *choicesPanel = new QWidget(splitter_);
+  auto *choices = new QVBoxLayout(choicesPanel);
+  entityTree_ = new QTreeWidget(choicesPanel);
   entityTree_->setObjectName("analysisEntityTree");
   entityTree_->setColumnCount(2);
   entityTree_->setHeaderLabels({"Objet", "Couleur"});
@@ -146,18 +158,25 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   measureLayout->addWidget(lossMeasure_);
   choices->addWidget(measures);
   chartScene_ = new QGraphicsScene(this);
-  chartView_ = new QGraphicsView(chartScene_, this);
+  chartView_ = new NavigableGraphicsView(
+      chartScene_, NavigableGraphicsView::Mode::HorizontalTimeline, this);
   chartView_->setObjectName("powerChartView");
   chartView_->setRenderHint(QPainter::Antialiasing);
-  body->addLayout(choices);
-  body->addWidget(chartView_, 1);
-  root->addLayout(body, 1);
+  splitter_->addWidget(choicesPanel);
+  splitter_->addWidget(chartView_);
+  splitter_->setStretchFactor(0, 0);
+  splitter_->setStretchFactor(1, 1);
+  splitter_->setSizes({330, 900});
+  root->addWidget(splitter_, 1);
   violations_ = new QLabel(this);
   violations_->setWordWrap(true);
   root->addWidget(violations_);
   trends_ = new QLabel(this);
   trends_->setWordWrap(true);
   root->addWidget(trends_);
+  auto *viewMenu = menuBar()->addMenu("Affichage");
+  viewMenu->addAction("Afficher toute la durée", chartView_,
+                      &NavigableGraphicsView::fitContent);
   connect(
       scenarioSelector_, &QComboBox::currentIndexChanged, this, [this](int i) {
         if (rebuilding_)
@@ -167,6 +186,7 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
                 ? std::nullopt
                 : std::optional<ScenarioId>{ScenarioId{
                       scenarioSelector_->itemData(i).toString().toStdString()}};
+        fitOnNextChart_ = true;
         rebuildEntities();
         rebuildMeasures();
         rebuildChart();
@@ -639,6 +659,10 @@ void PowerAnalysisWindow::rebuildChart() {
                            ? "Aucun dépassement de seuil."
                            : "Dépassements :\n• " + warnings.join("\n• "));
   chartScene_->setSceneRect(0, 0, left + width + 300, bottom + 45);
+  if (fitOnNextChart_) {
+    chartView_->fitContent();
+    fitOnNextChart_ = false;
+  }
 }
 
 void PowerAnalysisWindow::exportXlsx() {
@@ -823,6 +847,42 @@ void PowerAnalysisWindow::deleteSnapshot() {
   snapshot_.reset();
   rebuildSelectors();
   rebuildTrends();
+}
+
+void PowerAnalysisWindow::restoreUiState() {
+  QSettings settings;
+  if (const auto geometry = settings.value("ui/layout/v1/analysis/geometry").toByteArray();
+      !geometry.isEmpty())
+    restoreGeometry(geometry);
+  ensureWindowOnAvailableScreen(this);
+  if (const auto header = settings.value("ui/layout/v1/analysis/entityHeader").toByteArray();
+      !header.isEmpty())
+    entityTree_->header()->restoreState(header);
+  if (const auto splitter = settings.value("ui/layout/v1/analysis/splitter").toByteArray();
+      !splitter.isEmpty())
+    splitter_->restoreState(splitter);
+}
+
+void PowerAnalysisWindow::saveUiState() const {
+  QSettings settings;
+  settings.setValue("ui/layout/v1/analysis/geometry", saveGeometry());
+  settings.setValue("ui/layout/v1/analysis/entityHeader",
+                    entityTree_->header()->saveState());
+  settings.setValue("ui/layout/v1/analysis/splitter", splitter_->saveState());
+}
+
+void PowerAnalysisWindow::resetUiState() {
+  resize(1250, 760);
+  entityTree_->setColumnWidth(0, 230);
+  entityTree_->setColumnWidth(1, 70);
+  splitter_->setSizes({330, 900});
+  chartView_->fitContent();
+}
+
+void PowerAnalysisWindow::closeEvent(QCloseEvent *event) {
+  saveUiState();
+  hide();
+  event->ignore();
 }
 
 } // namespace pbt::presentation

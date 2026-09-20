@@ -23,3 +23,4 @@ Décisions initiales :
 - [0013 — Recalcul asynchrone et résultats obsolètes](0013-recalcul-asynchrone.md)
 - [0014 — Blocs répétés locaux dans les scénarios](0014-blocs-repetes.md)
 - [0015 — Expression sûre pour les lois personnalisées](0015-loi-personnalisee-sure.md)
+- [0016 — Espace de travail multi-fenêtres et navigation graphique](0016-espace-travail-multi-fenetres.md)

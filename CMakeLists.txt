@@ -14,11 +14,34 @@ target_link_libraries(pbt_application PUBLIC pbt_domain)
 add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/xlsx_exporter.cpp)
 target_include_directories(pbt_persistence PUBLIC src)
 target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core)
-add_library(pbt_presentation src/presentation/main_window.cpp src/presentation/power_analysis_window.cpp)
+add_library(pbt_presentation
+  src/presentation/main_window.cpp
+  src/presentation/navigable_graphics_view.cpp
+  src/presentation/power_analysis_window.cpp
+  src/presentation/scenario_editor_window.cpp)
 target_include_directories(pbt_presentation PUBLIC src)
 target_link_libraries(pbt_presentation PUBLIC pbt_application pbt_persistence Qt6::Widgets Qt6::Concurrent)
+qt_add_resources(pbt_presentation "pbt_icons"
+  PREFIX "/icons"
+  FILES
+    resources/source.svg
+    resources/load.svg
+    resources/linear.svg
+    resources/dcdc.svg
+    resources/custom-law.svg
+    resources/container.svg)
 add_executable(power_budget_tool src/app/main.cpp)
 target_link_libraries(power_budget_tool PRIVATE pbt_presentation)
+install(TARGETS power_budget_tool RUNTIME DESTINATION .)
+qt_generate_deploy_app_script(
+  TARGET power_budget_tool
+  OUTPUT_SCRIPT pbt_deploy_script
+  NO_UNSUPPORTED_PLATFORM_ERROR)
+install(SCRIPT ${pbt_deploy_script})
+set(CPACK_PACKAGE_NAME "PowerBudgetToolV2")
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_GENERATOR "ZIP")
+include(CPack)
 if(BUILD_TESTING)
   add_executable(pbt_domain_tests tests/unit/domain_tests.cpp)
   target_link_libraries(pbt_domain_tests PRIVATE pbt_domain Qt6::Test)
