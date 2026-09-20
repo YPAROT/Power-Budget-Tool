@@ -15,10 +15,13 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTimer>
@@ -82,6 +85,15 @@ RgbColor defaultColor(const PowerEntityKey &key) {
   return {color.red(), color.green(), color.blue()};
 }
 QColor toColor(RgbColor c) { return {c.red, c.green, c.blue}; }
+QIcon colorIcon(RgbColor color) {
+  QPixmap pixmap(14, 14);
+  pixmap.fill(Qt::transparent);
+  QPainter painter(&pixmap);
+  painter.setPen(QColor("#606060"));
+  painter.setBrush(toColor(color));
+  painter.drawRect(0, 0, 13, 13);
+  return QIcon(pixmap);
+}
 } // namespace
 
 PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
@@ -113,7 +125,12 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   entityTree_ = new QTreeWidget(this);
   entityTree_->setColumnCount(2);
   entityTree_->setHeaderLabels({"Objet", "Couleur"});
-  entityTree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  entityTree_->header()->setSectionResizeMode(0, QHeaderView::Interactive);
+  entityTree_->header()->setSectionResizeMode(1, QHeaderView::Interactive);
+  entityTree_->header()->setStretchLastSection(false);
+  entityTree_->setColumnWidth(0, 230);
+  entityTree_->setColumnWidth(1, 70);
+  entityTree_->setIconSize({14, 14});
   entityTree_->setMinimumWidth(310);
   choices->addWidget(entityTree_, 1);
   auto *measures = new QGroupBox("Mesures des composants et conteneurs", this);
@@ -296,8 +313,8 @@ void PowerAnalysisWindow::rebuildEntities() {
     item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
     const auto style = styleFor(key);
     item->setCheckState(0, style.visible ? Qt::Checked : Qt::Unchecked);
-    item->setBackground(1, toColor(style.color));
-    item->setText(1, "   ");
+    item->setIcon(1, colorIcon(style.color));
+    item->setToolTip(1, "Cliquer pour modifier la couleur");
     itemKeys_[item] = std::move(key);
   };
   auto *system = group("Système");
