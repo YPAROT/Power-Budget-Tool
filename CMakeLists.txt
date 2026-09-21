@@ -8,6 +8,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
+include(GNUInstallDirs)
+
+# Keep the Windows portable package flat: the executable and its runtime DLLs
+# must live in the same directory so it can start directly after extraction.
+if(WIN32)
+  set(CMAKE_INSTALL_BINDIR ".")
+endif()
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent Test)
 include(CTest)
 add_library(pbt_domain src/domain/model.cpp src/domain/calculator.cpp src/domain/display_labels.cpp src/domain/custom_law.cpp)
@@ -46,10 +53,10 @@ qt_add_resources(pbt_presentation "pbt_icons"
     THIRD_PARTY_NOTICES.md
     LICENSES/LGPL-3.0.txt
     LICENSES/GPL-3.0.txt)
-add_executable(power_budget_tool src/app/main.cpp)
+qt_add_executable(power_budget_tool WIN32 src/app/main.cpp)
 target_link_libraries(power_budget_tool PRIVATE pbt_presentation)
 target_compile_definitions(power_budget_tool PRIVATE PBT_VERSION="${PROJECT_VERSION}")
-install(TARGETS power_budget_tool RUNTIME DESTINATION .)
+install(TARGETS power_budget_tool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES NOTICE.md THIRD_PARTY_NOTICES.md DESTINATION .)
 install(FILES
   LICENSES/LGPL-3.0.txt
