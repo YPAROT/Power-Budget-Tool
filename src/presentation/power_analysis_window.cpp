@@ -21,6 +21,7 @@
 #include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
@@ -28,6 +29,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSettings>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTimer>
@@ -80,6 +82,36 @@ double niceCeiling(double v) {
     return 1;
   const double p = std::pow(10.0, std::floor(std::log10(v))), n = v / p;
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+double niceStep(double value) {
+  if (!std::isfinite(value) || value <= 0)
+    return 1;
+  const double power = std::pow(10.0, std::floor(std::log10(value)));
+  const double normalized = value / power;
+  return (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) *
+         power;
+}
+QPen cosmeticPen(const QColor &color, qreal width = 1,
+                 Qt::PenStyle style = Qt::SolidLine) {
+  QPen pen(color, width, style);
+  pen.setCosmetic(true);
+  return pen;
+}
+QGraphicsTextItem *addFixedText(QGraphicsScene *scene, const QString &text,
+                                QPointF position,
+                                const QColor &color = QColor{}) {
+  auto *item = scene->addText(text);
+  item->setFlag(QGraphicsItem::ItemIgnoresTransformations);
+  if (color.isValid())
+    item->setDefaultTextColor(color);
+  item->setPos(position);
+  item->setAcceptedMouseButtons(Qt::NoButton);
+  return item;
+}
+QString legendPrefix(PowerSeriesMetric metric) {
+  return metric == PowerSeriesMetric::Output ? QStringLiteral("— · —")
+         : metric == PowerSeriesMetric::Loss ? QStringLiteral("·····")
+                                              : QStringLiteral("━━━━");
 }
 RgbColor defaultColor(const PowerEntityKey &key) {
   const auto token = QString::number(int(key.entity)) + "|" +
@@ -157,13 +189,30 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   measureLayout->addWidget(outputMeasure_);
   measureLayout->addWidget(lossMeasure_);
   choices->addWidget(measures);
+  auto *chartPanel = new QWidget(splitter_);
+  auto *chartLayout = new QHBoxLayout(chartPanel);
+  chartLayout->setContentsMargins(0, 0, 0, 0);
+  chartSplitter_ = new QSplitter(Qt::Horizontal, chartPanel);
+  chartSplitter_->setObjectName("analysisChartSplitter");
   chartScene_ = new QGraphicsScene(this);
   chartView_ = new NavigableGraphicsView(
-      chartScene_, NavigableGraphicsView::Mode::HorizontalTimeline, this);
+      chartScene_, NavigableGraphicsView::Mode::HorizontalTimeline,
+      chartSplitter_);
   chartView_->setObjectName("powerChartView");
   chartView_->setRenderHint(QPainter::Antialiasing);
+  legend_ = new QListWidget(chartSplitter_);
+  legend_->setObjectName("powerChartLegend");
+  legend_->setMinimumWidth(140);
+  legend_->setMaximumWidth(420);
+  legend_->setSelectionMode(QAbstractItemView::NoSelection);
+  chartSplitter_->addWidget(chartView_);
+  chartSplitter_->addWidget(legend_);
+  chartSplitter_->setStretchFactor(0, 1);
+  chartSplitter_->setStretchFactor(1, 0);
+  chartSplitter_->setSizes({700, 220});
+  chartLayout->addWidget(chartSplitter_);
   splitter_->addWidget(choicesPanel);
-  splitter_->addWidget(chartView_);
+  splitter_->addWidget(chartPanel);
   splitter_->setStretchFactor(0, 0);
   splitter_->setStretchFactor(1, 1);
   splitter_->setSizes({330, 900});
@@ -174,6 +223,10 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   trends_ = new QLabel(this);
   trends_->setWordWrap(true);
   root->addWidget(trends_);
+  chartView_->setViewportChangedCallback([this](QRectF) {
+    if (!rebuildingChart_ && !fitOnNextChart_)
+      rebuildChart();
+  });
   auto *viewMenu = menuBar()->addMenu("Affichage");
   viewMenu->addAction("Afficher toute la durée", chartView_,
                       &NavigableGraphicsView::fitContent);
@@ -551,10 +604,12 @@ PowerAnalysisWindow::seriesLimit(const PowerSeriesKey &key) const {
 }
 
 void PowerAnalysisWindow::rebuildChart() {
+  QScopedValueRollback rebuilding(rebuildingChart_, true);
   chartScene_->clear();
+  legend_->clear();
   violations_->clear();
   if (!scenario_) {
-    chartScene_->addText("Aucun scénario");
+    addFixedText(chartScene_, "Aucun scénario", {10, 10});
     return;
   }
   const auto &results = scenarioResults_;
@@ -574,22 +629,43 @@ void PowerAnalysisWindow::rebuildChart() {
       maxValue = std::max(maxValue, *limit);
   const double yMax = niceCeiling(maxValue), left = 65, top = 25, bottom = 365,
                width = std::max(800.0, duration * 4.0), height = bottom - top;
-  chartScene_->addLine(left, top, left, bottom, QPen(Qt::black));
-  chartScene_->addLine(left, bottom, left + width, bottom, QPen(Qt::black));
+  chartScene_->setSceneRect(0, 0, left + width + 20, bottom + 45);
+  const double scale = std::max(0.0001, chartView_->transform().m11());
+  const QRectF viewportRect = chartView_->visibleSceneRect();
+  const double axisX = fitOnNextChart_
+                           ? left
+                           : std::clamp(viewportRect.left() + 55.0 / scale, left,
+                                        left + width);
+  chartScene_->addLine(axisX, top, axisX, bottom,
+                       cosmeticPen(Qt::black));
+  chartScene_->addLine(left, bottom, left + width, bottom,
+                       cosmeticPen(Qt::black));
   for (int tick = 0; tick <= 5; ++tick) {
     const double value = yMax * tick / 5.0, y = bottom - height * tick / 5.0;
-    chartScene_->addLine(left - 4, y, left + width, y, QPen(QColor("#dddddd")));
-    auto *label = chartScene_->addText(QString("%1 W").arg(value, 0, 'g', 5));
-    label->setPos(0, y - 10);
+    chartScene_->addLine(axisX - 4.0 / scale, y, left + width, y,
+                         cosmeticPen(QColor("#dddddd")));
+    addFixedText(chartScene_, QString("%1 W").arg(value, 0, 'g', 5),
+                 {axisX - 55.0 / scale, y - 10});
   }
-  for (int tick = 0; tick <= 5; ++tick) {
-    const double time = duration * tick / 5.0,
-                 x = left + (duration ? width * time / duration : 0);
-    chartScene_->addLine(x, bottom, x, bottom + 4, QPen(Qt::black));
-    auto *label = chartScene_->addText(QString("%1 s").arg(time, 0, 'g', 5));
-    label->setPos(x - 15, bottom + 5);
+  double visibleStart = 0;
+  double visibleEnd = duration;
+  if (!fitOnNextChart_ && duration > 0) {
+    visibleStart = std::clamp((viewportRect.left() - left) * duration / width, 0.0,
+                              duration);
+    visibleEnd = std::clamp((viewportRect.right() - left) * duration / width, 0.0,
+                            duration);
+    if (visibleEnd <= visibleStart)
+      visibleEnd = duration;
   }
-  double legendY = top;
+  const double tickStep = niceStep((visibleEnd - visibleStart) / 5.0);
+  for (double time = std::ceil(visibleStart / tickStep) * tickStep;
+       time <= visibleEnd + tickStep * 0.001; time += tickStep) {
+    const double x = left + (duration ? width * time / duration : 0);
+    chartScene_->addLine(x, bottom, x, bottom + 4,
+                         cosmeticPen(Qt::black));
+    addFixedText(chartScene_, QString("%1 s").arg(time, 0, 'g', 5),
+                 {x - 15.0 / scale, bottom + 5});
+  }
   for (const auto &key : visible) {
     const QColor color = toColor(styleFor({key.entity, key.entityId}).color);
     QPainterPath path;
@@ -625,22 +701,25 @@ void PowerAnalysisWindow::rebuildChart() {
               .arg(statusName(segment.analysis.status)));
       time += segment.duration.value;
     }
-    chartScene_->addPath(path, QPen(color, 2, metricStyle(key.metric)));
+    chartScene_->addPath(path, cosmeticPen(color, 2, metricStyle(key.metric)));
     if (const auto limit = seriesLimit(key)) {
       const double y = bottom - height * (*limit) / yMax;
       chartScene_->addLine(left, y, left + width, y,
-                           QPen(color, 1.5, Qt::DashLine));
-      auto *label = chartScene_->addText(QString("%1 — limite %2 W")
-                                             .arg(seriesName(key))
-                                             .arg(*limit, 0, 'g', 8));
-      label->setDefaultTextColor(color);
-      label->setPos(left + 5, y - 20);
+                           cosmeticPen(color, 1.5, Qt::DashLine));
+      addFixedText(chartScene_,
+                   QString("%1 — limite %2 W")
+                       .arg(seriesName(key))
+                       .arg(*limit, 0, 'g', 8),
+                   {axisX + 5.0 / scale, y - 20}, color);
     }
-    chartScene_->addLine(left + width + 20, legendY + 8, left + width + 50,
-                         legendY + 8, QPen(color, 3, metricStyle(key.metric)));
-    auto *legend = chartScene_->addText(seriesName(key));
-    legend->setPos(left + width + 55, legendY - 5);
-    legendY += 24;
+    auto *legendItem = new QListWidgetItem(
+        colorIcon(styleFor({key.entity, key.entityId}).color),
+        QStringLiteral("%1  %2").arg(legendPrefix(key.metric), seriesName(key)),
+        legend_);
+    legendItem->setForeground(color);
+    if (const auto limit = seriesLimit(key))
+      legendItem->setToolTip(
+          QStringLiteral("Limite : %1 W").arg(*limit, 0, 'g', 8));
   }
   QStringList warnings;
   for (const auto &segment : found->segments)
@@ -658,10 +737,9 @@ void PowerAnalysisWindow::rebuildChart() {
   violations_->setText(warnings.isEmpty()
                            ? "Aucun dépassement de seuil."
                            : "Dépassements :\n• " + warnings.join("\n• "));
-  chartScene_->setSceneRect(0, 0, left + width + 300, bottom + 45);
   if (fitOnNextChart_) {
-    chartView_->fitContent();
     fitOnNextChart_ = false;
+    chartView_->fitContent();
   }
 }
 
@@ -861,6 +939,10 @@ void PowerAnalysisWindow::restoreUiState() {
   if (const auto splitter = settings.value("ui/layout/v1/analysis/splitter").toByteArray();
       !splitter.isEmpty())
     splitter_->restoreState(splitter);
+  if (const auto splitter =
+          settings.value("ui/layout/v1/analysis/chartSplitter").toByteArray();
+      !splitter.isEmpty())
+    chartSplitter_->restoreState(splitter);
 }
 
 void PowerAnalysisWindow::saveUiState() const {
@@ -869,6 +951,8 @@ void PowerAnalysisWindow::saveUiState() const {
   settings.setValue("ui/layout/v1/analysis/entityHeader",
                     entityTree_->header()->saveState());
   settings.setValue("ui/layout/v1/analysis/splitter", splitter_->saveState());
+  settings.setValue("ui/layout/v1/analysis/chartSplitter",
+                    chartSplitter_->saveState());
 }
 
 void PowerAnalysisWindow::resetUiState() {
@@ -876,6 +960,7 @@ void PowerAnalysisWindow::resetUiState() {
   entityTree_->setColumnWidth(0, 230);
   entityTree_->setColumnWidth(1, 70);
   splitter_->setSizes({330, 900});
+  chartSplitter_->setSizes({700, 220});
   chartView_->fitContent();
 }
 

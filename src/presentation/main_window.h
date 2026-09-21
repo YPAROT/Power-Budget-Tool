@@ -58,6 +58,9 @@ private:
   void dropConnection(const domain::PortId &, const QPointF &);
   void dropEndpoint(const domain::ConnectionId &, int endpoint,
                     const QPointF &);
+  void highlightCompatiblePorts(
+      const domain::PortId &, bool,
+      std::optional<domain::ConnectionId> ignoredConnection = std::nullopt);
   void refreshScene();
   void startRecalculation();
   void renderScene(CalculationBundle);

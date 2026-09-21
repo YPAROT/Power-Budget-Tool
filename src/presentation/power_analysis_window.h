@@ -13,6 +13,7 @@ class QComboBox;
 class QGraphicsScene;
 class QCloseEvent;
 class QLabel;
+class QListWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTimer;
@@ -66,6 +67,8 @@ private:
   QGraphicsScene *chartScene_{};
   NavigableGraphicsView *chartView_{};
   QSplitter *splitter_{};
+  QSplitter *chartSplitter_{};
+  QListWidget *legend_{};
   QLabel *violations_{};
   QLabel *trends_{};
   std::map<QTreeWidgetItem *, domain::PowerEntityKey> itemKeys_;
@@ -74,6 +77,7 @@ private:
   std::optional<domain::SnapshotId> snapshot_;
   bool rebuilding_{};
   bool fitOnNextChart_{true};
+  bool rebuildingChart_{};
   QTimer *calculationTimer_{};
   std::uint64_t calculationGeneration_{};
   std::vector<domain::ScenarioResult> scenarioResults_;

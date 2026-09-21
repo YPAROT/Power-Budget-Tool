@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QGraphicsView>
+#include <QRectF>
 #include <functional>
 
 namespace pbt::presentation {
@@ -15,6 +16,8 @@ public:
   void fitContent();
   double zoomPercent() const;
   void setZoomChangedCallback(std::function<void(double)> callback);
+  void setViewportChangedCallback(std::function<void(QRectF)> callback);
+  QRectF visibleSceneRect() const;
 
 protected:
   void wheelEvent(QWheelEvent *) override;
@@ -24,12 +27,14 @@ protected:
   void mouseDoubleClickEvent(QMouseEvent *) override;
   void keyPressEvent(QKeyEvent *) override;
   void keyReleaseEvent(QKeyEvent *) override;
+  void resizeEvent(QResizeEvent *) override;
 
 private:
   void beginPan(const QPoint &);
   void panTo(const QPoint &);
   void endPan();
   void applyZoom(double factor, const QPointF &viewportAnchor);
+  void notifyViewportChanged();
 
   Mode mode_;
   bool spacePressed_{};
@@ -37,6 +42,7 @@ private:
   QPoint panStart_;
   double zoom_{1.0};
   std::function<void(double)> zoomChanged_;
+  std::function<void(QRectF)> viewportChanged_;
 };
 
 } // namespace pbt::presentation

@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QScrollBar>
+#include <QResizeEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -19,6 +20,10 @@ NavigableGraphicsView::NavigableGraphicsView(QGraphicsScene *scene, Mode mode,
   setResizeAnchor(NoAnchor);
   setFocusPolicy(Qt::StrongFocus);
   setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  connect(horizontalScrollBar(), &QScrollBar::valueChanged, this,
+          [this] { notifyViewportChanged(); });
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, this,
+          [this] { notifyViewportChanged(); });
 }
 
 void NavigableGraphicsView::resetZoom() {
@@ -26,6 +31,7 @@ void NavigableGraphicsView::resetZoom() {
   zoom_ = 1.0;
   if (zoomChanged_)
     zoomChanged_(zoomPercent());
+  notifyViewportChanged();
 }
 
 void NavigableGraphicsView::fitContent() {
@@ -51,6 +57,7 @@ void NavigableGraphicsView::fitContent() {
   }
   if (zoomChanged_)
     zoomChanged_(zoomPercent());
+  notifyViewportChanged();
 }
 
 double NavigableGraphicsView::zoomPercent() const { return zoom_ * 100.0; }
@@ -60,6 +67,16 @@ void NavigableGraphicsView::setZoomChangedCallback(
   zoomChanged_ = std::move(callback);
   if (zoomChanged_)
     zoomChanged_(zoomPercent());
+}
+
+void NavigableGraphicsView::setViewportChangedCallback(
+    std::function<void(QRectF)> callback) {
+  viewportChanged_ = std::move(callback);
+  notifyViewportChanged();
+}
+
+QRectF NavigableGraphicsView::visibleSceneRect() const {
+  return mapToScene(viewport()->rect()).boundingRect();
 }
 
 void NavigableGraphicsView::wheelEvent(QWheelEvent *event) {
@@ -99,6 +116,7 @@ void NavigableGraphicsView::applyZoom(double factor,
   if (mode_ == Mode::Diagram)
     verticalScrollBar()->setValue(verticalScrollBar()->value() +
                                   qRound(movement.y() * transform().m22()));
+  notifyViewportChanged();
 }
 
 void NavigableGraphicsView::beginPan(const QPoint &position) {
@@ -177,6 +195,16 @@ void NavigableGraphicsView::keyReleaseEvent(QKeyEvent *event) {
     return;
   }
   QGraphicsView::keyReleaseEvent(event);
+}
+
+void NavigableGraphicsView::resizeEvent(QResizeEvent *event) {
+  QGraphicsView::resizeEvent(event);
+  notifyViewportChanged();
+}
+
+void NavigableGraphicsView::notifyViewportChanged() {
+  if (viewportChanged_)
+    viewportChanged_(visibleSceneRect());
 }
 
 } // namespace pbt::presentation

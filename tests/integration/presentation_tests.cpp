@@ -6,6 +6,7 @@
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
+#include "presentation/schematic_items.h"
 
 #include <QAction>
 #include <QApplication>
@@ -15,11 +16,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsScene>
+#include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QHeaderView>
 #include <QImage>
 #include <QLabel>
 #include <QLineF>
+#include <QListWidget>
 #include <QMenu>
 #include <QSettings>
 #include <QScreen>
@@ -49,6 +52,8 @@ private slots:
   void componentCardsUseSharedIconsAndDistinctStates();
   void containerHeadersStayCompactAndExposeWarnings();
   void containerHeaderKeepsFrameInteraction();
+  void temporalLabelsAndPensStayInvariantDuringZoom();
+  void schematicItemsSeparateStateSelectionAndInteraction();
 };
 
 void PresentationTests::initTestCase() {
@@ -174,6 +179,9 @@ void PresentationTests::graphicsViewsUseTheExpectedZoomAxes() {
       &timelineScene, NavigableGraphicsView::Mode::HorizontalTimeline);
   timeline.resize(500, 300);
   timeline.show();
+  int viewportChanges = 0;
+  timeline.setViewportChangedCallback(
+      [&](QRectF) { ++viewportChanges; });
   const double timelineAnchor = timeline.mapToScene(local.toPoint()).x();
   QWheelEvent timelineWheel(local, timeline.mapToGlobal(local.toPoint()), {},
                             {0, 120}, Qt::NoButton, Qt::NoModifier,
@@ -183,6 +191,7 @@ void PresentationTests::graphicsViewsUseTheExpectedZoomAxes() {
   QCOMPARE(timeline.transform().m22(), 1.0);
   QVERIFY(std::abs(timelineAnchor - timeline.mapToScene(local.toPoint()).x()) <
           2.0);
+  QVERIFY(viewportChanges > 1);
   timeline.fitContent();
   QCOMPARE(timeline.transform().m22(), 1.0);
 }
@@ -378,6 +387,112 @@ void PresentationTests::containerHeaderKeepsFrameInteraction() {
   QTest::mouseDClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
                     headerPoint);
   QVERIFY(toggled);
+}
+
+void PresentationTests::temporalLabelsAndPensStayInvariantDuringZoom() {
+  QGraphicsScene scene;
+  auto *text = scene.addText(QStringLiteral("10 s"));
+  text->setFlag(QGraphicsItem::ItemIgnoresTransformations);
+  QPen pen(Qt::blue, 2);
+  pen.setCosmetic(true);
+  auto *line = scene.addLine(0, 30, 1000, 30, pen);
+  NavigableGraphicsView view(
+      &scene, NavigableGraphicsView::Mode::HorizontalTimeline);
+  view.resize(500, 180);
+  view.show();
+  const QSizeF before =
+      text->deviceTransform(view.viewportTransform())
+          .mapRect(text->boundingRect())
+          .size();
+  const QPointF local(220, 80);
+  QWheelEvent wheel(local, view.mapToGlobal(local.toPoint()), {}, {0, 240},
+                    Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+  QApplication::sendEvent(view.viewport(), &wheel);
+  const QSizeF after =
+      text->deviceTransform(view.viewportTransform())
+          .mapRect(text->boundingRect())
+          .size();
+  QVERIFY(std::abs(before.width() - after.width()) < 0.01);
+  QVERIFY(std::abs(before.height() - after.height()) < 0.01);
+  QVERIFY(line->pen().isCosmetic());
+
+  ProjectService service;
+  auto load = makeLoad("Charge", {1});
+  QVERIFY(service.addComponent(load, {0, 0}).accepted);
+  const auto mode = newId<ModeTag>();
+  QVERIFY(service.createMode(mode, "Mode de fonctionnement long").accepted);
+  const auto scenario = newId<ScenarioTag>();
+  QVERIFY(service.createScenario(scenario, "Mission").accepted);
+  QVERIFY(service.addScenarioSegment(scenario, mode, {20}).accepted);
+  ScenarioEditorWindow editor(service, [] {},
+                              [](auto, auto) {}, [] {}, [] {});
+  editor.show();
+  auto *timeline =
+      editor.findChild<QGraphicsView *>("scenarioTimelineView");
+  QVERIFY(timeline);
+  QTRY_VERIFY_WITH_TIMEOUT(!timeline->scene()->items().empty(), 5000);
+  for (auto *item : timeline->scene()->items())
+    if (auto *label = dynamic_cast<QGraphicsTextItem *>(item))
+      QVERIFY(label->flags().testFlag(
+          QGraphicsItem::ItemIgnoresTransformations));
+
+  PowerAnalysisWindow analysis(service);
+  analysis.refresh(scenario);
+  analysis.show();
+  auto *legend = analysis.findChild<QListWidget *>("powerChartLegend");
+  auto *chart = analysis.findChild<QGraphicsView *>("powerChartView");
+  QVERIFY(legend);
+  QVERIFY(chart);
+  QTRY_VERIFY_WITH_TIMEOUT(legend->count() > 0, 5000);
+  for (auto *item : chart->scene()->items())
+    if (auto *label = dynamic_cast<QGraphicsTextItem *>(item))
+      QVERIFY(label->flags().testFlag(
+          QGraphicsItem::ItemIgnoresTransformations));
+}
+
+void PresentationTests::schematicItemsSeparateStateSelectionAndInteraction() {
+  QPainterPath path(QPointF(0, 20));
+  path.lineTo(180, 20);
+  QGraphicsScene poweredScene;
+  poweredScene.addItem(new ConnectionGraphicsItem(
+      path, EntityState::Powered, false, false, [](QPointF) {}, [](bool) {}));
+  QGraphicsScene selectedScene;
+  selectedScene.addItem(new ConnectionGraphicsItem(
+      path, EntityState::Powered, true, false, [](QPointF) {}, [](bool) {}));
+  QImage powered(200, 40, QImage::Format_ARGB32_Premultiplied);
+  QImage selected(200, 40, QImage::Format_ARGB32_Premultiplied);
+  powered.fill(Qt::transparent);
+  selected.fill(Qt::transparent);
+  {
+    QPainter painter(&powered);
+    poweredScene.render(&painter, powered.rect(), {-10, 0, 200, 40});
+  }
+  {
+    QPainter painter(&selected);
+    selectedScene.render(&painter, selected.rect(), {-10, 0, 200, 40});
+  }
+  QVERIFY(powered != selected);
+
+  PortGraphicsItem input(PortDirection::Input, [](QPointF) {}, [](bool) {});
+  PortGraphicsItem output(PortDirection::Output, [](QPointF) {}, [](bool) {});
+  QVERIFY(input.flags().testFlag(QGraphicsItem::ItemIgnoresTransformations));
+  QVERIFY(output.flags().testFlag(QGraphicsItem::ItemIgnoresTransformations));
+  input.setCompatible(true);
+  QCOMPARE(input.boundingRect(), QRectF(-8, -8, 16, 16));
+
+  EndpointGraphicsItem endpoint(false, [](QPointF) {}, [](bool) {});
+  WaypointGraphicsItem waypoint([](QPointF) {}, [] {});
+  QVERIFY(endpoint.flags().testFlag(
+      QGraphicsItem::ItemIgnoresTransformations));
+  QVERIFY(waypoint.flags().testFlag(
+      QGraphicsItem::ItemIgnoresTransformations));
+
+  RailLabelGraphicsItem rail(QStringLiteral("5V"),
+                             QStringLiteral("5V\nTension : 5 V\nPuissance : 2 W"),
+                             true, [](QPointF) {});
+  QVERIFY(rail.flags().testFlag(QGraphicsItem::ItemIgnoresTransformations));
+  QCOMPARE(rail.toolTip(),
+           QStringLiteral("5V\nTension : 5 V\nPuissance : 2 W"));
 }
 
 QTEST_MAIN(PresentationTests)

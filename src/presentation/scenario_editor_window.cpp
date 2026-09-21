@@ -3,10 +3,12 @@
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/ui_state.h"
 
+#include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFutureWatcher>
+#include <QFontMetricsF>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsTextItem>
@@ -19,6 +21,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -45,6 +48,30 @@ QString statusName(AnalysisStatus status) {
   return status == AnalysisStatus::Incomplete ? "Incomplet"
          : status == AnalysisStatus::Warning  ? "Warning"
                                                : "Valide";
+}
+QPen cosmeticPen(const QColor &color, qreal width = 1,
+                 Qt::PenStyle style = Qt::SolidLine) {
+  QPen pen(color, width, style);
+  pen.setCosmetic(true);
+  return pen;
+}
+QString timelineBlockText(const QString &name, const QString &duration,
+                          const QString &status, qreal pixelWidth,
+                          const QFont &font) {
+  constexpr qreal padding = 8;
+  const qreal available = pixelWidth - padding;
+  if (available < 48)
+    return {};
+  const QFontMetricsF metrics(font);
+  const QString details = QStringLiteral("%1 — %2").arg(duration, status);
+  if (metrics.horizontalAdvance(name) <= available &&
+      metrics.horizontalAdvance(details) <= available)
+    return name + QLatin1Char('\n') + details;
+  if (metrics.horizontalAdvance(name) <= available &&
+      metrics.horizontalAdvance(duration) <= available)
+    return name + QLatin1Char('\n') + duration;
+  return metrics.elidedText(name, Qt::ElideRight,
+                            static_cast<int>(available));
 }
 } // namespace
 
@@ -145,6 +172,10 @@ ScenarioEditorWindow::ScenarioEditorWindow(
       timelinePanel);
   timelineView_->setObjectName("scenarioTimelineView");
   timelineView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  timelineView_->setViewportChangedCallback([this](QRectF) {
+    if (!rebuildingTimeline_)
+      rebuildTimeline();
+  });
   timelineLayout->addWidget(timelineView_, 1);
   splitter_->addWidget(editor);
   splitter_->addWidget(timelinePanel);
@@ -322,9 +353,11 @@ void ScenarioEditorWindow::rebuildTable() {
 }
 
 void ScenarioEditorWindow::rebuildTimeline() {
+  QScopedValueRollback rebuilding(rebuildingTimeline_, true);
   timelineScene_->clear();
   if (!scenario_ || !service_.project().scenarios.contains(*scenario_)) {
-    timelineScene_->addText("Aucun scénario sélectionné");
+    auto *empty = timelineScene_->addText("Aucun scénario sélectionné");
+    empty->setFlag(QGraphicsItem::ItemIgnoresTransformations);
     timelineScene_->setSceneRect(0, 0, 800, 90);
     return;
   }
@@ -351,7 +384,8 @@ void ScenarioEditorWindow::rebuildTimeline() {
                             ? QColor("#ffe082")
                             : QColor("#b7cfea");
     const QString status = statusName(value.analysis.status);
-    auto *block = timelineScene_->addRect(x, 5, width, 58, QPen(Qt::darkBlue),
+    auto *block = timelineScene_->addRect(x, 5, width, 58,
+                                          cosmeticPen(Qt::darkBlue),
                                           QBrush(fill));
     block->setToolTip(
         QString("%1\nDurée : %2 s\nPuissance système : %3 W\nÉnergie : %4 J\nStatut : %5")
@@ -360,11 +394,19 @@ void ScenarioEditorWindow::rebuildTimeline() {
             .arg(value.analysis.totalSourcePower.value, 0, 'g', 8)
             .arg(value.energyJ, 0, 'g', 8)
             .arg(status));
-    auto *text = timelineScene_->addText(
-        QString("%1\n%2 s — %3").arg(modeName).arg(segment.duration.value, 0, 'g', 6).arg(status));
-    text->setTextWidth(width - 8);
-    text->setPos(x + 4, 8);
-    text->setAcceptedMouseButtons(Qt::NoButton);
+    const qreal scale = std::max(0.0001, timelineView_->transform().m11());
+    const qreal pixelWidth = width * scale;
+    const QString durationText =
+        QStringLiteral("%1 s").arg(segment.duration.value, 0, 'g', 6);
+    const QString display = timelineBlockText(
+        modeName, durationText, status, pixelWidth, QApplication::font());
+    if (!display.isEmpty()) {
+      auto *text = timelineScene_->addText(display);
+      text->setFlag(QGraphicsItem::ItemIgnoresTransformations);
+      text->setTextWidth(std::max<qreal>(1, pixelWidth - 8));
+      text->setPos(x + 4.0 / scale, 8);
+      text->setAcceptedMouseButtons(Qt::NoButton);
+    }
     x += width;
     ++index;
   }

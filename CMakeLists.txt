@@ -20,6 +20,7 @@ add_library(pbt_presentation
   src/presentation/main_window.cpp
   src/presentation/navigable_graphics_view.cpp
   src/presentation/power_analysis_window.cpp
+  src/presentation/schematic_items.cpp
   src/presentation/scenario_editor_window.cpp)
 target_include_directories(pbt_presentation PUBLIC src)
 target_link_libraries(pbt_presentation PUBLIC pbt_application pbt_persistence Qt6::Widgets Qt6::Concurrent)

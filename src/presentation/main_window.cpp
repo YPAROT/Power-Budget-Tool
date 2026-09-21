@@ -4,6 +4,7 @@
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
+#include "presentation/schematic_items.h"
 #include "presentation/ui_state.h"
 
 #include "domain/display_labels.h"
@@ -19,19 +20,16 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
-#include <QGraphicsEllipseItem>
 #include <QGraphicsItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
-#include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QIcon>
-#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
@@ -57,199 +55,6 @@ namespace pbt::presentation {
 namespace {
 
 using namespace domain;
-
-class ConnectionItem final : public QGraphicsPathItem {
-public:
-  ConnectionItem(const QPainterPath &path,
-                 std::function<void(QPointF)> addWaypoint,
-                 std::function<void(bool)> selected)
-      : QGraphicsPathItem(path), addWaypoint_(std::move(addWaypoint)),
-        selected_(std::move(selected)) {
-    setFlag(ItemIsSelectable);
-  }
-
-protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
-    selected_(event->modifiers().testFlag(Qt::ControlModifier));
-    QGraphicsPathItem::mousePressEvent(event);
-  }
-  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override {
-    addWaypoint_(event->scenePos());
-    event->accept();
-  }
-
-private:
-  std::function<void(QPointF)> addWaypoint_;
-  std::function<void(bool)> selected_;
-};
-
-class RailLabelItem final : public QGraphicsTextItem {
-public:
-  RailLabelItem(QString label, std::function<void(QPointF)> moved)
-      : QGraphicsTextItem(std::move(label)), moved_(std::move(moved)) {
-    setFlags(ItemIsMovable | ItemIsSelectable);
-    setDefaultTextColor(Qt::darkMagenta);
-    setZValue(4);
-  }
-
-protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
-    start_ = pos();
-    QGraphicsTextItem::mousePressEvent(event);
-  }
-  void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override {
-    QGraphicsTextItem::mouseReleaseEvent(event);
-    if (pos() != start_)
-      moved_(pos());
-  }
-
-private:
-  std::function<void(QPointF)> moved_;
-  QPointF start_;
-};
-
-class WaypointItem final : public QGraphicsEllipseItem {
-public:
-  WaypointItem(std::function<void(QPointF)> moved,
-               std::function<void()> removed)
-      : QGraphicsEllipseItem(-6, -6, 12, 12), moved_(std::move(moved)),
-        removed_(std::move(removed)) {
-    setFlags(ItemIsMovable | ItemIsSelectable);
-    setBrush(QColor("#ffffff"));
-    setPen(QPen(Qt::darkBlue, 2));
-    setZValue(2);
-  }
-
-protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
-    dragStart_ = pos();
-    QGraphicsEllipseItem::mousePressEvent(event);
-  }
-
-  void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override {
-    QGraphicsEllipseItem::mouseReleaseEvent(event);
-    if (pos() != dragStart_)
-      moved_(pos());
-  }
-
-  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override {
-    removed_();
-    event->accept();
-  }
-
-private:
-  std::function<void(QPointF)> moved_;
-  std::function<void()> removed_;
-  QPointF dragStart_;
-};
-
-class PortItem final : public QGraphicsEllipseItem {
-public:
-  PortItem(std::function<void(QPointF)> dropped)
-      : QGraphicsEllipseItem(-6, -6, 12, 12), dropped_(std::move(dropped)) {
-    setBrush(Qt::white);
-    setPen(QPen(Qt::black, 2));
-    setAcceptedMouseButtons(Qt::LeftButton);
-    setFlag(ItemIsFocusable);
-    setZValue(3);
-  }
-
-protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
-    start_ = scenePos();
-    setFocus();
-    preview_ = scene()->addPath(QPainterPath(start_),
-                                QPen(Qt::darkGreen, 2, Qt::DashLine));
-    event->accept();
-  }
-  void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override {
-    if (!preview_)
-      return;
-    QPainterPath path(start_);
-    auto p = event->scenePos();
-    auto middle = (start_.x() + p.x()) / 2;
-    path.lineTo(middle, start_.y());
-    path.lineTo(middle, p.y());
-    path.lineTo(p);
-    preview_->setPath(path);
-    event->accept();
-  }
-  void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override {
-    if (preview_) {
-      scene()->removeItem(preview_);
-      delete preview_;
-      preview_ = nullptr;
-    }
-    dropped_(event->scenePos());
-    event->accept();
-  }
-  void keyPressEvent(QKeyEvent *event) override {
-    if (event->key() == Qt::Key_Escape && preview_) {
-      scene()->removeItem(preview_);
-      delete preview_;
-      preview_ = nullptr;
-      event->accept();
-      return;
-    }
-    QGraphicsEllipseItem::keyPressEvent(event);
-  }
-
-private:
-  std::function<void(QPointF)> dropped_;
-  QPointF start_;
-  QGraphicsPathItem *preview_{};
-};
-
-class EndpointItem final : public QGraphicsEllipseItem {
-public:
-  EndpointItem(bool dangling, std::function<void(QPointF)> dropped)
-      : QGraphicsEllipseItem(-7, -7, 14, 14), dropped_(std::move(dropped)) {
-    setBrush(dangling ? QBrush(Qt::NoBrush) : QBrush(QColor("#fff4b8")));
-    setPen(QPen(dangling ? Qt::red : Qt::darkBlue, 2));
-    setFlag(ItemIsMovable);
-    setFlag(ItemIsSelectable);
-    setZValue(5);
-    if (dangling) {
-      auto *a = new QGraphicsLineItem(-6, -6, 6, 6, this);
-      auto *b = new QGraphicsLineItem(-6, 6, 6, -6, this);
-      a->setPen(QPen(Qt::red, 2));
-      b->setPen(QPen(Qt::red, 2));
-    }
-  }
-
-protected:
-  void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
-    start_ = pos();
-    preview_ = scene()->addPath(QPainterPath(scenePos()),
-                                QPen(Qt::darkGreen, 2, Qt::DashLine));
-    QGraphicsEllipseItem::mousePressEvent(event);
-  }
-  void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override {
-    QGraphicsEllipseItem::mouseMoveEvent(event);
-    if (preview_) {
-      QPainterPath p(start_);
-      auto end = scenePos();
-      p.lineTo(end.x(), p.currentPosition().y());
-      p.lineTo(end);
-      preview_->setPath(p);
-    }
-  }
-  void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override {
-    QGraphicsEllipseItem::mouseReleaseEvent(event);
-    if (preview_) {
-      scene()->removeItem(preview_);
-      delete preview_;
-      preview_ = nullptr;
-    }
-    if (pos() != start_)
-      dropped_(scenePos());
-  }
-
-private:
-  std::function<void(QPointF)> dropped_;
-  QPointF start_;
-  QGraphicsPathItem *preview_{};
-};
 
 QString firstDiagnostic(const OperationResult &result) {
   return result.diagnostics.empty()
@@ -962,6 +767,42 @@ void MainWindow::dropEndpoint(const ConnectionId &id, int endpoint,
   refreshScene();
 }
 
+void MainWindow::highlightCompatiblePorts(
+    const PortId &origin, bool active,
+    std::optional<ConnectionId> ignoredConnection) {
+  const auto originPort = service_.project().schematic.ports().find(origin);
+  if (originPort == service_.project().schematic.ports().end())
+    return;
+  const auto occupied = [this, ignoredConnection](const PortId &id) {
+    for (const auto &[railId, rail] : service_.project().schematic.nets()) {
+      Q_UNUSED(railId);
+      for (const auto &connection : rail.connections) {
+        if (ignoredConnection && connection.id == *ignoredConnection)
+          continue;
+        if (connection.endpointA == id || connection.endpointB == id)
+          return true;
+      }
+    }
+    return false;
+  };
+  for (auto *item : scene_->items()) {
+    auto *portItem = dynamic_cast<PortGraphicsItem *>(item);
+    if (!portItem)
+      continue;
+    const PortId candidate{item->data(0).toString().toStdString()};
+    const auto candidatePort =
+        service_.project().schematic.ports().find(candidate);
+    bool compatible = active && candidate != origin &&
+                      candidatePort != service_.project().schematic.ports().end() &&
+                      candidatePort->second.direction != originPort->second.direction;
+    if (compatible &&
+        candidatePort->second.direction == PortDirection::Input &&
+        occupied(candidate))
+      compatible = false;
+    portItem->setCompatible(compatible);
+  }
+}
+
 void MainWindow::updatePosition(const ComponentId &id, double x, double y) {
   service_.mutate([&](Project &project) {
     project.presentation.components[id] = {{x, y}};
@@ -1048,8 +889,10 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     scene_->addItem(item);
     if (component.input) {
       auto id = *component.input;
-      auto *port =
-          new PortItem([this, id](QPointF p) { dropConnection(id, p); });
+      auto *port = new PortGraphicsItem(
+          PortDirection::Input,
+          [this, id](QPointF p) { dropConnection(id, p); },
+          [this, id](bool active) { highlightCompatiblePorts(id, active); });
       port->setParentItem(item);
       port->setPos(ComponentCardItem::inputAnchor());
       port->setData(0, QString::fromStdString(id.value()));
@@ -1058,8 +901,10 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     }
     if (component.output) {
       auto id = *component.output;
-      auto *port =
-          new PortItem([this, id](QPointF p) { dropConnection(id, p); });
+      auto *port = new PortGraphicsItem(
+          PortDirection::Output,
+          [this, id](QPointF p) { dropConnection(id, p); },
+          [this, id](bool active) { highlightCompatiblePorts(id, active); });
       port->setParentItem(item);
       port->setPos(ComponentCardItem::outputAnchor());
       port->setData(0, QString::fromStdString(id.value()));
@@ -1208,9 +1053,14 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                                       : !connectionModel.endpointB;
         if (dangling || connectionSelected) {
           auto id = connectionModel.id;
-          auto *handle =
-              new EndpointItem(dangling, [this, id, endpoint](QPointF p) {
-                dropEndpoint(id, endpoint, p);
+          const auto otherPort = endpoint == 0 ? connectionModel.endpointB
+                                               : connectionModel.endpointA;
+          auto *handle = new EndpointGraphicsItem(
+              dangling,
+              [this, id, endpoint](QPointF p) { dropEndpoint(id, endpoint, p); },
+              [this, otherPort, id](bool active) {
+                if (otherPort)
+                  highlightCompatiblePorts(*otherPort, active, id);
               });
           handle->setPos(endpoint == 0 ? start : end);
           handle->setData(0, QString::fromStdString(id.value()));
@@ -1240,8 +1090,13 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                               ? path.boundingRect()
                               : railBounds[netId].united(path.boundingRect());
       auto connectionId = connectionModel.id;
-      auto *connection = new ConnectionItem(
-          path,
+      const auto connectionResult = result.connections.find(connectionModel.id);
+      const auto connectionState =
+          connectionResult == result.connections.end()
+              ? EntityState::Error
+              : connectionResult->second.state;
+      auto *connection = new ConnectionGraphicsItem(
+          path, connectionState, connectionSelected, railSelected,
           [this, connectionId](QPointF point) {
             addWaypoint(connectionId, point.x(), point.y());
           },
@@ -1255,8 +1110,6 @@ void MainWindow::renderScene(CalculationBundle bundle) {
             }
             QTimer::singleShot(0, this, [this] { refreshScene(); });
           });
-      connection->setPen(QPen(railSelected ? Qt::darkMagenta : Qt::darkBlue,
-                              railSelected ? 5 : 3));
       connection->setData(0,
                           QString::fromStdString(connectionModel.id.value()));
       connection->setData(1, "connection");
@@ -1265,8 +1118,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       scene_->addItem(connection);
       if (connectionSelected)
         connection->setSelected(true);
-      for (int index = 0; index < static_cast<int>(waypoints.size()); ++index) {
-        auto *handle = new WaypointItem(
+      if (connectionSelected)
+        for (int index = 0; index < static_cast<int>(waypoints.size()); ++index) {
+        auto *handle = new WaypointGraphicsItem(
             [this, connectionId, index](QPointF point) {
               moveWaypoint(connectionId, index, point.x(), point.y());
             },
@@ -1278,13 +1132,25 @@ void MainWindow::renderScene(CalculationBundle bundle) {
         handle->setData(1, "waypoint");
         handle->setData(2, index);
         scene_->addItem(handle);
-      }
+        }
     }
   }
   for (const auto &[railId, rail] : service_.project().schematic.nets())
     if (!rail.name.empty() && railBounds.contains(railId)) {
-      auto *label = new RailLabelItem(
-          QString::fromStdString(rail.name), [this, railId](QPointF position) {
+      const auto railResult = result.rails.find(railId);
+      QString tooltip = QString::fromStdString(rail.name);
+      if (railResult != result.rails.end()) {
+        tooltip += QString("\nTension : %1\nPuissance : %2 W")
+                       .arg(railResult->second.voltage
+                                ? QString("%1 V").arg(
+                                      railResult->second.voltage->value, 0, 'g', 8)
+                                : QStringLiteral("—"))
+                       .arg(railResult->second.power.value, 0, 'g', 8);
+      }
+      auto *label = new RailLabelGraphicsItem(
+          QString::fromStdString(rail.name), tooltip,
+          selectedRail_ && *selectedRail_ == railId,
+          [this, railId](QPointF position) {
             updateRailLabelPosition(railId, position.x(), position.y());
           });
       auto layout = service_.project().presentation.rails.find(railId);
@@ -1297,6 +1163,8 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       label->setData(0, QString::fromStdString(railId.value()));
       label->setData(1, "rail-label");
       scene_->addItem(label);
+      if (selectedRail_ && *selectedRail_ == railId)
+        label->setSelected(true);
     }
 
   if (selectedId && items.contains(*selectedId)) {

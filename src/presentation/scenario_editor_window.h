@@ -80,6 +80,7 @@ private:
   std::vector<domain::ScenarioResult> results_;
   std::uint64_t calculationGeneration_{};
   bool rebuilding_{};
+  bool rebuildingTimeline_{};
 };
 
 } // namespace pbt::presentation
