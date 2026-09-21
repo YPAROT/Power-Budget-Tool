@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Yann Parot
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Developed with generative AI assistance; see NOTICE.md.
+
 #include <QtTest>
 
 #include "application/project_service.h"

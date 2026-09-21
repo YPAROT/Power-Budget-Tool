@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Yann Parot
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Developed with generative AI assistance; see NOTICE.md.
+
 #include "presentation/power_analysis_window.h"
 #include "domain/display_labels.h"
 #include "persistence/xlsx_exporter.h"

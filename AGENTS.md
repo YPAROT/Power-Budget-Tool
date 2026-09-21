@@ -39,15 +39,15 @@ Ces règles s'appliquent à l'ensemble du dossier `PowerBudgetTool-v2`.
 - Stocker les préférences de poste dans `QSettings`; ne jamais les ajouter au JSON du projet. Inversement, ne jamais placer un choix métier persistant uniquement dans `QSettings`.
 - Ne pas persister globalement un UUID actif, une sélection de projet ou une transformation de caméra.
 
-## Limites de la première phase
+## Préservation du périmètre stable
 
-- Ne pas ajouter d'interface graphique avant que le modèle, la validation et les scénarios de calcul soient testés.
+- Ne pas modifier une règle métier stabilisée sans mettre à jour sa documentation et ses tests.
 - Ne pas recopier une classe de la V1. Une logique utile peut être réimplémentée seulement après comparaison avec les règles documentées.
 - Ne pas inventer une règle électrique absente des documents : créer ou mettre à jour une ADR, puis adapter la spécification avant le code.
 
-## Commandes de vérification cibles
+## Commandes de vérification
 
-Ces commandes deviendront obligatoires dès que les cibles correspondantes existeront :
+Ces commandes sont obligatoires avant de considérer une tâche terminée :
 
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON

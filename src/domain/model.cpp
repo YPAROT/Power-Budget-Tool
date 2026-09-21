@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Yann Parot
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Developed with generative AI assistance; see NOTICE.md.
+
 #include "domain/model.h"
 #include "domain/custom_law.h"
 #include <algorithm>

@@ -1,5 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Yann Parot
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# Developed with generative AI assistance; see NOTICE.md.
+
 cmake_minimum_required(VERSION 3.25)
-project(PowerBudgetToolV2 VERSION 0.1.0 LANGUAGES CXX)
+project(PowerBudgetToolV2 VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -17,6 +21,7 @@ target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core)
 add_library(pbt_presentation
   src/presentation/component_card_item.cpp
   src/presentation/container_frame_item.cpp
+  src/presentation/help_window.cpp
   src/presentation/main_window.cpp
   src/presentation/navigable_graphics_view.cpp
   src/presentation/power_analysis_window.cpp
@@ -32,10 +37,28 @@ qt_add_resources(pbt_presentation "pbt_icons"
     resources/linear.svg
     resources/dcdc.svg
     resources/custom-law.svg
-    resources/container.svg)
+    resources/container.svg
+    resources/manual.html
+    resources/manual-main.png
+    resources/manual-scenarios.png
+    resources/manual-analysis.png
+    NOTICE.md
+    THIRD_PARTY_NOTICES.md
+    LICENSES/LGPL-3.0.txt
+    LICENSES/GPL-3.0.txt)
 add_executable(power_budget_tool src/app/main.cpp)
 target_link_libraries(power_budget_tool PRIVATE pbt_presentation)
+target_compile_definitions(power_budget_tool PRIVATE PBT_VERSION="${PROJECT_VERSION}")
 install(TARGETS power_budget_tool RUNTIME DESTINATION .)
+install(FILES NOTICE.md THIRD_PARTY_NOTICES.md DESTINATION .)
+install(FILES
+  LICENSES/LGPL-3.0.txt
+  LICENSES/GPL-3.0.txt
+  LICENSES/QT-LICENSES.txt
+  LICENSES/QT-COPYRIGHT.txt
+  LICENSES/GCC-RUNTIME-LIBRARY-EXCEPTION.txt
+  LICENSES/MINGW-W64-RUNTIME.txt
+  DESTINATION licenses)
 qt_generate_deploy_app_script(
   TARGET power_budget_tool
   OUTPUT_SCRIPT pbt_deploy_script
@@ -45,7 +68,18 @@ set(CPACK_PACKAGE_NAME "PowerBudgetToolV2")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_GENERATOR "ZIP")
 include(CPack)
+option(PBT_BUILD_MANUAL_ASSETS "Build the manual screenshot generator" OFF)
+if(PBT_BUILD_MANUAL_ASSETS)
+  add_executable(pbt_manual_screenshots tools/manual_screenshots.cpp)
+  target_link_libraries(pbt_manual_screenshots PRIVATE pbt_presentation)
+endif()
 if(BUILD_TESTING)
+  add_test(NAME pbt_spdx_headers
+    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_spdx.cmake)
+  add_test(NAME pbt_manual_resources
+    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_manual.cmake)
   add_executable(pbt_domain_tests tests/unit/domain_tests.cpp)
   target_link_libraries(pbt_domain_tests PRIVATE pbt_domain Qt6::Test)
   add_test(NAME pbt_domain_tests COMMAND pbt_domain_tests)

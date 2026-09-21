@@ -1,0 +1,89 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yann Parot
+SPDX-License-Identifier: LGPL-3.0-or-later
+Developed with generative AI assistance; see NOTICE.md.
+-->
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Manuel utilisateur — Power Budget Tool V2</title>
+<style>
+body { font-family: sans-serif; line-height: 1.45; margin: 28px; color: #20252a; }
+h1 { color: #234f87; } h2 { color: #315f94; border-bottom: 1px solid #ccd5df; padding-top: 18px; }
+h3 { color: #3c5268; } code, kbd { background: #eef1f4; border-radius: 3px; padding: 2px 5px; }
+table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bfc8d2; padding: 7px; text-align: left; }
+.note { border-left: 4px solid #2f74b5; background: #edf5fc; padding: 10px; }
+.warning { border-left: 4px solid #d18400; background: #fff4d8; padding: 10px; }
+.figure { text-align: center; margin: 18px 0; } .figure img { max-width: 96%; border: 1px solid #aeb8c2; }
+.caption { color: #59636e; font-size: 90%; }
+</style>
+</head>
+<body>
+<h1 id="start">Power Budget Tool V2 — Manuel utilisateur</h1>
+<p>Power Budget Tool modélise un réseau continu unifilaire, calcule les puissances et pertes, puis évalue plusieurs scénarios opérationnels. La version de l’application est visible dans <b>Aide &gt; À propos</b>.</p>
+<h3>Démarrage rapide</h3>
+<ol><li>Ajoutez une source, des convertisseurs et des charges depuis <b>Schéma</b> ou la barre d’outils.</li><li>Raccordez les ports par glisser-déposer.</li><li>Créez les modes ON/OFF, puis ouvrez l’éditeur de scénarios.</li><li>Définissez les limites dans un profil d’analyse.</li><li>Ouvrez l’analyse de puissance pour comparer les courbes et exporter les résultats.</li></ol>
+<div class="note">Les puissances et courants calculés sont des grandeurs positives. La polarité est portée par la tension signée du rail.</div>
+
+<h2 id="schematic">Schéma électrique</h2>
+<p>La fenêtre principale contient le schéma au centre, les modes à gauche et les propriétés, conteneurs et profils à droite. Le schéma est indépendant de sa disposition graphique : déplacer une carte ou une étiquette ne change pas le calcul.</p>
+<div class="figure"><img src="manual-main.png" alt="Fenêtre principale"><div class="caption">Fenêtre principale : modes, schéma et inspecteurs.</div></div>
+<p>Sélectionnez une carte pour modifier son nom et ses paramètres. Toutes les modifications métier passent par l’historique <b>Annuler/Rétablir</b>.</p>
+
+<h2 id="components">Composants</h2>
+<table><tr><th>Type</th><th>Rôle</th><th>Paramètres principaux</th></tr>
+<tr><td>Source</td><td>Produit un rail</td><td>Tension signée non nulle</td></tr>
+<tr><td>Charge</td><td>Consomme une puissance constante</td><td>Puissance nominale</td></tr>
+<tr><td>CV linéaire</td><td>Abaisse une tension sans rendement configuré</td><td>Tension de sortie ; mêmes polarités et |Vin| ≥ |Vout|</td></tr>
+<tr><td>DC/DC</td><td>Convertit selon une courbe de rendement</td><td>Tension de sortie et points puissance/rendement</td></tr>
+<tr><td>Loi personnalisée</td><td>Définit Pin à partir de Pout</td><td>Expression arithmétique sûre</td></tr></table>
+<p>Une courbe DC/DC à un point représente un rendement constant. À partir de deux points, le rendement est interpolé linéairement et prolongé avec la valeur du point extrême.</p>
+
+<h2 id="connections">Connexions et rails</h2>
+<p>Maintenez le bouton gauche sur un port, déplacez la souris puis relâchez-la sur un port compatible. Une sortie peut alimenter plusieurs connexions ; une entrée ne peut recevoir qu’une connexion.</p>
+<ul><li>Un clic sélectionne une connexion et affiche ses poignées.</li><li><kbd>Ctrl</kbd> + clic sélectionne le rail entier.</li><li>Un double-clic sur le câble ajoute un point de passage ; un double-clic sur le losange le supprime.</li><li>Une extrémité déposée dans le vide devient pendante et porte une croix rouge. Glissez cette croix vers un port pour la raccorder.</li></ul>
+<p>Chaque rail possède un label unique, automatique ou manuel. Son infobulle présente la tension et la puissance agrégée ; son UUID reste réservé à l’inspecteur technique.</p>
+
+<h2 id="containers-modes">Conteneurs et modes</h2>
+<p>Un conteneur regroupe des composants ou d’autres conteneurs sans ajouter de comportement électrique. Sélectionnez les entités puis utilisez <b>Créer un conteneur</b>. Son cadre suit ses descendants et son en-tête affiche Pin, Pout et pertes.</p>
+<p>Basculer un conteneur ON ou OFF applique l’état à tous ses descendants. Un mode mémorise un état complet des composants commutables. Le double-clic sur une carte change son état dans le mode affiché, ou son état nominal si aucun mode n’est sélectionné.</p>
+
+<h2 id="scenarios">Scénarios et blocs répétés</h2>
+<div class="figure"><img src="manual-scenarios.png" alt="Éditeur de scénarios"><div class="caption">Éditeur de scénarios et timeline compacte.</div></div>
+<p><b>Affichage &gt; Éditeur de scénarios</b> ouvre une fenêtre indépendante. Un scénario contient une marge et une suite de segments <i>mode + durée</i>. Les actions permettent d’ajouter, retirer ou déplacer les segments.</p>
+<p>Un bloc répété regroupe une séquence locale de segments consécutifs et un nombre de répétitions. Les blocs ne sont pas imbriqués. La timeline compacte montre la séquence développée et conserve ses infobulles lors du zoom.</p>
+
+<h2 id="profiles">Profils et avertissements</h2>
+<p>Les profils définissent des limites indépendantes du schéma : courant et puissance des sources, pertes des composants et conteneurs, et puissance globale. Une limite vide est inactive. Un dépassement produit un avertissement orange mais ne bloque pas le calcul.</p>
+
+<h2 id="analysis">Analyse de puissance</h2>
+<div class="figure"><img src="manual-analysis.png" alt="Analyse de puissance"><div class="caption">Sélection des séries, courbes et légende.</div></div>
+<p><b>Affichage &gt; Analyse de puissance</b> ouvre les courbes du scénario. Cochez les entités à afficher puis les mesures Pin, Pout et Pertes. Les sources, rails, connexions et le système utilisent leur mesure naturelle unique.</p>
+<p>La couleur identifie l’objet ; le style de trait identifie la mesure. Une limite compatible apparaît en tirets de la même couleur. La légende se redimensionne avec son séparateur.</p>
+
+<h2 id="snapshots-export">Instantanés et export</h2>
+<p>Un instantané conserve les résultats détaillés du scénario et du profil au moment de sa création. La comparaison présente les écarts absolus et relatifs d’énergie et de pics.</p>
+<p>L’export XLSX contient une feuille <b>Résumé</b> et une feuille <b>Données</b>. Seules les séries visibles sont exportées, avec leurs labels métier et leurs seuils applicables.</p>
+
+<h2 id="files">Fichiers et récupération</h2>
+<p>Les projets utilisent l’extension <code>.pbt.json</code>. La sauvegarde normale est atomique. Après une première sauvegarde, un autosave distinct est produit uniquement lorsque le projet est modifié. Sa récupération est proposée au démarrage ou à l’ouverture.</p>
+<p><b>Fichier &gt; Fichiers récents</b> conserve dix chemins valides. Ouvrir un fichier récent suit les mêmes règles de récupération et de protection des modifications que l’ouverture classique.</p>
+
+<h2 id="navigation">Navigation et raccourcis</h2>
+<table><tr><th>Geste</th><th>Action</th></tr><tr><td>Molette</td><td>Zoom autour du pointeur</td></tr><tr><td>Bouton central ou Espace + glissement gauche</td><td>Déplacement de la vue</td></tr><tr><td>Maj + molette sur une timeline</td><td>Déplacement horizontal</td></tr><tr><td>Double-clic sur une timeline</td><td>Afficher toute la durée</td></tr><tr><td>F1</td><td>Ouvrir la rubrique d’aide de la fenêtre active</td></tr><tr><td>Ctrl+Z / Ctrl+Y</td><td>Annuler / rétablir</td></tr><tr><td>Suppr</td><td>Supprimer la sélection</td></tr><tr><td>F5</td><td>Recalculer</td></tr></table>
+
+<h2 id="diagnostics">États et diagnostics</h2>
+<table><tr><th>État</th><th>Signification</th></tr><tr><td>ALIMENTÉ</td><td>Le composant reçoit son alimentation et son résultat est disponible.</td></tr><tr><td>OFF</td><td>Le composant est explicitement désactivé et consomme 0 W.</td></tr><tr><td>NON ALIMENTÉ</td><td>Le composant est ON mais sa source amont est OFF ou absente ; il contribue pour 0 W sans erreur.</td></tr><tr><td>AVERTISSEMENT</td><td>Une limite de profil est dépassée ; le calcul reste exploitable.</td></tr><tr><td>INCOMPLET / ERREUR</td><td>Le graphe ou un paramètre empêche le calcul de la branche concernée.</td></tr></table>
+<div class="warning">Une terminaison pendante, un cycle ou un paramètre invalide rend l’analyse incomplète, mais les branches indépendantes restent calculées.</div>
+
+<h2 id="legal">Licence et assistance IA</h2>
+<p>Copyright © 2026 Yann Parot. Power Budget Tool V2 est distribué sous licence GNU Lesser General Public License, version 3 ou ultérieure.</p>
+<p>Ce logiciel a été développé avec l’assistance de systèmes d’intelligence artificielle générative. Certaines parties peuvent avoir été produites partiellement ou entièrement par IA, puis examinées et intégrées sous la responsabilité éditoriale humaine du mainteneur. L’IA n’est ni auteur ni titulaire du copyright.</p>
+<p>Dans les limites permises par la loi, aucune garantie n’est donnée quant à l’exactitude, la sécurité, l’adéquation à un usage particulier ou l’absence de défaut.</p>
+<ul><li><a href="../NOTICE.md">Déclaration complète et assistance IA</a></li><li><a href="../LICENSES/LGPL-3.0.txt">GNU LGPL 3.0</a></li><li><a href="../LICENSES/GPL-3.0.txt">GNU GPL 3.0 associée</a></li><li><a href="../THIRD_PARTY_NOTICES.md">Composants tiers et Qt</a></li></ul>
+
+<h2 id="glossary">Glossaire</h2>
+<dl><dt><b>Rail</b></dt><dd>Entité électrique globale issue d’une sortie productrice.</dd><dt><b>Connexion</b></dt><dd>Liaison autonome entre deux ports, appartenant à un rail.</dd><dt><b>Mode</b></dt><dd>Configuration ON/OFF complète.</dd><dt><b>Scénario</b></dt><dd>Chronologie opérationnelle de modes et de durées.</dd><dt><b>Profil</b></dt><dd>Jeu de limites utilisé pour qualifier les résultats.</dd><dt><b>Instantané</b></dt><dd>Référence nommée de résultats destinée aux comparaisons.</dd></dl>
+</body>
+</html>

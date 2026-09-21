@@ -1,8 +1,8 @@
 # Power Budget Tool V2
 
-Power Budget Tool V2 est une future application de bureau destinée à modéliser un réseau de distribution électrique, calculer son budget de puissance et évaluer son énergie consommée selon différents modes de fonctionnement.
+Power Budget Tool V2 est une application de bureau destinée à modéliser un réseau de distribution électrique, calculer son budget de puissance et évaluer son énergie consommée selon différents modes de fonctionnement.
 
-Le projet contient désormais un premier cœur métier compilable, son moteur de calcul, une sauvegarde JSON initiale et le socle de l'éditeur graphique.
+La version 1.0 fournit le cœur métier, le moteur de calcul, la sauvegarde JSON versionnée et l’éditeur graphique complet.
 
 ## Objectifs
 
@@ -26,7 +26,7 @@ La V1 reste une référence pour comprendre le besoin. Son architecture et son f
 - **Chronologie** : suite ordonnée de modes associés à des durées, appartenant à un scénario opérationnel.
 - **Diagnostic** : erreur ou avertissement produit par la validation ou le calcul.
 
-## Composants prévus
+## Composants disponibles
 
 - Charge à puissance constante.
 - Convertisseur linéaire défini par ses tensions d'entrée et de sortie.
@@ -75,7 +75,7 @@ PowerBudgetTool-v2/
 
 ## État du projet
 
-Étape actuelle : cœur métier, persistance JSON versionnée et espace de travail graphique multi-fenêtres.
+État actuel : version 1.0.0, avec cœur métier testé, persistance JSON versionnée et espace de travail graphique multi-fenêtres.
 
 L'espace de travail sépare désormais le schéma, l'éditeur de scénarios et l'analyse de puissance. Les deux fenêtres spécialisées sont non modales, redimensionnables et maximisables. Le menu `Affichage` permet de rouvrir chaque dock ou fenêtre et de rétablir la disposition par défaut. Les géométries, séparateurs et largeurs de colonnes sont restaurés entre les sessions sans être enregistrés dans le projet.
 
@@ -105,7 +105,13 @@ Les recalculs automatiques sont temporisés puis exécutés hors du thread de l'
 
 Quatre suites de tests couvrent séparément le domaine, la persistance, les commandes applicatives et la présentation. La suite de présentation lance Qt en mode hors écran afin de vérifier le démarrage, le recalcul asynchrone et les widgets essentiels sans dépendre d'un serveur graphique ni d'une interaction manuelle.
 
-Le premier jalon fonctionnel sera un cœur métier testé sans interface graphique. L'éditeur graphique complet sera construit ensuite sur les cas d'usage exposés par la couche application.
+Le menu `Aide` donne accès au manuel utilisateur hors ligne, aux mentions légales et à la version de l’application. Le raccourci `F1` ouvre directement la rubrique correspondant à la fenêtre active.
+
+## Licence et assistance par IA
+
+Copyright © 2026 Yann Parot. Le projet est distribué sous licence `LGPL-3.0-or-later`; les textes complets se trouvent dans `LICENSES/`.
+
+Le logiciel a été développé avec l’assistance de systèmes d’intelligence artificielle générative. Certaines parties du code ou de la documentation peuvent avoir été produites partiellement ou entièrement par IA, puis examinées et intégrées sous la responsabilité éditoriale humaine du mainteneur. L’IA n’est ni auteur ni titulaire du copyright. Le logiciel est fourni sans garantie dans les limites permises par la loi. Voir [NOTICE.md](NOTICE.md) pour la déclaration complète.
 
 ## Compilation
 

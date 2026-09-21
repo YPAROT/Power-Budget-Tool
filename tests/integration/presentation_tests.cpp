@@ -1,8 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Yann Parot
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Developed with generative AI assistance; see NOTICE.md.
+
 #include <QtTest>
 
 #include "presentation/main_window.h"
 #include "presentation/component_card_item.h"
 #include "presentation/container_frame_item.h"
+#include "presentation/help_window.h"
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
@@ -22,12 +27,14 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineF>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QSettings>
 #include <QScreen>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include <QTextBrowser>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -54,6 +61,7 @@ private slots:
   void containerHeaderKeepsFrameInteraction();
   void temporalLabelsAndPensStayInvariantDuringZoom();
   void schematicItemsSeparateStateSelectionAndInteraction();
+  void helpMenuOpensSearchableContextualManual();
 };
 
 void PresentationTests::initTestCase() {
@@ -493,6 +501,40 @@ void PresentationTests::schematicItemsSeparateStateSelectionAndInteraction() {
   QVERIFY(rail.flags().testFlag(QGraphicsItem::ItemIgnoresTransformations));
   QCOMPARE(rail.toolTip(),
            QStringLiteral("5V\nTension : 5 V\nPuissance : 2 W"));
+}
+
+void PresentationTests::helpMenuOpensSearchableContextualManual() {
+  QCoreApplication::setApplicationVersion("1.0.0");
+  MainWindow window;
+  window.show();
+  auto *manualAction = window.findChild<QAction *>("userManualAction");
+  QVERIFY(manualAction);
+  QCOMPARE(manualAction->shortcut(), QKeySequence::HelpContents);
+  manualAction->trigger();
+
+  auto *help = window.findChild<HelpWindow *>();
+  QVERIFY(help);
+  QVERIFY(help->isVisible());
+  auto *browser = help->findChild<QTextBrowser *>("helpBrowser");
+  auto *search = help->findChild<QLineEdit *>("helpSearch");
+  auto *contents = help->findChild<QTreeWidget *>("helpContents");
+  QVERIFY(browser);
+  QVERIFY(search);
+  QVERIFY(contents);
+  QVERIFY(contents->topLevelItemCount() >= 10);
+  QVERIFY(browser->toPlainText().contains("Schéma électrique"));
+  QVERIFY(browser->toPlainText().contains("assistance de systèmes"));
+  QVERIFY(!QImage(":/icons/resources/manual-main.png").isNull());
+  QVERIFY(!QImage(":/icons/resources/manual-scenarios.png").isNull());
+  QVERIFY(!QImage(":/icons/resources/manual-analysis.png").isNull());
+  QVERIFY(QFile(":/icons/NOTICE.md").exists());
+  QVERIFY(QFile(":/icons/LICENSES/LGPL-3.0.txt").exists());
+
+  help->showSection("analysis");
+  QCOMPARE(browser->source().fragment(), QStringLiteral("analysis"));
+  search->setText("instantané");
+  QVERIFY(QMetaObject::invokeMethod(search, "returnPressed"));
+  QVERIFY(browser->textCursor().hasSelection());
 }
 
 QTEST_MAIN(PresentationTests)

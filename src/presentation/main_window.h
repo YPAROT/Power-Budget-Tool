@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Yann Parot
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Developed with generative AI assistance; see NOTICE.md.
+
 #pragma once
 
 #include "application/project_service.h"
@@ -27,6 +31,7 @@ class QCloseEvent;
 namespace pbt::presentation {
 
 class NavigableGraphicsView;
+class HelpWindow;
 class PowerAnalysisWindow;
 class ScenarioEditorWindow;
 
@@ -90,6 +95,8 @@ private:
   void openScenarioEditor();
   void openPowerAnalysis(std::optional<domain::ScenarioId> = std::nullopt,
                          std::optional<domain::ProfileId> = std::nullopt);
+  void openHelp(const QString &section = {});
+  void showAbout();
   void notifyProjectChanged();
   void restoreUiState();
   void saveUiState();
@@ -134,6 +141,7 @@ private:
   QPushButton *deleteModeButton_{};
   ScenarioEditorWindow *scenarioEditorWindow_{};
   PowerAnalysisWindow *powerAnalysisWindow_{};
+  HelpWindow *helpWindow_{};
   QMenu *recentFilesMenu_{};
   QAction *scenarioWindowAction_{};
   QAction *analysisWindowAction_{};

@@ -1,6 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Yann Parot
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Developed with generative AI assistance; see NOTICE.md.
+
 #include "presentation/main_window.h"
 #include "presentation/component_card_item.h"
 #include "presentation/container_frame_item.h"
+#include "presentation/help_window.h"
 #include "presentation/navigable_graphics_view.h"
 #include "presentation/power_analysis_window.h"
 #include "presentation/scenario_editor_window.h"
@@ -11,6 +16,7 @@
 #include "persistence/json_project_store.h"
 
 #include <QCheckBox>
+#include <QCoreApplication>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDockWidget>
@@ -172,6 +178,18 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   viewMenu->addSeparator();
   viewMenu->addAction("Réinitialiser la disposition", this,
                       [this] { resetUiState(); });
+
+  auto *helpMenu = menuBar()->addMenu("Aide");
+  auto *manualAction = helpMenu->addAction(
+      style()->standardIcon(QStyle::SP_DialogHelpButton), "Manuel utilisateur",
+      QKeySequence::HelpContents, this, [this] { openHelp("schematic"); });
+  manualAction->setObjectName("userManualAction");
+  helpMenu->addAction("Licence et mentions légales", this,
+                      [this] { openHelp("legal"); });
+  helpMenu->addSeparator();
+  auto *aboutAction = helpMenu->addAction("À propos de Power Budget Tool", this,
+                                          [this] { showAbout(); });
+  aboutAction->setObjectName("aboutAction");
 
   auto *toolbar = addToolBar("Schéma");
   toolbar->setObjectName("schematicToolbar");
@@ -445,6 +463,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   scenarioEditorWindow_->installEventFilter(this);
   powerAnalysisWindow_ = new PowerAnalysisWindow(service_, this);
   powerAnalysisWindow_->installEventFilter(this);
+  helpWindow_ = new HelpWindow(this);
+  const auto addContextHelp = [this](QWidget *window, const QString &section) {
+    auto *action = new QAction(window);
+    action->setShortcut(QKeySequence::HelpContents);
+    action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(action, &QAction::triggered, this,
+            [this, section] { openHelp(section); });
+    window->addAction(action);
+  };
+  addContextHelp(scenarioEditorWindow_, "scenarios");
+  addContextHelp(powerAnalysisWindow_, "analysis");
   scenarioEditorWindow_->restoreUiState();
   rebuildRecentFilesMenu();
   recalculationTimer_ = new QTimer(this);
@@ -459,7 +488,26 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(autosaveTimer_, &QTimer::timeout, this, [this] { autosave(); });
   autosaveTimer_->start();
   restoreUiState();
-  QTimer::singleShot(0, this, [this] { recoverAutosaveAtStartup(); });
+  if (!qEnvironmentVariableIsSet("PBT_SKIP_STARTUP_RECOVERY"))
+    QTimer::singleShot(0, this, [this] { recoverAutosaveAtStartup(); });
+}
+
+void MainWindow::openHelp(const QString &section) {
+  helpWindow_->showSection(section);
+}
+
+void MainWindow::showAbout() {
+  QMessageBox::about(
+      this, "À propos de Power Budget Tool",
+      QString("<h3>Power Budget Tool V2 %1</h3>"
+              "<p>Copyright © 2026 Yann Parot</p>"
+              "<p>Distribué sous licence LGPL-3.0-or-later.</p>"
+              "<p>Développé avec l’assistance de systèmes d’IA générative. "
+              "Certaines parties peuvent avoir été produites partiellement ou "
+              "entièrement par IA, puis examinées sous responsabilité humaine.</p>"
+              "<p>Ce logiciel est fourni sans garantie, dans les limites permises "
+              "par la loi. Consultez <b>Aide &gt; Licence et mentions légales</b>.</p>")
+          .arg(QCoreApplication::applicationVersion()));
 }
 
 void MainWindow::addSource() {
