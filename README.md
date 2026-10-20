@@ -81,7 +81,7 @@ L'espace de travail sépare désormais le schéma, l'éditeur de scénarios et l
 
 La molette zoome le schéma autour du pointeur sur les deux axes. Le bouton central ou `Espace + glissement gauche` déplace la vue. Les timelines utilisent les mêmes gestes, mais leur zoom est exclusivement horizontal ; un double-clic réaffiche toute la durée. `Maj + molette` déplace horizontalement une timeline.
 
-Le menu `Fichier > Fichiers récents` conserve jusqu'à dix projets valides. Une ouverture récente passe par le même autosave et la même proposition de récupération qu'une ouverture classique.
+Le menu `Fichier > Nouveau projet` permet de repartir d'un document vide après avoir proposé de sauvegarder les modifications en cours. Le menu `Fichier > Fichiers récents` conserve jusqu'à dix projets valides. Une ouverture récente passe par le même autosave et la même proposition de récupération qu'une ouverture classique.
 
 L'éditeur permet actuellement d'ajouter une source, une charge, un convertisseur linéaire, un DC/DC à courbe de rendement et un composant à loi personnalisée, de les raccorder directement par leurs ports, de calculer le budget et d'afficher Pin, Pout, pertes et états. L'inspecteur du DC/DC permet d'éditer tous les points puissance/rendement. La loi personnalisée exprime `Pin` à partir de `Pout` avec des nombres, les quatre opérations et des parenthèses, sans moteur de script. Les déplacements et modifications passent par les commandes annulables/rétablissables de la couche application.
 

@@ -104,6 +104,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   });
 
   auto *fileMenu = menuBar()->addMenu("Fichier");
+  auto *newProjectAction = fileMenu->addAction(
+      style()->standardIcon(QStyle::SP_FileIcon), "Nouveau projet",
+      QKeySequence::New, this, [this] { newProject(); });
+  newProjectAction->setObjectName("newProjectAction");
   auto *openAction = fileMenu->addAction(
       style()->standardIcon(QStyle::SP_DialogOpenButton), "Ouvrir…",
       QKeySequence::Open, this, [this] { open(); });
@@ -2140,6 +2144,53 @@ void MainWindow::rebuildRecentFilesMenu() {
 void MainWindow::openRecent(const QString &file) {
   autosave();
   loadProjectFile(file, true);
+}
+
+bool MainWindow::confirmProjectReplacement() {
+  if (!service_.isModified())
+    return true;
+
+  const auto choice = QMessageBox::warning(
+      this, "Modifications non sauvegardées",
+      "Le projet contient des modifications non sauvegardées. "
+      "Voulez-vous les sauvegarder avant de créer un nouveau projet ?",
+      QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+      QMessageBox::Save);
+  if (choice == QMessageBox::Cancel)
+    return false;
+  if (choice == QMessageBox::Save) {
+    save();
+    return !service_.isModified();
+  }
+  if (!currentFile_.isEmpty())
+    persistence::JsonProjectStore::discardAutosave(currentFile_);
+  return true;
+}
+
+void MainWindow::newProject() {
+  if (!confirmProjectReplacement())
+    return;
+
+  domain::Project project;
+  project.name = "Nouveau projet";
+  service_.replaceProject(std::move(project), false);
+  currentFile_.clear();
+  lastAutosaveSerial_ = service_.changeSerial();
+  inspectedComponent_.reset();
+  inspectedRail_.reset();
+  selectedConnection_.reset();
+  selectedRail_.reset();
+  activeMode_.reset();
+  activeProfile_.reset();
+  activeContainer_.reset();
+  latestAnalysis_.reset();
+  placementIndex_ = 0;
+  view_->resetZoom();
+  scenarioEditorWindow_->refresh();
+  powerAnalysisWindow_->refresh();
+  refreshScene();
+  setWindowTitle("Power Budget Tool V2");
+  statusBar()->showMessage("Nouveau projet créé", 3000);
 }
 
 void MainWindow::save() {

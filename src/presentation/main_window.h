@@ -70,6 +70,8 @@ private:
   void startRecalculation();
   void renderScene(CalculationBundle);
   void calculate();
+  void newProject();
+  bool confirmProjectReplacement();
   void save();
   void open();
   void openRecent(const QString &);

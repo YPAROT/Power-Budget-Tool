@@ -50,6 +50,7 @@ private slots:
   void initTestCase();
   void init();
   void mainWindowCompletesBackgroundCalculation();
+  void fileMenuExposesNewProjectAction();
   void analysisTreeUsesCompactResizableColorColumn();
   void auxiliaryWindowsAreUniqueAndIndependent();
   void graphicsViewsUseTheExpectedZoomAxes();
@@ -82,6 +83,18 @@ void PresentationTests::mainWindowCompletesBackgroundCalculation() {
   QVERIFY(status);
   QTRY_VERIFY_WITH_TIMEOUT(status->text() != QStringLiteral("Calcul…"), 5000);
   QVERIFY(status->text().contains(QStringLiteral("Valide")));
+}
+
+void PresentationTests::fileMenuExposesNewProjectAction() {
+  MainWindow window;
+  auto *action = window.findChild<QAction *>("newProjectAction");
+  QVERIFY(action);
+  QCOMPARE(action->text(), QStringLiteral("Nouveau projet"));
+  QCOMPARE(action->shortcut(), QKeySequence::New);
+  QVERIFY(action->isEnabled());
+
+  action->trigger();
+  QCOMPARE(window.windowTitle(), QStringLiteral("Power Budget Tool V2"));
 }
 
 void PresentationTests::analysisTreeUsesCompactResizableColorColumn() {
