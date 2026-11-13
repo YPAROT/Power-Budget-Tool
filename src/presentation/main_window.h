@@ -24,6 +24,8 @@ class QMenu;
 class QPushButton;
 class QTableWidget;
 class QTableWidgetItem;
+class QTabBar;
+class QTreeWidget;
 class QPointF;
 class QTimer;
 class QCloseEvent;
@@ -34,6 +36,7 @@ class NavigableGraphicsView;
 class HelpWindow;
 class PowerAnalysisWindow;
 class ScenarioEditorWindow;
+class BoardViewWindow;
 
 class MainWindow : public QMainWindow {
 public:
@@ -61,6 +64,10 @@ private:
   void moveWaypoint(const domain::ConnectionId &, int index, double, double);
   void deleteWaypoint(const domain::ConnectionId &, int index);
   void dropConnection(const domain::PortId &, const QPointF &);
+  void dropBlockPort(const domain::BlockId &, const domain::BlockPortId &,
+                     const QPointF &);
+  void dropInternalBlockPort(const domain::BlockId &, const domain::BlockPortId &,
+                             const QPointF &);
   void dropEndpoint(const domain::ConnectionId &, int endpoint,
                     const QPointF &);
   void highlightCompatiblePorts(
@@ -81,8 +88,14 @@ private:
   void recoverAutosaveAtStartup();
   bool loadProjectFile(const QString &, bool offerRecovery);
   void updatePosition(const domain::ComponentId &, double, double);
+  void updateBlockPosition(const domain::BlockId &, double, double);
   void updateInspectorFromSelection();
   void showComponentInInspector(const domain::ComponentId &);
+  void showBlockInInspector(const domain::BlockId &);
+  void rebuildBlockInspector();
+  void addInspectorBlockPort(domain::PortDirection);
+  void removeInspectorBlockPort();
+  void openInspectorBlockPortRail();
   void showRailInInspector(const domain::RailId &);
   void showConnectionInInspector(const domain::ConnectionId &);
   void updateRailLabelPosition(const domain::RailId &, double, double);
@@ -112,11 +125,27 @@ private:
   void deleteProfile();
   void updateProfileThreshold(QTableWidgetItem *);
   void updateContainerProfileThreshold(QTableWidgetItem *);
+  void updateBlockProfileThreshold(QTableWidgetItem *);
   void createContainer();
   void rebuildContainersPanel();
   void selectContainer(int index);
   void applyContainer();
   void deleteContainer();
+  void promoteContainerToBlock();
+  void createBlock();
+  void importOdbForSelectedBlock();
+  void cleanSelectedBlockBoard();
+  void removeOdbFromSelectedBlock();
+  void openBoardView(std::optional<domain::BlockId> = std::nullopt);
+  void beginBoardAssociation(domain::BlockId, std::string reference);
+  void finishBoardAssociation(bool validate);
+  void rebuildBlocksPanel();
+  void promoteSelectedRailToBlockPort(domain::PortDirection);
+  void removeSelectedRailBlockPort();
+  void renameSelectedRailBlockPort();
+  void synchronizeActiveBlockPorts();
+  void openBlockView(std::optional<domain::BlockId>);
+  void closeBlockView(int);
 
   application::ProjectService service_;
   QGraphicsScene *scene_{};
@@ -131,6 +160,11 @@ private:
   QLabel *secondaryLabel_{};
   QDoubleSpinBox *secondaryEdit_{};
   QLabel *inspectorHint_{};
+  QWidget *blockInspectorPanel_{};
+  QComboBox *blockParentEdit_{};
+  QTableWidget *blockMembersTable_{};
+  QTableWidget *blockPortsTable_{};
+  QPushButton *blockRemovePortButton_{};
   QPushButton *applyButton_{};
   QTableWidget *efficiencyTable_{};
   QLabel *lawLabel_{};
@@ -144,6 +178,7 @@ private:
   ScenarioEditorWindow *scenarioEditorWindow_{};
   PowerAnalysisWindow *powerAnalysisWindow_{};
   HelpWindow *helpWindow_{};
+  BoardViewWindow *boardViewWindow_{};
   QMenu *recentFilesMenu_{};
   QAction *scenarioWindowAction_{};
   QAction *analysisWindowAction_{};
@@ -152,6 +187,7 @@ private:
   QComboBox *profileSelector_{};
   QTableWidget *profileTable_{};
   QTableWidget *containerProfileTable_{};
+  QTableWidget *blockProfileTable_{};
   QCheckBox *globalLossEnabled_{};
   QDoubleSpinBox *globalLossLimit_{};
   QPushButton *renameProfileButton_{};
@@ -164,11 +200,23 @@ private:
   QTableWidget *containerMembers_{};
   QLabel *containerResult_{};
   QPushButton *deleteContainerButton_{};
+  QPushButton *promoteContainerButton_{};
+  QTreeWidget *blockTree_{};
+  QTabBar *schematicTabs_{};
+  QWidget *associationBanner_{};
+  QLabel *associationLabel_{};
+  QPushButton *associationValidateButton_{};
+  std::optional<domain::BlockId> associationBlock_;
+  std::optional<domain::BoardAssociationTarget> associationCandidate_;
+  std::string associationReference_;
   std::optional<domain::ComponentId> inspectedComponent_;
+  std::optional<domain::BlockId> inspectedBlock_;
+  bool rebuildingBlockInspector_{};
   std::optional<domain::RailId> inspectedRail_;
   std::optional<domain::ModeId> activeMode_;
   std::optional<domain::ProfileId> activeProfile_;
   std::optional<domain::ContainerId> activeContainer_;
+  std::optional<domain::BlockId> activeBlock_;
   std::optional<domain::ConnectionId> selectedConnection_;
   std::optional<domain::RailId> selectedRail_;
   QString currentFile_;

@@ -17,7 +17,7 @@
 
 namespace pbt::presentation {
 
-enum class CardVisualState { Powered, Off, Unpowered, Warning, Error };
+enum class CardVisualState { Powered, Partial, Off, Unpowered, Warning, Error };
 
 struct ComponentCardContent {
   QString name;
@@ -65,6 +65,25 @@ private:
   std::function<void(QPointF)> moved_;
   std::function<void()> toggled_;
   QPointF dragStart_;
+};
+
+struct BlockCardPort { domain::BlockPortId id; QString name; domain::PortDirection direction; };
+
+class BlockCardItem final : public QGraphicsRectItem {
+public:
+  BlockCardItem(ComponentCardContent, std::vector<BlockCardPort>,
+                std::function<void(QPointF)> moved, std::function<void()> opened);
+  QPointF portAnchor(const domain::BlockPortId &) const;
+  qreal cardWidth() const { return rect().width(); }
+protected:
+  void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget *) override;
+  void mousePressEvent(QGraphicsSceneMouseEvent *) override;
+  void mouseReleaseEvent(QGraphicsSceneMouseEvent *) override;
+  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *) override;
+private:
+  ComponentCardContent content_; std::vector<BlockCardPort> ports_;
+  std::map<domain::BlockPortId,QPointF> anchors_;
+  std::function<void(QPointF)> moved_; std::function<void()> opened_; QPointF start_;
 };
 
 } // namespace pbt::presentation

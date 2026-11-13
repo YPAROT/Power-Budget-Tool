@@ -95,3 +95,9 @@ La sauvegarde reçoit un instantané cohérent du projet. Elle ne parcourt pas l
 Les types de composants sont décrits par des données et des comportements métier explicites. L'ajout d'un composant ne doit pas nécessiter un `switch` dispersé dans la fenêtre principale, le moteur, la sauvegarde et la scène.
 
 Une extension LTspice éventuelle sera un adaptateur d'import. Elle produira les mêmes commandes ou objets de transfert que l'éditeur natif et ne deviendra pas une dépendance du domaine.
+
+L'import ODB++ suit la même frontière : le lecteur sécurisé appartient à la persistance et produit un modèle normalisé de carte. Le domaine ne connaît ni ZIP ni primitives Qt. La réimplémentation est indépendante de GenericDCL afin de préserver la licence LGPL de Power Budget Tool.
+
+Le format mineur 12 persiste les contours de packages et pads sous forme de polylignes indépendantes de Qt ainsi que des associations ODB++ à cible typée. La présentation fournit une fenêtre non modale carte–table synchronisée ; les changements d'affichage, de catégorie et d'association passent par `ProjectService` afin de rester atomiques et annulables. Une référence physique peut être associée à un composant, un conteneur ou un bloc enfant. Les associations restent univoques et exclusives : deux cibles ne peuvent jamais couvrir le même composant logique. La dissipation d'une cible agrégée est calculée dynamiquement à partir de ses membres effectifs.
+
+La vue dissipative ODB++ reste entièrement dérivée : `ProjectService` calcule, pour l'analyse nominale ou un mode, les pertes associées, la puissance résiduelle et les densités surfaciques à partir du profil et des empreintes. La palette thermique, la légende et le choix d'analyse appartiennent à la présentation et n'ajoutent aucune donnée au format projet.

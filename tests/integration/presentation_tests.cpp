@@ -4,7 +4,10 @@
 
 #include <QtTest>
 
+#include <algorithm>
+
 #include "presentation/main_window.h"
+#include "presentation/board_view_window.h"
 #include "presentation/component_card_item.h"
 #include "presentation/container_frame_item.h"
 #include "presentation/help_window.h"
@@ -33,6 +36,8 @@
 #include <QSettings>
 #include <QScreen>
 #include <QTemporaryDir>
+#include <QTabBar>
+#include <QTableWidget>
 #include <QTreeWidget>
 #include <QTextBrowser>
 #include <QWheelEvent>
@@ -51,19 +56,26 @@ private slots:
   void init();
   void mainWindowCompletesBackgroundCalculation();
   void fileMenuExposesNewProjectAction();
+  void projectNameIsSharedByRootTabAndBlockTree();
+  void profileEditorExposesBlockLossLimits();
   void analysisTreeUsesCompactResizableColorColumn();
+  void analysisTreeMirrorsBlocksContainersAndSearches();
   void auxiliaryWindowsAreUniqueAndIndependent();
   void graphicsViewsUseTheExpectedZoomAxes();
   void recentFilesMigrateAndDiscardMissingEntries();
   void workspaceRestoresDockVisibility();
   void componentCardsKeepStableGeometryAndElideLongNames();
   void componentCardsUseSharedIconsAndDistinctStates();
+  void blockCardsAdaptToPortsAndExposeStableAnchors();
   void containerHeadersStayCompactAndExposeWarnings();
   void containerHeaderKeepsFrameInteraction();
   void temporalLabelsAndPensStayInvariantDuringZoom();
   void schematicItemsSeparateStateSelectionAndInteraction();
   void helpMenuOpensSearchableContextualManual();
+  void odbBoardViewFiltersAndSynchronizesFaces();
 };
+
+void PresentationTests::odbBoardViewFiltersAndSynchronizesFaces(){ProjectService service;auto load=makeLoad("Charge",{1});QVERIFY(service.addComponent(load,{0,0}).accepted);auto mode=newId<ModeTag>();QVERIFY(service.createMode(mode,"Mode thermique").accepted);HierarchicalBlock block{newId<BlockTag>(),"Carte"};block.components={load.id};BoardAttachment board;PhysicalComponent top;top.reference="U1";top.side="TOP";top.positionXmm=10;top.positionYmm=10;PhysicalComponent bottom;bottom.reference="U2";bottom.side="BOTTOM";bottom.positionXmm=80;bottom.positionYmm=10;PhysicalComponent hidden;hidden.reference="U3";hidden.side="TOP";hidden.included=false;board.components={top,bottom,hidden};board.profile={{0,0},{100,0},{100,50},{0,50}};board.associations.push_back({load.id,"U1"});block.board=board;QVERIFY(service.createBlock(block).accepted);BoardViewWindow window(service,[](BlockId,std::string){},[]{});window.refresh(block.id);window.show();QCoreApplication::processEvents();auto*table=window.findChild<QTableWidget*>("odbComponentsTable");auto*view=window.findChild<NavigableGraphicsView*>("odbBoardGraphicsView");auto*selector=window.findChild<QComboBox*>("odbThermalAnalysisSelector");auto*legend=window.findChild<QWidget*>("odbThermalLegend");QVERIFY(table);QVERIFY(view);QVERIFY(selector);QVERIFY(legend);QCOMPARE(selector->count(),2);QCOMPARE(table->rowCount(),2);QVERIFY(table->item(0,4)->text().contains("Composant"));QVERIFY(table->item(0,5)->text().contains("Charge"));const double initialScale=view->transform().m11();const QPointF local(view->viewport()->rect().center());QWheelEvent wheel(local,view->mapToGlobal(local.toPoint()),{},{0,120},Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(view->viewport(),&wheel);QVERIFY(view->transform().m11()>initialScale);const auto zoomed=view->transform().m11();QAction*thermalAction=nullptr;for(auto*action:window.findChildren<QAction*>())if(action->text()=="Vue dissipative")thermalAction=action;QVERIFY(thermalAction);thermalAction->trigger();QCoreApplication::processEvents();QVERIFY(legend->isVisible());QCOMPARE(view->transform().m11(),zoomed);bool associatedTooltip=false,associatedBlue=false;for(auto*item:view->scene()->items())if(item->data(0).toString()=="U1"&&item->data(1).toString()=="component-shape"){associatedTooltip=item->toolTip().contains("W/mm²")&&item->toolTip().contains("Puissance");const auto color=item->data(2).value<QColor>();associatedBlue=color.blue()>color.red();}QVERIFY(associatedTooltip);QVERIFY(associatedBlue);selector->setCurrentIndex(1);QCoreApplication::processEvents();table->selectRow(1);QCoreApplication::processEvents();QAction*bottomAction=nullptr;for(auto*action:window.findChildren<QAction*>())if(action->text()=="Bottom")bottomAction=action;QVERIFY(bottomAction);QVERIFY(bottomAction->isChecked());QCOMPARE(table->item(table->currentRow(),0)->text(),QString("U2"));bool unmappedTooltip=false,unmappedGray=false;for(auto*item:view->scene()->items())if(item->data(0).toString()=="U2"&&item->data(1).toString()=="component-shape"){unmappedTooltip=item->toolTip().contains("Non associé");const auto color=item->data(2).value<QColor>();const auto low=std::min({color.red(),color.green(),color.blue()}),high=std::max({color.red(),color.green(),color.blue()});unmappedGray=high-low<=10;}QVERIFY(unmappedTooltip);QVERIFY(unmappedGray);}
 
 void PresentationTests::initTestCase() {
   QCoreApplication::setOrganizationName("PowerBudgetToolTests");
@@ -75,6 +87,29 @@ void PresentationTests::initTestCase() {
 }
 
 void PresentationTests::init() { QSettings{}.clear(); }
+
+void PresentationTests::blockCardsAdaptToPortsAndExposeStableAnchors(){const auto in1=newId<BlockPortTag>(),in2=newId<BlockPortTag>(),out=newId<BlockPortTag>();std::vector<BlockCardPort> ports{{in1,"Very long input rail name",PortDirection::Input},{in2,"Second input",PortDirection::Input},{out,"Output",PortDirection::Output}};BlockCardItem card({"A long hierarchical block name","BLOC • 2/3 ON • 2/3 alimentés",{},CardVisualState::Partial,1.0,0.8,0.2},ports,[](QPointF){},[]{});QVERIFY(card.rect().width()>=300);QVERIFY(card.rect().height()>120);QVERIFY(card.portAnchor(in1).y()>120);QCOMPARE(card.portAnchor(in1).x(),0.0);QCOMPARE(card.portAnchor(out).x(),card.rect().width());QVERIFY(card.portAnchor(in2).y()>card.portAnchor(in1).y());BlockCardItem empty({"Empty","BLOC • 0/0 ON • 0/0 alimentés",{},CardVisualState::Off,0.0,0.0,0.0},{},[](QPointF){},[]{});QCOMPARE(empty.rect().height(),120.0);HierarchicalPortItem input(PortDirection::Input,"IN","R",[](QPointF){}),output(PortDirection::Output,"OUT","R",[](QPointF){});QVERIFY(input.boundingRect().center().x()<0);QVERIFY(output.boundingRect().center().x()>0);}
+
+void PresentationTests::projectNameIsSharedByRootTabAndBlockTree() {
+  MainWindow window;
+  auto *tabs = window.findChild<QTabBar *>("schematicTabs");
+  auto *tree = window.findChild<QTreeWidget *>("blocksTree");
+  QVERIFY(tabs);
+  QVERIFY(tree);
+  QTRY_COMPARE(tree->topLevelItemCount(), 1);
+  QCOMPARE(tabs->tabText(0), QString("Nouveau projet"));
+  QCOMPARE(tree->topLevelItem(0)->text(0), tabs->tabText(0));
+}
+
+void PresentationTests::profileEditorExposesBlockLossLimits() {
+  MainWindow window;
+  auto *table = window.findChild<QTableWidget *>("blockProfileTable");
+  QVERIFY(table);
+  QCOMPARE(table->columnCount(), 2);
+  QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("Bloc"));
+  QCOMPARE(table->horizontalHeaderItem(1)->text(),
+           QStringLiteral("Pertes max. (W)"));
+}
 
 void PresentationTests::mainWindowCompletesBackgroundCalculation() {
   MainWindow window;
@@ -143,6 +178,22 @@ void PresentationTests::analysisTreeUsesCompactResizableColorColumn() {
   auto *chart = window.findChild<QGraphicsView *>("powerChartView");
   QVERIFY(chart);
   QTRY_VERIFY_WITH_TIMEOUT(chart->scene()->items().size() > 2, 5000);
+}
+
+void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
+  ProjectService service;
+  auto source=makeSource("Source",{12}),converter=makeDcDcConverter("Convertisseur",{5},{{{0},{0.9}}}),load=makeLoad("Charge interne",{2});
+  const auto sourceId=source.id,converterId=converter.id,loadId=load.id;
+  QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(converter,{100,0}).accepted);QVERIFY(service.addComponent(load,{200,0}).accepted);
+  Container parent{newId<ContainerTag>(),"Alimentation",{}, {converterId}};QVERIFY(service.createContainer(parent).accepted);
+  Container child{newId<ContainerTag>(),"Charges",parent.id,{loadId}};QVERIFY(service.createContainer(child).accepted);
+  HierarchicalBlock block{newId<BlockTag>(),"Carte FPGA"};block.components={converterId,loadId};block.containers={parent.id};QVERIFY(service.createBlock(block).accepted);
+  const auto mode=newId<ModeTag>();QVERIFY(service.createMode(mode,"Nominal").accepted);const auto scenario=newId<ScenarioTag>();QVERIFY(service.createScenario(scenario,"Mission").accepted);QVERIFY(service.addScenarioSegment(scenario,mode,{1}).accepted);
+  PowerAnalysisWindow window(service);window.refresh(scenario);auto*tree=window.findChild<QTreeWidget*>("analysisEntityTree");QVERIFY(tree);QCOMPARE(tree->topLevelItemCount(),1);
+  auto find=[&](const QString&text){const auto matches=tree->findItems(text,Qt::MatchExactly|Qt::MatchRecursive);return matches.isEmpty()?static_cast<QTreeWidgetItem*>(nullptr):matches.front();};
+  auto*blockItem=find("Carte FPGA");auto*parentItem=find("Alimentation");auto*childItem=find("Charges");auto*loadItem=find("Charge interne");QVERIFY(blockItem);QVERIFY(parentItem);QVERIFY(childItem);QVERIFY(loadItem);QCOMPARE(parentItem->parent(),blockItem);QCOMPARE(childItem->parent(),parentItem);QCOMPARE(loadItem->parent(),childItem);QVERIFY(!blockItem->isExpanded());
+  auto*search=window.findChild<QLineEdit*>("analysisEntitySearch");QVERIFY(search);search->setText("Charge interne");QVERIFY(!loadItem->isHidden());QVERIFY(childItem->isExpanded());QCOMPARE(tree->findItems("Convertisseur",Qt::MatchExactly|Qt::MatchRecursive).size(),1);
+  Q_UNUSED(sourceId);
 }
 
 void PresentationTests::auxiliaryWindowsAreUniqueAndIndependent() {
@@ -285,7 +336,7 @@ void PresentationTests::componentCardsKeepStableGeometryAndElideLongNames() {
   QVERIFY(lines.back().endsWith(QChar(0x2026)));
   QCOMPARE(card.toolTip(), longName);
 
-  for (const auto state : {CardVisualState::Powered, CardVisualState::Off,
+  for (const auto state : {CardVisualState::Powered, CardVisualState::Partial, CardVisualState::Off,
                            CardVisualState::Unpowered,
                            CardVisualState::Warning, CardVisualState::Error}) {
     content.state = state;
@@ -316,7 +367,7 @@ void PresentationTests::componentCardsUseSharedIconsAndDistinctStates() {
   }
 
   QList<QImage> renderings;
-  for (const auto state : {CardVisualState::Powered, CardVisualState::Off,
+  for (const auto state : {CardVisualState::Powered, CardVisualState::Partial, CardVisualState::Off,
                            CardVisualState::Unpowered,
                            CardVisualState::Warning, CardVisualState::Error}) {
     QGraphicsScene scene;

@@ -25,6 +25,7 @@
 #include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -70,6 +71,8 @@ QString limitMetricName(LimitMetric m) {
     return "Pertes composant";
   case LimitMetric::ContainerLoss:
     return "Pertes conteneur";
+  case LimitMetric::BlockLoss:
+    return "Pertes bloc";
   }
   return "Mesure";
 }
@@ -172,6 +175,32 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   splitter_->setObjectName("analysisSplitter");
   auto *choicesPanel = new QWidget(splitter_);
   auto *choices = new QVBoxLayout(choicesPanel);
+  auto *treeTools = new QHBoxLayout;
+  entitySearch_ = new QLineEdit(choicesPanel);
+  entitySearch_->setObjectName("analysisEntitySearch");
+  entitySearch_->setPlaceholderText("Rechercher un objet…");
+  auto *expandButton = new QPushButton("Tout développer", choicesPanel);
+  expandButton->setObjectName("analysisExpandAllButton");
+  auto *collapseButton = new QPushButton("Tout replier", choicesPanel);
+  collapseButton->setObjectName("analysisCollapseAllButton");
+  auto *revealButton = new QPushButton("Révéler", choicesPanel);
+  revealButton->setObjectName("analysisRevealButton");
+  treeTools->addWidget(entitySearch_, 1);
+  treeTools->addWidget(expandButton);
+  treeTools->addWidget(collapseButton);
+  treeTools->addWidget(revealButton);
+  choices->addLayout(treeTools);
+  auto *entityFilters = new QHBoxLayout;
+  showComponents_ = new QCheckBox("Composants", choicesPanel);
+  showContainers_ = new QCheckBox("Blocs / conteneurs", choicesPanel);
+  showRails_ = new QCheckBox("Rails", choicesPanel);
+  showConnections_ = new QCheckBox("Connexions", choicesPanel);
+  for (auto *filter : {showComponents_, showContainers_, showRails_,
+                       showConnections_}) {
+    filter->setChecked(true);
+    entityFilters->addWidget(filter);
+  }
+  choices->addLayout(entityFilters);
   entityTree_ = new QTreeWidget(choicesPanel);
   entityTree_->setObjectName("analysisEntityTree");
   entityTree_->setColumnCount(2);
@@ -287,6 +316,21 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
             rebuildEntities();
             rebuildChart();
           });
+  connect(entitySearch_, &QLineEdit::textChanged, this,
+          [this] { applyEntityFilters(); });
+  for (auto *filter : {showComponents_, showContainers_, showRails_,
+                       showConnections_})
+    connect(filter, &QCheckBox::toggled, this,
+            [this] { applyEntityFilters(); });
+  connect(expandButton, &QPushButton::clicked, entityTree_,
+          &QTreeWidget::expandAll);
+  connect(collapseButton, &QPushButton::clicked, this, [this] {
+    entityTree_->collapseAll();
+    if (entityTree_->topLevelItemCount())
+      entityTree_->topLevelItem(0)->setExpanded(true);
+  });
+  connect(revealButton, &QPushButton::clicked, this,
+          [this] { revealCurrentEntity(); });
   connect(inputMeasure_, &QCheckBox::toggled, this,
           [this](bool v) { changeMeasure(PowerSeriesMetric::Input, v); });
   connect(outputMeasure_, &QCheckBox::toggled, this,
@@ -384,50 +428,149 @@ void PowerAnalysisWindow::rebuildEntities() {
     rebuilding_ = false;
     return;
   }
-  auto group = [&](QString title) {
-    auto *item = new QTreeWidgetItem(entityTree_, {title});
+  auto group = [&](QTreeWidgetItem *parent, QString title, QString kind = {}) {
+    auto *item = parent ? new QTreeWidgetItem(parent, {title})
+                        : new QTreeWidgetItem(entityTree_, {title});
     item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
+    item->setData(0, Qt::UserRole, kind);
     return item;
   };
-  auto add = [&](QTreeWidgetItem *parent, PowerEntityKey key, QString name) {
+  auto add = [&](QTreeWidgetItem *parent, PowerEntityKey key, QString name,
+                 QString kind) {
     auto *item = new QTreeWidgetItem(parent, {name});
     item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
     const auto style = styleFor(key);
     item->setCheckState(0, style.visible ? Qt::Checked : Qt::Unchecked);
     item->setIcon(1, colorIcon(style.color));
     item->setToolTip(1, "Cliquer pour modifier la couleur");
+    item->setData(0, Qt::UserRole, kind);
+    item->setToolTip(0, entityPath(key));
     itemKeys_[item] = std::move(key);
+    return item;
   };
-  auto *system = group("Système");
-  add(system, {PowerSeriesEntity::System, ""}, "Puissance totale");
-  auto *sources = group("Sources");
-  auto *components = group("Composants");
-  for (const auto &[id, c] : service_.project().schematic.components()) {
-    const auto type = std::holds_alternative<SourceSpec>(c.spec)
+  const auto projectTitle = service_.project().name.empty()
+                                ? QStringLiteral("Projet")
+                                : QString::fromStdString(service_.project().name);
+  auto *project = group(nullptr, projectTitle, "project");
+  project->setExpanded(true);
+  add(project, {PowerSeriesEntity::System, ""}, "Puissance totale", "system");
+
+  const auto &schematic = service_.project().schematic;
+  std::map<BlockId, QTreeWidgetItem *> blockItems;
+  std::function<QTreeWidgetItem *(BlockId)> addBlock =
+      [&](BlockId id) -> QTreeWidgetItem * {
+    if(blockItems.contains(id))return blockItems.at(id);
+    const auto&block=service_.project().blocks.at(id);
+    auto*parent=block.parent?addBlock(*block.parent):project;
+    auto*item=add(parent,{PowerSeriesEntity::Block,id.value()},QString::fromStdString(block.name),"block");
+    item->setExpanded(false);blockItems[id]=item;return item;
+  };
+  for(const auto&[id,block]:service_.project().blocks){(void)block;addBlock(id);}
+  std::map<ContainerId,BlockId> containerBlocks;
+  std::map<ComponentId,BlockId> componentBlocks;
+  for(const auto&[blockId,block]:service_.project().blocks){for(auto id:block.containers)containerBlocks[id]=blockId;for(auto id:block.components)componentBlocks[id]=blockId;}
+  std::map<ContainerId, QTreeWidgetItem *> containerItems;
+  std::function<QTreeWidgetItem *(ContainerId)> addContainer =
+      [&](ContainerId id) -> QTreeWidgetItem * {
+    if (containerItems.contains(id))
+      return containerItems.at(id);
+    const auto &container = schematic.containers().at(id);
+    auto *parent = container.parent ? addContainer(*container.parent)
+                     : containerBlocks.contains(id) ? blockItems.at(containerBlocks.at(id))
+                                                    : project;
+    auto *item = add(parent, {PowerSeriesEntity::Container, id.value()},
+                     QString::fromStdString(container.name), "container");
+    item->setExpanded(false);
+    containerItems[id] = item;
+    return item;
+  };
+  for (const auto &[id, container] : schematic.containers()) {
+    (void)container;
+    addContainer(id);
+  }
+  std::map<ComponentId, ContainerId> owners;
+  for (const auto &[containerId, container] : schematic.containers())
+    for (const auto componentId : container.components)
+      owners[componentId] = containerId;
+  std::map<std::optional<BlockId>,QTreeWidgetItem*> uncontained;
+  for (const auto &[id, component] : schematic.components()) {
+    QTreeWidgetItem *parent = nullptr;
+    if (owners.contains(id))
+      parent = containerItems.at(owners.at(id));
+    else {
+      const std::optional<BlockId> scope=componentBlocks.contains(id)?std::optional<BlockId>{componentBlocks.at(id)}:std::nullopt;
+      if (!uncontained.contains(scope))
+        uncontained[scope]=group(scope?blockItems.at(*scope):project, "Hors container", "components");
+      parent = uncontained.at(scope);
+    }
+    const auto type = std::holds_alternative<SourceSpec>(component.spec)
                           ? PowerSeriesEntity::Source
                           : PowerSeriesEntity::Component;
-    add(type == PowerSeriesEntity::Source ? sources : components,
-        {type, id.value()}, QString::fromStdString(c.name));
+    add(parent, {type, id.value()}, QString::fromStdString(component.name),
+        "component");
   }
-  auto *containers = group("Conteneurs");
-  for (const auto &[id, c] : service_.project().schematic.containers())
-    add(containers, {PowerSeriesEntity::Container, id.value()},
-        QString::fromStdString(c.name));
-  auto *rails = group("Rails");
+  auto *rails = group(project, "Rails", "rails");
   for (const auto &[id, r] : service_.project().schematic.nets())
     add(rails, {PowerSeriesEntity::Rail, id.value()},
-        QString::fromStdString(r.name));
-  auto *connections = group("Connexions");
+        QString::fromStdString(resolvedRailIdentity(service_.project(),id).value_or(r.name)), "rail");
+  auto *connections = group(project, "Connexions", "connections");
   for (const auto &[railId, rail] : service_.project().schematic.nets()) {
     (void)railId;
     for (const auto &connection : rail.connections)
-      if (connection.endpointA && connection.endpointB)
+      if ((connection.endpointA||connection.blockEndpointA) && (connection.endpointB||connection.blockEndpointB))
         add(connections, {PowerSeriesEntity::Connection, connection.id.value()},
             QString::fromStdString(
-                connectionDisplayName(service_.project(), connection.id)));
+                connectionDisplayName(service_.project(), connection.id)),
+            "connection");
   }
-  entityTree_->expandAll();
+  rails->setExpanded(false);
+  connections->setExpanded(false);
+  for(const auto&[scope,item]:uncontained){(void)scope;item->setExpanded(false);}
+  applyEntityFilters();
   rebuilding_ = false;
+}
+
+void PowerAnalysisWindow::applyEntityFilters() {
+  if (!entityTree_)
+    return;
+  const auto query = entitySearch_->text().trimmed();
+  std::function<bool(QTreeWidgetItem *)> visit = [&](QTreeWidgetItem *item) {
+    bool childVisible = false;
+    for (int index = 0; index < item->childCount(); ++index)
+      childVisible = visit(item->child(index)) || childVisible;
+    const auto kind = item->data(0, Qt::UserRole).toString();
+    bool typeVisible = true;
+    if (kind == "component" || kind == "components")
+      typeVisible = showComponents_->isChecked();
+    else if (kind == "container" || kind == "block")
+      typeVisible = showContainers_->isChecked();
+    else if (kind == "rail" || kind == "rails")
+      typeVisible = showRails_->isChecked();
+    else if (kind == "connection" || kind == "connections")
+      typeVisible = showConnections_->isChecked();
+    const bool matches = query.isEmpty() ||
+                         item->text(0).contains(query, Qt::CaseInsensitive) ||
+                         item->toolTip(0).contains(query, Qt::CaseInsensitive);
+    const bool visible = typeVisible && (query.isEmpty() || matches || childVisible);
+    item->setHidden(!visible);
+    if (!query.isEmpty() && childVisible)
+      item->setExpanded(true);
+    return visible;
+  };
+  for (int index = 0; index < entityTree_->topLevelItemCount(); ++index)
+    visit(entityTree_->topLevelItem(index));
+}
+
+void PowerAnalysisWindow::revealCurrentEntity() {
+  auto *item = entityTree_->currentItem();
+  if (!item)
+    return;
+  item->setHidden(false);
+  for (auto *parent = item->parent(); parent; parent = parent->parent()) {
+    parent->setHidden(false);
+    parent->setExpanded(true);
+  }
+  entityTree_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
 }
 void PowerAnalysisWindow::rebuildMeasures() {
   rebuilding_ = true;
@@ -508,7 +651,8 @@ std::vector<PowerSeriesKey> PowerAnalysisWindow::visibleSeries() const {
   for (const auto &[item, entity] : itemKeys_)
     if (item->checkState(0) == Qt::Checked) {
       if (entity.entity == PowerSeriesEntity::Component ||
-          entity.entity == PowerSeriesEntity::Container) {
+          entity.entity == PowerSeriesEntity::Container ||
+          entity.entity == PowerSeriesEntity::Block) {
         if (inputMeasure_->isChecked())
           result.push_back(
               {entity.entity, entity.entityId, PowerSeriesMetric::Input});
@@ -533,18 +677,18 @@ QString PowerAnalysisWindow::seriesName(const PowerSeriesKey &key) const {
         ComponentId{key.entityId});
     return found == service_.project().schematic.components().end()
                ? "Composant absent"
-               : QString("%1 — %2").arg(
-                     QString::fromStdString(found->second.name),
-                     metricName(key.metric));
+               : QString("%1 — %2").arg(entityPath({key.entity,key.entityId}),metricName(key.metric));
   }
   if (key.entity == PowerSeriesEntity::Container) {
     const auto found = service_.project().schematic.containers().find(
         ContainerId{key.entityId});
     return found == service_.project().schematic.containers().end()
                ? "Conteneur absent"
-               : QString("%1 — %2").arg(
-                     QString::fromStdString(found->second.name),
-                     metricName(key.metric));
+               : QString("%1 — %2").arg(entityPath({key.entity,key.entityId}),metricName(key.metric));
+  }
+  if(key.entity==PowerSeriesEntity::Block){
+    const auto found=service_.project().blocks.find(BlockId{key.entityId});
+    return found==service_.project().blocks.end()?"Bloc absent":QString("%1 — %2").arg(entityPath({key.entity,key.entityId}),metricName(key.metric));
   }
   if (key.entity == PowerSeriesEntity::Connection)
     return QString::fromStdString(connectionDisplayName(
@@ -555,7 +699,17 @@ QString PowerAnalysisWindow::seriesName(const PowerSeriesKey &key) const {
   return found == service_.project().schematic.nets().end()
              ? "Rail absent"
              : QString("%1 — Puissance")
-                   .arg(QString::fromStdString(found->second.name));
+                   .arg(QString::fromStdString(resolvedRailIdentity(service_.project(),found->first).value_or(found->second.name)));
+}
+QString PowerAnalysisWindow::entityPath(const PowerEntityKey&key)const{
+  const auto projectName=service_.project().name.empty()?QStringLiteral("Projet"):QString::fromStdString(service_.project().name);
+  auto blockPath=[&](BlockId id){QStringList parts;std::optional<BlockId>current=id;while(current&&service_.project().blocks.contains(*current)){const auto&block=service_.project().blocks.at(*current);parts.prepend(QString::fromStdString(block.name));current=block.parent;}parts.prepend(projectName);return parts;};
+  if(key.entity==PowerSeriesEntity::Block)return blockPath(BlockId{key.entityId}).join(" / ");
+  if(key.entity==PowerSeriesEntity::Container){const auto id=ContainerId{key.entityId};QStringList parts;std::optional<ContainerId>current=id;while(current&&service_.project().schematic.containers().contains(*current)){const auto&container=service_.project().schematic.containers().at(*current);parts.prepend(QString::fromStdString(container.name));current=container.parent;}for(const auto&[blockId,block]:service_.project().blocks)if(std::ranges::find(block.containers,id)!=block.containers.end()){auto prefix=blockPath(blockId);for(const auto&part:parts)prefix<<part;return prefix.join(" / ");}parts.prepend(projectName);return parts.join(" / ");}
+  if(key.entity==PowerSeriesEntity::Component||key.entity==PowerSeriesEntity::Source){const auto id=ComponentId{key.entityId};const auto found=service_.project().schematic.components().find(id);if(found==service_.project().schematic.components().end())return QStringLiteral("Composant absent");for(const auto&[containerId,container]:service_.project().schematic.containers())if(std::ranges::find(container.components,id)!=container.components.end())return entityPath({PowerSeriesEntity::Container,containerId.value()})+" / "+QString::fromStdString(found->second.name);for(const auto&[blockId,block]:service_.project().blocks)if(std::ranges::find(block.components,id)!=block.components.end())return blockPath(blockId).join(" / ")+" / "+QString::fromStdString(found->second.name);return projectName+" / "+QString::fromStdString(found->second.name);}
+  if(key.entity==PowerSeriesEntity::Rail){const auto found=service_.project().schematic.nets().find(RailId{key.entityId});return projectName+" / Rails / "+(found==service_.project().schematic.nets().end()?QStringLiteral("Rail absent"):QString::fromStdString(resolvedRailIdentity(service_.project(),found->first).value_or(found->second.name)));}
+  if(key.entity==PowerSeriesEntity::Connection)return projectName+" / Connexions / "+QString::fromStdString(connectionDisplayName(service_.project(),ConnectionId{key.entityId}));
+  return projectName;
 }
 double PowerAnalysisWindow::seriesValue(const PowerSeriesKey &key,
                                         const AnalysisResult &analysis) const {
@@ -575,6 +729,7 @@ double PowerAnalysisWindow::seriesValue(const PowerSeriesKey &key,
            : key.metric == PowerSeriesMetric::Output ? v.output.value
                                                      : v.loss.value;
   }
+  if(key.entity==PowerSeriesEntity::Block){const auto&v=analysis.blocks.at(BlockId{key.entityId});return key.metric==PowerSeriesMetric::Input?v.input.value:key.metric==PowerSeriesMetric::Output?v.output.value:v.loss.value;}
   if (key.entity == PowerSeriesEntity::Connection)
     return analysis.connections.at(ConnectionId{key.entityId}).power.value;
   return analysis.rails.at(RailId{key.entityId}).power.value;
@@ -604,6 +759,7 @@ PowerAnalysisWindow::seriesLimit(const PowerSeriesKey &key) const {
     if (f != p.containerLossMax.end())
       return f->second.value;
   }
+  if(key.entity==PowerSeriesEntity::Block&&key.metric==PowerSeriesMetric::Loss){const auto f=p.blockLossMax.find(BlockId{key.entityId});if(f!=p.blockLossMax.end())return f->second.value;}
   return {};
 }
 
@@ -818,8 +974,11 @@ void PowerAnalysisWindow::exportXlsx() {
     data.rows.push_back(std::move(row));
     start += segment.duration.value;
   }
+  persistence::XlsxSheet entities{"Entités"};
+  entities.rows.push_back({QString("Type"),QString("UUID"),QString("Chemin hiérarchique"),QString("Mesure")});
+  for(const auto&key:visible){QString type;switch(key.entity){case PowerSeriesEntity::System:type="Système";break;case PowerSeriesEntity::Source:type="Source";break;case PowerSeriesEntity::Component:type="Composant";break;case PowerSeriesEntity::Container:type="Conteneur";break;case PowerSeriesEntity::Block:type="Bloc";break;case PowerSeriesEntity::Rail:type="Rail";break;case PowerSeriesEntity::Connection:type="Connexion";break;}entities.rows.push_back({type,QString::fromStdString(key.entityId),entityPath({key.entity,key.entityId}),metricName(key.metric)});}
   QString error;
-  if (!persistence::XlsxExporter::save(path, {summary, data}, &error))
+  if (!persistence::XlsxExporter::save(path, {summary, data,entities}, &error))
     QMessageBox::critical(this, "Export XLSX", error);
 }
 void PowerAnalysisWindow::rebuildTrends() {

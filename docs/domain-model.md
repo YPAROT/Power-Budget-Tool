@@ -27,7 +27,7 @@ Les identifiants sont générés lors de la création et conservés lors de la s
 - l'absence de connexion en double ;
 - l'application atomique d'une modification valide.
 
-Un rail est une entité électrique globale regroupant des connexions. Son label est toujours non vide et unique. Un label automatique correspond à la tension signée suivie de `V`, ou à `Rail` tant qu'aucune sortie ne fixe sa tension ; un suffixe numérique résout les collisions. Un label manuel n'est jamais réécrit lors d'une évolution électrique. Une connexion est une entité autonome avec deux extrémités symétriques : elle ne stocke ni « source » ni « charge ». Le rôle électrique de chaque extrémité est déduit du port raccordé. Toutes les connexions complètes d'un rail partagent la même sortie productrice. Une sortie peut appartenir à plusieurs connexions, tandis qu'une entrée ne peut appartenir qu'à une connexion. Le retour commun 0 V est implicite.
+Un rail est une entité électrique locale à une portée : projet racine ou bloc hiérarchique. Son UUID reste distinct lorsqu'un signal franchit une frontière. Son label est toujours non vide et unique dans sa portée. Un label automatique correspond à la tension signée suivie de `V`, ou à `Rail` tant qu'aucune sortie ne fixe sa tension ; un suffixe numérique résout les collisions. Un label manuel n'est jamais réécrit lors d'une évolution électrique. Une connexion est une entité autonome avec deux extrémités symétriques pouvant viser un port de composant ou un port hiérarchique. Elle ne stocke ni « source » ni « charge ». Le rôle électrique de chaque extrémité est déduit du port raccordé. Toutes les connexions complètes d'un rail partagent la même sortie productrice. Une sortie peut appartenir à plusieurs connexions, tandis qu'une entrée ne peut appartenir qu'à une connexion. Le retour commun 0 V est implicite.
 
 ## Composant
 
@@ -91,6 +91,18 @@ L'état nominal est porté par la propriété `enabled` des composants. L'applic
 Les conteneurs forment une hiérarchie à parent unique sans comportement électrique. Ils sont sélectionnables comme des entités de premier rang et plusieurs composants ou conteneurs peuvent être regroupés atomiquement sous un nouveau parent. Ils agrègent les flux à leur frontière et les dissipations internes.
 
 Chaque composant possède au plus un conteneur direct. Une commande de bascule appliquée à un conteneur propage ON ou OFF à tous les composants de sa sous-arborescence. Le conteneur ne porte pas un état électrique supplémentaire : la commande modifie atomiquement les états nominaux ou ceux du mode opérationnel ciblé.
+
+## Blocs hiérarchiques
+
+Un bloc est une portée électrique et éditoriale distincte d'un conteneur. Il possède un identifiant stable, un nom, des composants et conteneurs directs, des blocs enfants et des ports de frontière publiés explicitement depuis des rails internes. La hiérarchie interdit cycles et appartenances multiples.
+
+Chaque port hiérarchique possède deux faces : la face interne est le nœud de son rail local et la face externe est raccordable à un rail de la portée parente. Le rail parent est déduit de cette connexion et n'est jamais copié dans le port. L'identité électrique affichée est résolue récursivement depuis le côté producteur, tandis que le nom métier et l'UUID du port restent stables.
+
+Le calcul reste global et conserve tous les résultats internes. Chaque bloc expose aussi Pin, Pout et pertes à partir des connexions qui traversent sa frontière. Les modes couvrent tous les composants, indépendamment de leur profondeur.
+
+Un bloc peut référencer une carte physique ODB++. Une seule carte est autorisée sur une branche de blocs. La carte conserve provenance, contour, références physiques, classification incluse ou exclue, stackup conducteur et associations dissipatives univoques. Une référence électrique peut cibler un composant, un conteneur avec ses descendants ou un bloc enfant avec sa hiérarchie. Une cible agrégée interdit toute association chevauchante et sa dissipation est la somme dédupliquée des pertes de ses composants effectifs. Le bloc porteur et les entités hors de sa branche ne sont pas des cibles valides. Les propriétés physiques absentes restent inconnues et éditables.
+
+Un conteneur peut être promu atomiquement en bloc. Le conteneur promu disparaît, ses composants directs deviennent membres directs du bloc et ses sous-conteneurs deviennent des racines internes. Chaque rail traversant sa frontière produit automatiquement un port d'entrée ou de sortie selon le sens producteur-consommateur. Les ports conservent ensuite un UUID stable et peuvent être renommés, retirés ou resynchronisés avec la frontière réelle.
 
 ## Scénarios opérationnels et chronologies
 

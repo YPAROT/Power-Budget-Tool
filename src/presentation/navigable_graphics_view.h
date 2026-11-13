@@ -11,6 +11,7 @@
 namespace pbt::presentation {
 
 class NavigableGraphicsView final : public QGraphicsView {
+  Q_OBJECT
 public:
   enum class Mode { Diagram, HorizontalTimeline };
 
@@ -18,6 +19,8 @@ public:
 
   void resetZoom();
   void fitContent();
+  void setZoomRange(double minimum, double maximum);
+  void setFitMargin(double sceneUnits);
   double zoomPercent() const;
   void setZoomChangedCallback(std::function<void(double)> callback);
   void setViewportChangedCallback(std::function<void(QRectF)> callback);
@@ -45,6 +48,9 @@ private:
   bool panning_{};
   QPoint panStart_;
   double zoom_{1.0};
+  double minimumZoom_{0.10};
+  double maximumZoom_{4.0};
+  double fitMargin_{20.0};
   std::function<void(double)> zoomChanged_;
   std::function<void(QRectF)> viewportChanged_;
 };

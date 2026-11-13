@@ -20,6 +20,10 @@ namespace pbt::presentation {
 NavigableGraphicsView::NavigableGraphicsView(QGraphicsScene *scene, Mode mode,
                                              QWidget *parent)
     : QGraphicsView(scene, parent), mode_(mode) {
+  if (mode_ == Mode::HorizontalTimeline) {
+    minimumZoom_ = 0.05;
+    maximumZoom_ = 16.0;
+  }
   setTransformationAnchor(NoAnchor);
   setResizeAnchor(NoAnchor);
   setFocusPolicy(Qt::StrongFocus);
@@ -43,25 +47,37 @@ void NavigableGraphicsView::fitContent() {
     resetZoom();
     return;
   }
-  const auto bounds = scene()->itemsBoundingRect().adjusted(-20, -20, 20, 20);
+  const auto bounds = scene()->itemsBoundingRect().adjusted(
+      -fitMargin_, -fitMargin_, fitMargin_, fitMargin_);
   resetTransform();
   if (mode_ == Mode::Diagram) {
     const double horizontal = std::max(1, viewport()->width() - 4) /
                               std::max(1.0, bounds.width());
     const double vertical = std::max(1, viewport()->height() - 4) /
                             std::max(1.0, bounds.height());
-    zoom_ = std::clamp(std::min(horizontal, vertical), 0.10, 4.0);
+    zoom_ = std::clamp(std::min(horizontal, vertical), minimumZoom_,
+                       maximumZoom_);
     scale(zoom_, zoom_);
     centerOn(bounds.center());
   } else {
     const double available = std::max(1, viewport()->width() - 4);
-    zoom_ = std::clamp(available / std::max(1.0, bounds.width()), 0.05, 16.0);
+    zoom_ = std::clamp(available / std::max(1.0, bounds.width()), minimumZoom_,
+                       maximumZoom_);
     scale(zoom_, 1.0);
     centerOn(bounds.center().x(), bounds.center().y());
   }
   if (zoomChanged_)
     zoomChanged_(zoomPercent());
   notifyViewportChanged();
+}
+
+void NavigableGraphicsView::setZoomRange(double minimum, double maximum) {
+  minimumZoom_ = std::max(1.0e-9, minimum);
+  maximumZoom_ = std::max(minimumZoom_, maximum);
+}
+
+void NavigableGraphicsView::setFitMargin(double sceneUnits) {
+  fitMargin_ = std::max(0.0, sceneUnits);
 }
 
 double NavigableGraphicsView::zoomPercent() const { return zoom_ * 100.0; }
@@ -102,10 +118,12 @@ void NavigableGraphicsView::wheelEvent(QWheelEvent *event) {
 
 void NavigableGraphicsView::applyZoom(double factor,
                                       const QPointF &viewportAnchor) {
-  const double minimum = mode_ == Mode::Diagram ? 0.10 : 0.05;
-  const double maximum = mode_ == Mode::Diagram ? 4.0 : 16.0;
-  const double target = std::clamp(zoom_ * factor, minimum, maximum);
-  factor = target / zoom_;
+  // fitInView() peut aussi être utilisé par des vues spécialisées. La
+  // transformation effective est alors la seule source fiable du zoom.
+  const double current = std::max(1.0e-9, std::abs(transform().m11()));
+  const double target =
+      std::clamp(current * factor, minimumZoom_, maximumZoom_);
+  factor = target / current;
   if (std::abs(factor - 1.0) < 1e-9)
     return;
   const QPointF before = mapToScene(viewportAnchor.toPoint());

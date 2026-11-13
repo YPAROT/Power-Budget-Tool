@@ -10,5 +10,6 @@ namespace pbt::domain {
 
 std::string entityDisplayName(const Project&, LimitEntity, const std::string& entityId);
 std::string connectionDisplayName(const Project&, const ConnectionId&);
+std::optional<std::string> resolvedRailIdentity(const Project&, const RailId&);
 
 }

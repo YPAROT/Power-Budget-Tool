@@ -62,6 +62,20 @@ private:
   QGraphicsPathItem *preview_{};
 };
 
+class HierarchicalPortItem final : public QGraphicsItem {
+public:
+  HierarchicalPortItem(domain::PortDirection, QString name, QString rail,
+                       std::function<void(QPointF)> moved, bool warning=false,
+                       bool error=false);
+  QRectF boundingRect() const override;
+protected:
+  void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget *) override;
+  void mousePressEvent(QGraphicsSceneMouseEvent *) override;
+  void mouseReleaseEvent(QGraphicsSceneMouseEvent *) override;
+private:
+  domain::PortDirection direction_; QString name_,rail_; std::function<void(QPointF)> moved_; QPointF start_; bool warning_{},error_{};
+};
+
 class EndpointGraphicsItem final : public QGraphicsItem {
 public:
   EndpointGraphicsItem(bool dangling, std::function<void(QPointF)> dropped,

@@ -15,17 +15,18 @@ include(GNUInstallDirs)
 if(WIN32)
   set(CMAKE_INSTALL_BINDIR ".")
 endif()
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core CorePrivate Widgets Concurrent Test)
 include(CTest)
 add_library(pbt_domain src/domain/model.cpp src/domain/calculator.cpp src/domain/display_labels.cpp src/domain/custom_law.cpp)
 target_include_directories(pbt_domain PUBLIC src)
 add_library(pbt_application src/application/project_service.cpp)
 target_include_directories(pbt_application PUBLIC src)
 target_link_libraries(pbt_application PUBLIC pbt_domain)
-add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/xlsx_exporter.cpp)
+add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/odb_importer.cpp src/persistence/xlsx_exporter.cpp)
 target_include_directories(pbt_persistence PUBLIC src)
-target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core)
+target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core PRIVATE Qt6::CorePrivate)
 add_library(pbt_presentation
+  src/presentation/board_view_window.cpp
   src/presentation/component_card_item.cpp
   src/presentation/container_frame_item.cpp
   src/presentation/help_window.cpp
@@ -45,6 +46,7 @@ qt_add_resources(pbt_presentation "pbt_icons"
     resources/dcdc.svg
     resources/custom-law.svg
     resources/container.svg
+    resources/block.svg
     resources/manual.html
     resources/manual-main.png
     resources/manual-scenarios.png
@@ -91,7 +93,7 @@ if(BUILD_TESTING)
   target_link_libraries(pbt_domain_tests PRIVATE pbt_domain Qt6::Test)
   add_test(NAME pbt_domain_tests COMMAND pbt_domain_tests)
   add_executable(pbt_persistence_tests tests/integration/persistence_tests.cpp)
-  target_link_libraries(pbt_persistence_tests PRIVATE pbt_persistence Qt6::Test)
+  target_link_libraries(pbt_persistence_tests PRIVATE pbt_persistence Qt6::Test Qt6::CorePrivate)
   add_test(NAME pbt_persistence_tests COMMAND pbt_persistence_tests)
   add_executable(pbt_application_tests tests/integration/application_tests.cpp)
   target_link_libraries(pbt_application_tests PRIVATE pbt_application Qt6::Test)

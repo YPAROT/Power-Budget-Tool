@@ -18,6 +18,7 @@ class QGraphicsScene;
 class QCloseEvent;
 class QLabel;
 class QListWidget;
+class QLineEdit;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QTimer;
@@ -49,6 +50,8 @@ private:
   void scheduleCalculation();
   void startCalculation();
   void changeEntity(QTreeWidgetItem *, int column);
+  void applyEntityFilters();
+  void revealCurrentEntity();
   void changeMeasure(domain::PowerSeriesMetric, bool visible);
   void exportXlsx();
   void createSnapshot();
@@ -56,6 +59,7 @@ private:
   domain::PowerEntityStyle styleFor(const domain::PowerEntityKey &) const;
   std::vector<domain::PowerSeriesKey> visibleSeries() const;
   QString seriesName(const domain::PowerSeriesKey &) const;
+  QString entityPath(const domain::PowerEntityKey &) const;
   double seriesValue(const domain::PowerSeriesKey &,
                      const domain::AnalysisResult &) const;
   std::optional<double> seriesLimit(const domain::PowerSeriesKey &) const;
@@ -73,6 +77,11 @@ private:
   QSplitter *splitter_{};
   QSplitter *chartSplitter_{};
   QListWidget *legend_{};
+  QLineEdit *entitySearch_{};
+  QCheckBox *showComponents_{};
+  QCheckBox *showContainers_{};
+  QCheckBox *showRails_{};
+  QCheckBox *showConnections_{};
   QLabel *violations_{};
   QLabel *trends_{};
   std::map<QTreeWidgetItem *, domain::PowerEntityKey> itemKeys_;
