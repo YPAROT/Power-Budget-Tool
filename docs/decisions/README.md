@@ -24,3 +24,6 @@ Décisions initiales :
 - [0014 — Blocs répétés locaux dans les scénarios](0014-blocs-repetes.md)
 - [0015 — Expression sûre pour les lois personnalisées](0015-loi-personnalisee-sure.md)
 - [0016 — Espace de travail multi-fenêtres et navigation graphique](0016-espace-travail-multi-fenetres.md)
+- [0017 — Blocs hiérarchiques et cartes ODB++](0017-blocs-hierarchiques-et-cartes-odb.md)
+- [0018 — Couches ODB++ et remplissage cuivre](0018-couches-odb-et-remplissage-cuivre.md)
+- [0019 — Géométrie cuivre compressée et rendu borné](0019-geometrie-cuivre-compressee-et-rendu.md)

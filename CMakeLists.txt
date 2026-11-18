@@ -15,16 +15,22 @@ include(GNUInstallDirs)
 if(WIN32)
   set(CMAKE_INSTALL_BINDIR ".")
 endif()
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core CorePrivate Widgets Concurrent Test)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core CorePrivate Gui Widgets Concurrent Test)
 include(CTest)
 add_library(pbt_domain src/domain/model.cpp src/domain/calculator.cpp src/domain/display_labels.cpp src/domain/custom_law.cpp)
 target_include_directories(pbt_domain PUBLIC src)
 add_library(pbt_application src/application/project_service.cpp)
 target_include_directories(pbt_application PUBLIC src)
 target_link_libraries(pbt_application PUBLIC pbt_domain)
-add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/odb_importer.cpp src/persistence/xlsx_exporter.cpp)
+add_library(clipper2 STATIC
+  third_party/clipper2/CPP/Clipper2Lib/src/clipper.engine.cpp
+  third_party/clipper2/CPP/Clipper2Lib/src/clipper.offset.cpp
+  third_party/clipper2/CPP/Clipper2Lib/src/clipper.rectclip.cpp
+  third_party/clipper2/CPP/Clipper2Lib/src/clipper.triangulation.cpp)
+target_include_directories(clipper2 PUBLIC third_party/clipper2/CPP/Clipper2Lib/include)
+add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/odb_importer.cpp src/persistence/odb_copper_geometry.cpp src/persistence/copper_geometry_codec.cpp src/persistence/xlsx_exporter.cpp)
 target_include_directories(pbt_persistence PUBLIC src)
-target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core PRIVATE Qt6::CorePrivate)
+target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core PRIVATE Qt6::CorePrivate Qt6::Gui clipper2)
 add_library(pbt_presentation
   src/presentation/board_view_window.cpp
   src/presentation/component_card_item.cpp
@@ -55,6 +61,7 @@ qt_add_resources(pbt_presentation "pbt_icons"
     THIRD_PARTY_NOTICES.md
     LICENSES/LGPL-3.0.txt
     LICENSES/GPL-3.0.txt)
+    # Clipper2's Boost licence is installed alongside the application notices.
 qt_add_executable(power_budget_tool WIN32 src/app/main.cpp)
 target_link_libraries(power_budget_tool PRIVATE pbt_presentation)
 target_compile_definitions(power_budget_tool PRIVATE PBT_VERSION="${PROJECT_VERSION}")
@@ -68,6 +75,7 @@ install(FILES
   LICENSES/GCC-RUNTIME-LIBRARY-EXCEPTION.txt
   LICENSES/MINGW-W64-RUNTIME.txt
   DESTINATION licenses)
+install(FILES third_party/clipper2/LICENSE DESTINATION licenses RENAME BSL-1.0.txt)
 qt_generate_deploy_app_script(
   TARGET power_budget_tool
   OUTPUT_SCRIPT pbt_deploy_script

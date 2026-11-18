@@ -21,3 +21,10 @@ The `licenses` directory contains the LGPL 3.0, GPL 3.0, Qt licence and
 copyright notices, GCC Runtime Library Exception, and MinGW-w64 runtime notices
 available with the toolchain used to create the package. Microsoft redistributable
 components remain governed by the applicable Microsoft software licence terms.
+
+## Clipper2
+
+The ODB++ copper polygon engine embeds Clipper2 by Angus Johnson, obtained from
+<https://github.com/AngusJohnson/Clipper2>. Clipper2 is distributed under the
+Boost Software License 1.0. Its copyright headers are retained in the vendored
+sources and the complete licence text is installed as `licenses/BSL-1.0.txt`.

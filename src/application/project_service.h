@@ -30,6 +30,12 @@ struct BoardComponentConfiguration {
     domain::PhysicalComponentCategory category{domain::PhysicalComponentCategory::Electrical};
 };
 
+struct BoardLayerStackupEdit {
+    std::string layerName;
+    std::optional<std::string> material;
+    std::optional<double> thicknessMm;
+};
+
 struct BoardChangeResult {
     domain::OperationResult operation;
     std::vector<std::string> removedAssociations;
@@ -162,6 +168,8 @@ public:
     BoardChangeResult replaceBlockBoard(const domain::BlockId&, domain::BoardAttachment);
     BoardChangeResult configureBlockBoard(const domain::BlockId&,
                                           const std::vector<BoardComponentConfiguration>&);
+    domain::OperationResult updateBoardStackup(const domain::BlockId&, std::string variantId,
+                                               const std::vector<BoardLayerStackupEdit>&);
     BoardAssociationPreview previewBoardAssociation(const domain::BlockId&, const std::string&,
                                                      const domain::BoardAssociationTarget&) const;
     BoardChangeResult associateBoardTarget(const domain::BlockId&, const std::string&,

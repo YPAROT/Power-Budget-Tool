@@ -4,6 +4,7 @@
 
 #pragma once
 #include <compare>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -25,14 +26,18 @@ struct BlockPort{BlockPortId id;std::string name;PortDirection direction{PortDir
 enum class PhysicalComponentCategory{Electrical,Mechanical,Fiducial,Marking,Drawing,Other};
 struct BoardPoint{double xMm{},yMm{};};
 enum class BoardRenderKind{PackageOutline,Pad,CopperTrack};
-struct BoardRenderFeature{BoardRenderKind kind{BoardRenderKind::PackageOutline};std::string reference,side;std::vector<BoardPoint> points;bool closed{true};};
+struct BoardRenderFeature{BoardRenderKind kind{BoardRenderKind::PackageOutline};std::string reference,side;std::vector<BoardPoint> points;bool closed{true};std::string layer;};
 struct PhysicalComponent{std::string reference,packageName,side;double positionXmm{},positionYmm{},rotationDeg{},widthMm{},heightMm{},componentHeightMm{};PhysicalComponentCategory suggestedCategory{PhysicalComponentCategory::Electrical},category{PhysicalComponentCategory::Electrical};bool included{true};std::vector<std::string> warnings;};
 enum class BoardLayerType{Signal,PowerGround,Mixed,Dielectric,Other};
-struct CopperCell{int column{},row{};double fillRatio{};};
-struct BoardLayer{std::string name;int order{};BoardLayerType type{BoardLayerType::Other};std::optional<double> thicknessMm;std::string material;double globalCopperFill{};double gridStepMm{1};std::vector<CopperCell> copperCells;};
+enum class BoardLayerPosition{Top,Internal,Bottom,NotApplicable};
+enum class BoardStackupOrigin{Missing,EdaData,SupplierData,Manual,LegacyEstimate};
+struct BoardStackupLayerValue{std::string layerName,material,originalUnit;std::optional<double> thicknessMm,copperWeightOzFt2;};
+struct BoardStackupVariant{std::string id,name;bool edaData{};std::vector<BoardStackupLayerValue> layers;};
+struct BoardLayerOverride{std::optional<std::string> material;std::optional<double> thicknessMm;};
+struct BoardLayer{std::string name;int order{};BoardLayerType type{BoardLayerType::Other};std::optional<double> thicknessMm;std::string material;double globalCopperFill{};int copperIndex{};BoardLayerPosition position{BoardLayerPosition::NotApplicable};double boardAreaMm2{},copperAreaMm2{};std::vector<std::vector<BoardPoint>> copperContours;std::vector<std::uint8_t> copperGeometryBlob;std::uint64_t copperPointCount{};std::uint32_t copperContourCount{};bool copperAreaComplete{true},legacyCopperEstimate{};std::optional<double> copperWeightOzFt2;BoardStackupOrigin stackupOrigin{BoardStackupOrigin::Missing};BoardLayerOverride manualOverride;bool negativePolarity{};};
 using BoardAssociationTarget=std::variant<ComponentId,ContainerId,BlockId>;
 struct BoardDissipationAssociation{BoardAssociationTarget target;std::string reference;};
-struct BoardAttachment{std::string sourceFileName,sourceSha256,odbVersion,sourceCad,stepName;std::vector<BoardPoint> profile;std::vector<PhysicalComponent> components;std::vector<BoardRenderFeature> renderFeatures;std::vector<BoardLayer> layers;std::vector<BoardDissipationAssociation> associations;};
+struct BoardAttachment{std::string sourceFileName,sourceSha256,odbVersion,sourceCad,stepName;std::vector<BoardPoint> profile;std::vector<std::vector<BoardPoint>> profileContours;std::vector<PhysicalComponent> components;std::vector<BoardRenderFeature> renderFeatures;std::vector<BoardLayer> layers;std::vector<BoardStackupVariant> stackupVariants;std::string selectedStackupVariant;std::vector<BoardDissipationAssociation> associations;};
 struct HierarchicalBlock{BlockId id;std::string name;std::optional<BlockId> parent;std::vector<ComponentId> components;std::vector<ContainerId> containers;std::vector<BlockPort> ports;std::optional<BoardAttachment> board;};
 class Schematic{std::map<ComponentId,Component> components_;std::map<PortId,Port> ports_;std::map<NetId,Net> nets_;std::map<ContainerId,Container> containers_;OperationResult refreshAutomaticRailNames();public:const auto& components()const{return components_;}const auto& ports()const{return ports_;}const auto& nets()const{return nets_;}const auto& containers()const{return containers_;}OperationResult addComponent(Component);OperationResult updateComponent(Component);OperationResult removeComponent(const ComponentId&);OperationResult addNet(Net);OperationResult renameNet(const NetId&,std::string);OperationResult setNetScope(const NetId&,std::optional<BlockId>);OperationResult normalizeRailNames();OperationResult removeNet(const NetId&);OperationResult addContainer(Container);OperationResult updateContainer(Container);OperationResult removeContainer(const ContainerId&);OperationResult addConnection(const NetId&,Connection);OperationResult setConnectionEndpoint(const NetId&,const ConnectionId&,int,std::optional<PortId>);OperationResult setConnectionBlockEndpoint(const NetId&,const ConnectionId&,int,std::optional<BlockPortId>);OperationResult removeConnection(const NetId&,const ConnectionId&);};
 Component makeSource(std::string,VoltageV);Component makeLoad(std::string,PowerW);Component makeLinearConverter(std::string,VoltageV);Component makeDcDcConverter(std::string,VoltageV,std::vector<EfficiencyPoint>);Component makeCustomLawComponent(std::string,VoltageV,std::string);Net makeNet(std::string);
