@@ -19,9 +19,9 @@ const Connection* findConnection(const Project& project,const ConnectionId& id,c
 }
 }
 
-std::optional<std::string> resolvedRailIdentity(const Project& project,
-                                                const RailId& start) {
-    if (!project.schematic.nets().contains(start)) return std::nullopt;
+std::set<RailId> connectedRailGroup(const Project& project,
+                                    const RailId& start) {
+    if (!project.schematic.nets().contains(start)) return {};
     std::set<RailId> group;
     std::function<void(RailId)> collect = [&](RailId railId) {
         if (!group.insert(railId).second) return;
@@ -48,6 +48,13 @@ std::optional<std::string> resolvedRailIdentity(const Project& project,
             }
     };
     collect(start);
+    return group;
+}
+
+std::optional<std::string> resolvedRailIdentity(const Project& project,
+                                                const RailId& start) {
+    const auto group = connectedRailGroup(project, start);
+    if (group.empty()) return std::nullopt;
     for (const auto railId : group) {
         const auto& rail = project.schematic.nets().at(railId);
         for (const auto& connection : rail.connections)

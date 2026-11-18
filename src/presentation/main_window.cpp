@@ -994,15 +994,28 @@ void MainWindow::dropBlockPort(const BlockId &blockId, const BlockPortId &blockP
                                const QPointF &position) {
   std::optional<PortId> target;
   std::optional<RailId> targetRail;
+  std::optional<BlockId> targetBlock;
+  std::optional<BlockPortId> targetBlockPort;
   for (auto *item : scene_->items(position)){
     if (item->data(1).toString() == "port") {
       target = PortId{item->data(0).toString().toStdString()};
       break;
     }
+    if (item->data(1).toString() == "block-port") {
+      const auto candidate = BlockPortId{item->data(0).toString().toStdString()};
+      if (candidate != blockPortId) {
+        targetBlockPort = candidate;
+        targetBlock = BlockId{item->data(2).toString().toStdString()};
+        break;
+      }
+    }
     if(item->data(1).toString()=="rail-label")targetRail=RailId{item->data(0).toString().toStdString()};
   }
-  if (!target&&!targetRail) return;
-  const auto result = target?service_.connectToBlockPort(blockId, blockPortId, *target):service_.connectBlockPortToRail(blockId,blockPortId,*targetRail);
+  if (!target && !targetRail && !(targetBlock && targetBlockPort)) return;
+  const auto result = targetBlock && targetBlockPort
+                          ? service_.connectBlockPorts(blockId, blockPortId, *targetBlock, *targetBlockPort)
+                          : target ? service_.connectToBlockPort(blockId, blockPortId, *target)
+                                   : service_.connectBlockPortToRail(blockId, blockPortId, *targetRail);
   if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
   refreshScene();
 }
@@ -1214,7 +1227,10 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       const auto railName=service_.project().schematic.nets().contains(model.internalRail)?service_.project().schematic.nets().at(model.internalRail).name:"?";
       std::optional<std::string> parentIdentity;for(const auto&[candidateId,candidate]:service_.project().schematic.nets()){(void)candidateId;if(candidate.scope!=active.parent)continue;for(const auto&connection:candidate.connections)if(connection.blockEndpointA==model.id||connection.blockEndpointB==model.id)parentIdentity=candidate.name;}
       const auto resolved=resolvedRailIdentity(service_.project(),model.internalRail);const auto identity=model.direction==PortDirection::Input?(parentIdentity?(resolved?*resolved:*parentIdentity):"Non connecté"):(resolved?*resolved:railName);
-      const auto displayed=QString("%1 — %2").arg(QString::fromStdString(model.name),QString::fromStdString(identity));
+      const auto portName=QString::fromStdString(model.name);
+      const auto displayed=model.direction==PortDirection::Output
+                               ? portName
+                               : QString("%1 — %2").arg(portName,QString::fromStdString(identity));
       bool warning=false,error=false;for(const auto&diag:result.diagnostics)if(diag.entityId==model.id.value()){warning=true;error=diag.code=="block.port.direction"||diag.severity==Severity::Error;}
       auto *symbol=new HierarchicalPortItem(model.direction,displayed,QString::fromStdString(identity),[this,b=*activeBlock_,p=model.id](QPointF v){service_.setBlockPortPosition(b,p,{v.x(),v.y()});notifyProjectChanged();},warning,error);
       symbol->setData(0,QString::fromStdString(model.id.value()));symbol->setData(1,"hierarchical-port");symbol->setData(2,QString::fromStdString(activeBlock_->value()));

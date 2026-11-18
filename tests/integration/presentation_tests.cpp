@@ -60,6 +60,7 @@ private slots:
   void profileEditorExposesBlockLossLimits();
   void analysisTreeUsesCompactResizableColorColumn();
   void analysisTreeMirrorsBlocksContainersAndSearches();
+  void analysisTreeDeduplicatesRailsAcrossBlockPorts();
   void auxiliaryWindowsAreUniqueAndIndependent();
   void graphicsViewsUseTheExpectedZoomAxes();
   void recentFilesMigrateAndDiscardMissingEntries();
@@ -194,6 +195,39 @@ void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
   auto*blockItem=find("Carte FPGA");auto*parentItem=find("Alimentation");auto*childItem=find("Charges");auto*loadItem=find("Charge interne");QVERIFY(blockItem);QVERIFY(parentItem);QVERIFY(childItem);QVERIFY(loadItem);QCOMPARE(parentItem->parent(),blockItem);QCOMPARE(childItem->parent(),parentItem);QCOMPARE(loadItem->parent(),childItem);QVERIFY(!blockItem->isExpanded());
   auto*search=window.findChild<QLineEdit*>("analysisEntitySearch");QVERIFY(search);search->setText("Charge interne");QVERIFY(!loadItem->isHidden());QVERIFY(childItem->isExpanded());QCOMPARE(tree->findItems("Convertisseur",Qt::MatchExactly|Qt::MatchRecursive).size(),1);
   Q_UNUSED(sourceId);
+}
+
+void PresentationTests::analysisTreeDeduplicatesRailsAcrossBlockPorts() {
+  ProjectService service;
+  auto source = makeSource("Source", {12});
+  auto load = makeLoad("Charge", {2});
+  QVERIFY(service.addComponent(source, {0, 0}).accepted);
+  QVERIFY(service.addComponent(load, {200, 0}).accepted);
+  QVERIFY(service.dropConnection(*source.output, *load.input, {100, 0}).accepted);
+  const auto created = service.createBlockFromSelection(
+      "Carte", std::nullopt, {load.id}, {}, {});
+  QVERIFY(created.operation.accepted);
+  QCOMPARE(service.project().schematic.nets().size(), size_t(2));
+  const auto mode = newId<ModeTag>();
+  const auto scenario = newId<ScenarioTag>();
+  QVERIFY(service.createMode(mode, "Nominal").accepted);
+  QVERIFY(service.createScenario(scenario, "Mission").accepted);
+  QVERIFY(service.addScenarioSegment(scenario, mode, {1}).accepted);
+
+  PowerAnalysisWindow window(service);
+  window.refresh(scenario);
+  auto *tree = window.findChild<QTreeWidget *>("analysisEntityTree");
+  QVERIFY(tree);
+  QTreeWidgetItem *rails = nullptr;
+  std::function<void(QTreeWidgetItem *)> locate = [&](QTreeWidgetItem *item) {
+    if (item->text(0) == "Rails") rails = item;
+    for (int index = 0; index < item->childCount(); ++index)
+      locate(item->child(index));
+  };
+  locate(tree->invisibleRootItem());
+  QVERIFY(rails);
+  QCOMPARE(rails->childCount(), 1);
+  QCOMPARE(rails->child(0)->text(0), QString("12V"));
 }
 
 void PresentationTests::auxiliaryWindowsAreUniqueAndIndependent() {

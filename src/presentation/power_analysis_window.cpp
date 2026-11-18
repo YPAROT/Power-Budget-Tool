@@ -510,9 +510,27 @@ void PowerAnalysisWindow::rebuildEntities() {
         "component");
   }
   auto *rails = group(project, "Rails", "rails");
-  for (const auto &[id, r] : service_.project().schematic.nets())
-    add(rails, {PowerSeriesEntity::Rail, id.value()},
-        QString::fromStdString(resolvedRailIdentity(service_.project(),id).value_or(r.name)), "rail");
+  std::set<RailId> processedRails;
+  for (const auto &[id, rail] : service_.project().schematic.nets()) {
+    if (processedRails.contains(id)) continue;
+    const auto electricalGroup = connectedRailGroup(service_.project(), id);
+    processedRails.insert(electricalGroup.begin(), electricalGroup.end());
+    const auto canonical = std::min_element(
+        electricalGroup.begin(), electricalGroup.end(), [&](RailId left, RailId right) {
+          const auto &leftRail = service_.project().schematic.nets().at(left);
+          const auto &rightRail = service_.project().schematic.nets().at(right);
+          if (leftRail.scope.has_value() != rightRail.scope.has_value())
+            return !leftRail.scope.has_value();
+          return left.value() < right.value();
+        });
+    const auto representative = canonical == electricalGroup.end() ? id : *canonical;
+    const auto &representativeRail = service_.project().schematic.nets().at(representative);
+    add(rails, {PowerSeriesEntity::Rail, representative.value()},
+        QString::fromStdString(resolvedRailIdentity(service_.project(), representative)
+                                    .value_or(representativeRail.name)),
+        "rail");
+    (void)rail;
+  }
   auto *connections = group(project, "Connexions", "connections");
   for (const auto &[railId, rail] : service_.project().schematic.nets()) {
     (void)railId;

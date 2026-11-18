@@ -19,7 +19,9 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core CorePrivate Gui Widgets Concurrent
 include(CTest)
 add_library(pbt_domain src/domain/model.cpp src/domain/calculator.cpp src/domain/display_labels.cpp src/domain/custom_law.cpp)
 target_include_directories(pbt_domain PUBLIC src)
-add_library(pbt_application src/application/project_service.cpp)
+add_library(pbt_application
+  src/application/project_service.cpp
+  src/application/project_service_block_ports.cpp)
 target_include_directories(pbt_application PUBLIC src)
 target_link_libraries(pbt_application PUBLIC pbt_domain)
 add_library(clipper2 STATIC

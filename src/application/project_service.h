@@ -201,6 +201,10 @@ public:
     domain::OperationResult connectBlockPortToRail(const domain::BlockId&,
                                                     const domain::BlockPortId&,
                                                     const domain::RailId&);
+    domain::OperationResult connectBlockPorts(const domain::BlockId&,
+                                               const domain::BlockPortId&,
+                                               const domain::BlockId&,
+                                               const domain::BlockPortId&);
     domain::OperationResult connectConnectionEndpointToBlockPort(const domain::ConnectionId&,int,
                                                                   const domain::BlockId&,
                                                                   const domain::BlockPortId&);

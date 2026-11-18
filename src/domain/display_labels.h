@@ -6,10 +6,13 @@
 
 #include "domain/calculator.h"
 
+#include <set>
+
 namespace pbt::domain {
 
 std::string entityDisplayName(const Project&, LimitEntity, const std::string& entityId);
 std::string connectionDisplayName(const Project&, const ConnectionId&);
+std::set<RailId> connectedRailGroup(const Project&, const RailId&);
 std::optional<std::string> resolvedRailIdentity(const Project&, const RailId&);
 
 }
