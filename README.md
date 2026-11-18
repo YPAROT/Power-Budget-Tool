@@ -93,7 +93,7 @@ Le panneau « Scénarios » permet de créer plusieurs chronologies indépendant
 
 Le panneau « Profils d'analyse » permet d'activer un jeu de seuils sans modifier le schéma : courant et puissance maximaux des sources, dissipation maximale des composants et conteneurs, et puissance maximale du système. Un dépassement place l'analyse en `Warning` sans bloquer le calcul.
 
-Les conteneurs regroupent explicitement des composants et peuvent former une hiérarchie sans cycle. Leur cadre s'ajuste automatiquement à leurs descendants avec une marge configurable et affiche leurs puissances agrégées. Basculer un conteneur OFF ou ON applique le même état à tous ses descendants dans l'état nominal ou dans le mode actuellement sélectionné ; l'opération complète est annulable en une fois.
+Les conteneurs regroupent explicitement des composants et peuvent former une hiérarchie sans cycle. Leur cadre s'ajuste automatiquement à leurs descendants avec une marge configurable et affiche leurs puissances agrégées. Leur nom, parent, marge, membres, état et résultats agrégés sont rassemblés dans l'inspecteur « Propriétés », comme ceux des autres objets du schéma. Basculer un conteneur OFF ou ON applique le même état à tous ses descendants dans l'état nominal ou dans le mode actuellement sélectionné ; l'opération complète est annulable en une fois.
 
 Un composant sélectionné peut être supprimé avec l'action « Supprimer ». La commande retire atomiquement ses ports, ses connexions, les rails devenus vides, ses états dans les modes, son appartenance aux conteneurs, ses seuils d'analyse et ses données graphiques. L'ensemble peut être annulé ou rétabli en une seule opération.
 

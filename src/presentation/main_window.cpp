@@ -355,6 +355,38 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   blockInspectorLayout->addWidget(new QLabel("Ports publiés",blockInspectorPanel_));blockPortsTable_=new QTableWidget(0,4,blockInspectorPanel_);blockPortsTable_->setHorizontalHeaderLabels({"Nom","Direction","Rail","État"});blockPortsTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);blockPortsTable_->setMaximumHeight(190);blockInspectorLayout->addWidget(blockPortsTable_);
   auto*portButtons=new QHBoxLayout;auto*addInput=new QPushButton("+ Entrée",blockInspectorPanel_);auto*addOutput=new QPushButton("+ Sortie",blockInspectorPanel_);blockRemovePortButton_=new QPushButton("Retirer",blockInspectorPanel_);auto*openRail=new QPushButton("Ouvrir rail",blockInspectorPanel_);auto*syncPorts=new QPushButton("Synchroniser",blockInspectorPanel_);portButtons->addWidget(addInput);portButtons->addWidget(addOutput);portButtons->addWidget(blockRemovePortButton_);portButtons->addWidget(openRail);portButtons->addWidget(syncPorts);blockInspectorLayout->addLayout(portButtons);
   auto*odbButtons=new QHBoxLayout;auto*importBoard=new QPushButton("Importer ODB++…",blockInspectorPanel_);auto*cleanBoard=new QPushButton("Configurer…",blockInspectorPanel_);auto*viewBoard=new QPushButton("Voir la carte…",blockInspectorPanel_);auto*removeBoard=new QPushButton("Détacher…",blockInspectorPanel_);odbButtons->addWidget(importBoard);odbButtons->addWidget(cleanBoard);odbButtons->addWidget(viewBoard);odbButtons->addWidget(removeBoard);blockInspectorLayout->addLayout(odbButtons);blockInspectorPanel_->hide();form->addRow(blockInspectorPanel_);
+  containerInspectorPanel_ = new QWidget(inspector);
+  containerInspectorPanel_->setObjectName("containerInspectorPanel");
+  auto *containerLayout = new QVBoxLayout(containerInspectorPanel_);
+  containerLayout->setContentsMargins(0, 0, 0, 0);
+  auto *containerForm = new QFormLayout;
+  containerParent_ = new QComboBox(containerInspectorPanel_);
+  containerMargin_ = new QDoubleSpinBox(containerInspectorPanel_);
+  containerEnabled_ = new QCheckBox("Actif dans l'état affiché", containerInspectorPanel_);
+  containerEnabled_->setTristate(true);
+  containerMargin_->setRange(0, 1000);
+  containerMargin_->setDecimals(1);
+  containerForm->addRow("Parent", containerParent_);
+  containerForm->addRow("Marge supplémentaire", containerMargin_);
+  containerForm->addRow(containerEnabled_);
+  containerLayout->addLayout(containerForm);
+  containerMembers_ = new QTableWidget(0, 2, containerInspectorPanel_);
+  containerMembers_->setObjectName("containerInspectorMembers");
+  containerMembers_->setHorizontalHeaderLabels({"Composant", "Membre"});
+  containerMembers_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+  containerMembers_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+  containerLayout->addWidget(containerMembers_);
+  containerResult_ = new QLabel(containerInspectorPanel_);
+  containerResult_->setWordWrap(true);
+  containerLayout->addWidget(containerResult_);
+  auto *containerActions = new QHBoxLayout;
+  deleteContainerButton_ = new QPushButton("Supprimer", containerInspectorPanel_);
+  promoteContainerButton_ = new QPushButton("Convertir en bloc", containerInspectorPanel_);
+  containerActions->addWidget(deleteContainerButton_);
+  containerActions->addWidget(promoteContainerButton_);
+  containerLayout->addLayout(containerActions);
+  containerInspectorPanel_->hide();
+  form->addRow(containerInspectorPanel_);
   form->addRow(efficiencyTable_);
   form->addRow(lawLabel_, lawExpression_);
   form->addRow(efficiencyButtons);
@@ -367,6 +399,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
           [this] { addEfficiencyPoint(); });
   connect(removeEfficiencyPointButton_, &QPushButton::clicked, this,
           [this] { removeEfficiencyPoint(); });
+  connect(deleteContainerButton_, &QPushButton::clicked, this,
+          [this] { deleteContainer(); });
+  connect(promoteContainerButton_, &QPushButton::clicked, this,
+          [this] { promoteContainerToBlock(); });
+  connect(containerEnabled_, &QCheckBox::checkStateChanged, this,
+          [this](Qt::CheckState state) {
+            if (!inspectedContainer_ || state == Qt::PartiallyChecked)
+              return;
+            const auto result = service_.setContainerEnabled(
+                *inspectedContainer_, state == Qt::Checked, activeMode_);
+            if (!result.accepted)
+              QMessageBox::warning(this, "Conteneur", firstDiagnostic(result));
+            refreshScene();
+          });
   connect(addInput,&QPushButton::clicked,this,[this]{addInspectorBlockPort(PortDirection::Input);});connect(addOutput,&QPushButton::clicked,this,[this]{addInspectorBlockPort(PortDirection::Output);});connect(blockRemovePortButton_,&QPushButton::clicked,this,[this]{removeInspectorBlockPort();});connect(openRail,&QPushButton::clicked,this,[this]{openInspectorBlockPortRail();});connect(syncPorts,&QPushButton::clicked,this,[this]{if(inspectedBlock_){auto r=service_.synchronizeBlockPorts(*inspectedBlock_,false);if(!r.accepted)QMessageBox::warning(this,"Ports",firstDiagnostic(r));notifyProjectChanged();}});connect(importBoard,&QPushButton::clicked,this,[this]{importOdbForSelectedBlock();});connect(cleanBoard,&QPushButton::clicked,this,[this]{cleanSelectedBlockBoard();});connect(viewBoard,&QPushButton::clicked,this,[this]{openBoardView(inspectedBlock_);});connect(removeBoard,&QPushButton::clicked,this,[this]{removeOdbFromSelectedBlock();});
 
   auto *modesDock = new QDockWidget("Modes", this);
@@ -507,71 +553,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(globalLossLimit_, &QDoubleSpinBox::editingFinished, this,
           updateGlobal);
 
-  auto *containersDock = new QDockWidget("Conteneurs", this);
-  containersDock->setObjectName("containersDock");
-  managedDocks_.push_back(containersDock);
-  auto *containersWidget = new QWidget(containersDock);
-  auto *containersLayout = new QVBoxLayout(containersWidget);
-  containerSelector_ = new QComboBox(containersWidget);
-  auto *containerButtons = new QHBoxLayout;
-  auto *createContainerButton =
-      new QPushButton("Créer depuis la sélection", containersWidget);
-  deleteContainerButton_ = new QPushButton("Supprimer", containersWidget);
-  promoteContainerButton_ = new QPushButton("Convertir en bloc", containersWidget);
-  containerButtons->addWidget(createContainerButton);
-  containerButtons->addWidget(deleteContainerButton_);
-  containerButtons->addWidget(promoteContainerButton_);
-  auto *containerForm = new QFormLayout;
-  containerName_ = new QLineEdit(containersWidget);
-  containerParent_ = new QComboBox(containersWidget);
-  containerMargin_ = new QDoubleSpinBox(containersWidget);
-  containerEnabled_ =
-      new QCheckBox("Actif dans l'état affiché", containersWidget);
-  containerEnabled_->setTristate(true);
-  containerMargin_->setRange(0, 1000);
-  containerMargin_->setDecimals(1);
-  containerForm->addRow("Nom", containerName_);
-  containerForm->addRow("Parent", containerParent_);
-  containerForm->addRow("Marge supplémentaire", containerMargin_);
-  containerForm->addRow(containerEnabled_);
-  containerMembers_ = new QTableWidget(0, 2, containersWidget);
-  containerMembers_->setHorizontalHeaderLabels({"Composant", "Membre"});
-  containerMembers_->horizontalHeader()->setSectionResizeMode(
-      0, QHeaderView::Interactive);
-  containerMembers_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::Interactive);
-  auto *applyContainerButton = new QPushButton("Appliquer", containersWidget);
-  containerResult_ = new QLabel(containersWidget);
-  containerResult_->setWordWrap(true);
-  containersLayout->addWidget(containerSelector_);
-  containersLayout->addLayout(containerButtons);
-  containersLayout->addLayout(containerForm);
-  containersLayout->addWidget(containerMembers_);
-  containersLayout->addWidget(containerResult_);
-  containersLayout->addWidget(applyContainerButton);
-  containersDock->setWidget(containersWidget);
-  addDockWidget(Qt::RightDockWidgetArea, containersDock);
-  tabifyDockWidget(inspectorDock, containersDock);
-  connect(containerSelector_, &QComboBox::currentIndexChanged, this,
-          [this](int index) { selectContainer(index); });
-  connect(createContainerButton, &QPushButton::clicked, this,
-          [this] { createContainer(); });
-  connect(deleteContainerButton_, &QPushButton::clicked, this,
-          [this] { deleteContainer(); });
-  connect(promoteContainerButton_, &QPushButton::clicked, this,
-          [this] { promoteContainerToBlock(); });
-  connect(applyContainerButton, &QPushButton::clicked, this,
-          [this] { applyContainer(); });
-  connect(containerEnabled_, &QCheckBox::checkStateChanged, this,
-          [this](Qt::CheckState state) {
-            if (!activeContainer_ || state == Qt::PartiallyChecked)
-              return;
-            auto result = service_.setContainerEnabled(
-                *activeContainer_, state == Qt::Checked, activeMode_);
-            if (!result.accepted)
-              QMessageBox::warning(this, "Conteneur", firstDiagnostic(result));
-            refreshScene();
-          });
   viewMenu->insertSeparator(scenarioWindowAction_);
   for (auto *dock : managedDocks_)
     viewMenu->insertAction(scenarioWindowAction_, dock->toggleViewAction());
@@ -850,7 +831,7 @@ void MainWindow::deleteSelection() {
     return;
   }
   if (kind == "container") {
-    activeContainer_ =
+    inspectedContainer_ =
         ContainerId{selected.front()->data(0).toString().toStdString()};
     deleteContainer();
     return;
@@ -1367,7 +1348,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     }
     frame->setZValue(-100 + depth);
     scene_->addItem(frame);
-    if (activeContainer_ && *activeContainer_ == id)
+    if (inspectedContainer_ && *inspectedContainer_ == id)
       frame->setSelected(true);
   }
 
@@ -1549,6 +1530,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     blockItems[*inspectedBlock_]->setSelected(true); showBlockInInspector(*inspectedBlock_);
   } else if (activeBlock_ && inspectedBlock_ && *activeBlock_==*inspectedBlock_) {
     showBlockInInspector(*inspectedBlock_);
+  } else if (inspectedContainer_ &&
+             service_.project().schematic.containers().contains(*inspectedContainer_)) {
+    showContainerInInspector(*inspectedContainer_);
   } else if (selectedRail_ &&
              service_.project().schematic.nets().contains(*selectedRail_)) {
     showRailInInspector(*selectedRail_);
@@ -1564,7 +1548,6 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                        .arg(result.globalLoss.value));
   rebuildModesPanel();
   rebuildProfilesPanel();
-  rebuildContainersPanel();
   rebuildBlocksPanel();
   if (scenarioEditorWindow_)
     scenarioEditorWindow_->refresh();
@@ -1594,9 +1577,8 @@ void MainWindow::updateInspectorFromSelection() {
     }
   for (auto *item : selected)
     if (item->data(1).toString() == "container") {
-      activeContainer_ = ContainerId{item->data(0).toString().toStdString()};
-      rebuildContainersPanel();
-      clearInspector();
+      showContainerInInspector(
+          ContainerId{item->data(0).toString().toStdString()});
       return;
     }
   for (auto *item : selected)
@@ -1620,7 +1602,7 @@ void MainWindow::updateInspectorFromSelection() {
 
 void MainWindow::showBlockInInspector(const BlockId&id){
   const auto found=service_.project().blocks.find(id);if(found==service_.project().blocks.end()){clearInspector();return;}
-  inspectedComponent_.reset();inspectedRail_.reset();inspectedBlock_=id;const auto&b=found->second;
+  inspectedComponent_.reset();inspectedContainer_.reset();containerInspectorPanel_->hide();inspectedRail_.reset();inspectedBlock_=id;const auto&b=found->second;
   inspectorTitle_->setText("Bloc hiérarchique");nameEdit_->setText(QString::fromStdString(b.name));nameEdit_->setEnabled(true);
   enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();efficiencyTable_->hide();lawLabel_->hide();lawExpression_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();
   QString text; if(latestAnalysis_&&latestAnalysis_->blocks.contains(id)){const auto&r=latestAnalysis_->blocks.at(id);text=QString("Pin %1 W · Pout %2 W · pertes %3 W · %4/%5 alimentés\n").arg(r.input.value).arg(r.output.value).arg(r.loss.value).arg(r.poweredComponents).arg(r.totalComponents);}
@@ -1648,7 +1630,7 @@ void MainWindow::showComponentInInspector(const ComponentId &id) {
     clearInspector();
     return;
   }
-  inspectedRail_.reset();inspectedBlock_.reset();blockInspectorPanel_->hide();
+  inspectedRail_.reset();inspectedBlock_.reset();inspectedContainer_.reset();containerInspectorPanel_->hide();blockInspectorPanel_->hide();
   inspectedComponent_ = id;
   const auto &value = component->second;
   inspectorTitle_->setText(componentTypeName(value.spec));
@@ -1739,7 +1721,7 @@ void MainWindow::showRailInInspector(const RailId &id) {
     return;
   }
   inspectedComponent_.reset();
-  inspectedBlock_.reset();blockInspectorPanel_->hide();
+  inspectedContainer_.reset();containerInspectorPanel_->hide();inspectedBlock_.reset();blockInspectorPanel_->hide();
   inspectedRail_ = id;
   inspectorTitle_->setText("RAIL");
   nameEdit_->setText(QString::fromStdString(found->second.name));
@@ -1797,7 +1779,7 @@ void MainWindow::showConnectionInInspector(const ConnectionId &id) {
     return;
   }
   inspectedComponent_.reset();
-  inspectedBlock_.reset();blockInspectorPanel_->hide();
+  inspectedContainer_.reset();containerInspectorPanel_->hide();inspectedBlock_.reset();blockInspectorPanel_->hide();
   inspectedRail_.reset();
   inspectorTitle_->setText("CONNEXION");
   nameEdit_->setText(
@@ -1855,6 +1837,8 @@ void MainWindow::updateRailLabelPosition(const RailId &id, double x, double y) {
 
 void MainWindow::clearInspector() {
   inspectedComponent_.reset();
+  inspectedContainer_.reset();
+  containerInspectorPanel_->hide();
   inspectedBlock_.reset();
   blockInspectorPanel_->hide();
   inspectedRail_.reset();
@@ -1883,6 +1867,10 @@ void MainWindow::clearInspector() {
 }
 
 void MainWindow::applyInspector() {
+  if (inspectedContainer_) {
+    applyContainer();
+    return;
+  }
   if(inspectedBlock_){auto found=service_.project().blocks.find(*inspectedBlock_);if(found==service_.project().blocks.end())return;auto block=found->second;block.name=nameEdit_->text().toStdString();const auto parent=blockParentEdit_->currentData().toString();block.parent=parent.isEmpty()?std::nullopt:std::optional<BlockId>{BlockId{parent.toStdString()}};block.components.clear();block.containers.clear();for(int row=0;row<blockMembersTable_->rowCount();++row){if(blockMembersTable_->item(row,1)->checkState()!=Qt::Checked)continue;const auto type=blockMembersTable_->item(row,0)->data(Qt::UserRole).toString();const auto value=blockMembersTable_->item(row,0)->data(Qt::UserRole+1).toString().toStdString();if(type=="component")block.components.push_back(ComponentId{value});else if(type=="container")block.containers.push_back(ContainerId{value});}for(int row=0;row<blockPortsTable_->rowCount();++row){const BlockPortId pid{blockPortsTable_->item(row,0)->data(Qt::UserRole).toString().toStdString()};auto port=std::ranges::find_if(block.ports,[&](const auto&p){return p.id==pid;});if(port!=block.ports.end()){port->name=blockPortsTable_->item(row,0)->text().toStdString();port->direction=blockPortsTable_->item(row,1)->text().compare("Entrée",Qt::CaseInsensitive)==0?PortDirection::Input:PortDirection::Output;}}const auto result=service_.updateBlock(std::move(block));if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));refreshScene();return;}
   if (inspectedRail_) {
     const auto result =
@@ -2332,50 +2320,49 @@ void MainWindow::createContainer() {
     QMessageBox::warning(this, "Conteneur", firstDiagnostic(result));
     return;
   }
-  activeContainer_ = id;
+  inspectedComponent_.reset();
+  inspectedBlock_.reset();
+  inspectedRail_.reset();
+  inspectedContainer_ = id;
   refreshScene();
 }
 
-void MainWindow::rebuildContainersPanel() {
-  const QSignalBlocker selectorBlocker(containerSelector_);
+void MainWindow::showContainerInInspector(const ContainerId &id) {
+  const auto found = service_.project().schematic.containers().find(id);
+  if (found == service_.project().schematic.containers().end()) {
+    clearInspector();
+    return;
+  }
   const QSignalBlocker membersBlocker(containerMembers_);
   const QSignalBlocker enabledBlocker(containerEnabled_);
-  containerSelector_->clear();
-  containerSelector_->addItem("Aucun", QString{});
-  int selected = 0;
-  for (const auto &[id, container] :
-       service_.project().schematic.containers()) {
-    containerSelector_->addItem(QString::fromStdString(container.name),
-                                QString::fromStdString(id.value()));
-    if (activeContainer_ && id == *activeContainer_)
-      selected = containerSelector_->count() - 1;
-  }
-  if (selected == 0)
-    activeContainer_.reset();
-  containerSelector_->setCurrentIndex(selected);
-  const bool enabled = activeContainer_.has_value();
-  containerName_->setEnabled(enabled);
-  containerParent_->setEnabled(enabled);
-  containerMargin_->setEnabled(enabled);
-  containerEnabled_->setEnabled(enabled);
-  containerMembers_->setEnabled(enabled);
-  deleteContainerButton_->setEnabled(enabled);
-  promoteContainerButton_->setEnabled(enabled);
+  inspectedComponent_.reset();
+  inspectedBlock_.reset();
+  inspectedRail_.reset();
+  inspectedContainer_ = id;
+  blockInspectorPanel_->hide();
+  containerInspectorPanel_->show();
+  inspectorTitle_->setText("CONTENEUR");
+  nameEdit_->setText(QString::fromStdString(found->second.name));
+  nameEdit_->setEnabled(true);
+  enabledEdit_->hide();
+  primaryLabel_->hide();
+  primaryEdit_->hide();
+  secondaryLabel_->hide();
+  secondaryEdit_->hide();
+  efficiencyTable_->hide();
+  lawLabel_->hide();
+  lawExpression_->hide();
+  addEfficiencyPointButton_->hide();
+  removeEfficiencyPointButton_->hide();
+  inspectorHint_->clear();
+  applyButton_->setEnabled(true);
   containerMembers_->setRowCount(0);
   containerParent_->clear();
   containerParent_->addItem("Aucun", QString{});
-  if (!enabled) {
-    containerName_->clear();
-    containerMargin_->setValue(0);
-    containerEnabled_->setCheckState(Qt::Unchecked);
-    containerResult_->clear();
-    return;
-  }
-  const auto &container =
-      service_.project().schematic.containers().at(*activeContainer_);
-  containerName_->setText(QString::fromStdString(container.name));
+  containerResult_->clear();
+  const auto &container = found->second;
   for (const auto &[id, parent] : service_.project().schematic.containers())
-    if (id != *activeContainer_)
+    if (id != *inspectedContainer_)
       containerParent_->addItem(QString::fromStdString(parent.name),
                                 QString::fromStdString(id.value()));
   if (container.parent) {
@@ -2385,7 +2372,7 @@ void MainWindow::rebuildContainersPanel() {
       containerParent_->setCurrentIndex(index);
   }
   auto layout =
-      service_.project().presentation.containers.find(*activeContainer_);
+      service_.project().presentation.containers.find(*inspectedContainer_);
   containerMargin_->setValue(
       layout == service_.project().presentation.containers.end()
           ? 0
@@ -2417,7 +2404,7 @@ void MainWindow::rebuildContainersPanel() {
       if (child.parent == current)
         collect(childId);
   };
-  collect(*activeContainer_);
+  collect(*inspectedContainer_);
   int onCount = 0;
   for (auto id : descendants) {
     const auto &component = service_.project().schematic.components().at(id);
@@ -2430,7 +2417,7 @@ void MainWindow::rebuildContainersPanel() {
       : onCount == static_cast<int>(descendants.size()) ? Qt::Checked
                                                         : Qt::PartiallyChecked);
   if (latestAnalysis_) {
-    const auto values = latestAnalysis_->containers.find(*activeContainer_);
+    const auto values = latestAnalysis_->containers.find(*inspectedContainer_);
     if (values != latestAnalysis_->containers.end())
       containerResult_->setText(QString("Pin %1 W — Pout %2 W — pertes %3 W")
                                     .arg(values->second.input.value, 0, 'g', 6)
@@ -2439,21 +2426,12 @@ void MainWindow::rebuildContainersPanel() {
   }
 }
 
-void MainWindow::selectContainer(int index) {
-  if (index <= 0)
-    activeContainer_.reset();
-  else
-    activeContainer_ = ContainerId{
-        containerSelector_->itemData(index).toString().toStdString()};
-  rebuildContainersPanel();
-}
-
 void MainWindow::applyContainer() {
-  if (!activeContainer_)
+  if (!inspectedContainer_)
     return;
   auto container =
-      service_.project().schematic.containers().at(*activeContainer_);
-  container.name = containerName_->text().toStdString();
+      service_.project().schematic.containers().at(*inspectedContainer_);
+  container.name = nameEdit_->text().toStdString();
   auto parent = containerParent_->currentData().toString();
   container.parent =
       parent.isEmpty()
@@ -2476,30 +2454,30 @@ void MainWindow::applyContainer() {
 }
 
 void MainWindow::deleteContainer() {
-  if (!activeContainer_)
+  if (!inspectedContainer_)
     return;
-  auto result = service_.deleteContainer(*activeContainer_);
+  auto result = service_.deleteContainer(*inspectedContainer_);
   if (!result.accepted) {
     QMessageBox::warning(this, "Conteneur", firstDiagnostic(result));
     return;
   }
-  activeContainer_.reset();
+  inspectedContainer_.reset();
   refreshScene();
 }
 
 void MainWindow::promoteContainerToBlock() {
-  if (!activeContainer_) return;
+  if (!inspectedContainer_) return;
   const auto name = QString::fromStdString(
-      service_.project().schematic.containers().at(*activeContainer_).name);
+      service_.project().schematic.containers().at(*inspectedContainer_).name);
   if (QMessageBox::question(this, "Convertir en bloc",
                             QString("Convertir « %1 » en bloc hiérarchique et créer automatiquement ses ports ?").arg(name))
       != QMessageBox::Yes) return;
-  const auto result = service_.promoteContainerToBlock(*activeContainer_, activeBlock_);
+  const auto result = service_.promoteContainerToBlock(*inspectedContainer_, activeBlock_);
   if (!result.operation.accepted) {
     QMessageBox::warning(this, "Conversion en bloc", firstDiagnostic(result.operation));
     return;
   }
-  activeContainer_.reset();
+  inspectedContainer_.reset();
   openBlockView(result.blockId);
   statusBar()->showMessage(QString("Bloc créé avec %1 port(s)").arg(result.createdPorts.size()), 4000);
   notifyProjectChanged();
@@ -2823,7 +2801,7 @@ void MainWindow::newProject() {
   selectedRail_.reset();
   activeMode_.reset();
   activeProfile_.reset();
-  activeContainer_.reset();
+  inspectedContainer_.reset();
   activeBlock_.reset();
   while (schematicTabs_->count() > 1) schematicTabs_->removeTab(1);
   schematicTabs_->setCurrentIndex(0);
@@ -3003,7 +2981,7 @@ bool MainWindow::loadProjectFile(const QString &file, bool offerRecovery) {
   selectedRail_.reset();
   activeMode_.reset();
   activeProfile_.reset();
-  activeContainer_.reset();
+  inspectedContainer_.reset();
   activeBlock_.reset();
   while (schematicTabs_->count() > 1) schematicTabs_->removeTab(1);
   schematicTabs_->setCurrentIndex(0);

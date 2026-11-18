@@ -58,6 +58,7 @@ private slots:
   void fileMenuExposesNewProjectAction();
   void projectNameIsSharedByRootTabAndBlockTree();
   void profileEditorExposesBlockLossLimits();
+  void containerEditorLivesInPropertiesInspector();
   void analysisTreeUsesCompactResizableColorColumn();
   void analysisTreeMirrorsBlocksContainersAndSearches();
   void analysisTreeDeduplicatesRailsAcrossBlockPorts();
@@ -110,6 +111,19 @@ void PresentationTests::profileEditorExposesBlockLossLimits() {
   QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("Bloc"));
   QCOMPARE(table->horizontalHeaderItem(1)->text(),
            QStringLiteral("Pertes max. (W)"));
+}
+
+void PresentationTests::containerEditorLivesInPropertiesInspector() {
+  MainWindow window;
+  auto *properties = window.findChild<QDockWidget *>("propertiesDock");
+  auto *containerPanel =
+      window.findChild<QWidget *>("containerInspectorPanel");
+  QVERIFY(properties);
+  QVERIFY(containerPanel);
+  QCOMPARE(containerPanel->parentWidget(), properties->widget());
+  QVERIFY(!window.findChild<QDockWidget *>("containersDock"));
+  QVERIFY(containerPanel->findChild<QTableWidget *>(
+      "containerInspectorMembers"));
 }
 
 void PresentationTests::mainWindowCompletesBackgroundCalculation() {

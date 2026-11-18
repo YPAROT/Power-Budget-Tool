@@ -91,6 +91,7 @@ private:
   void updateBlockPosition(const domain::BlockId &, double, double);
   void updateInspectorFromSelection();
   void showComponentInInspector(const domain::ComponentId &);
+  void showContainerInInspector(const domain::ContainerId &);
   void showBlockInInspector(const domain::BlockId &);
   void rebuildBlockInspector();
   void addInspectorBlockPort(domain::PortDirection);
@@ -127,8 +128,6 @@ private:
   void updateContainerProfileThreshold(QTableWidgetItem *);
   void updateBlockProfileThreshold(QTableWidgetItem *);
   void createContainer();
-  void rebuildContainersPanel();
-  void selectContainer(int index);
   void applyContainer();
   void deleteContainer();
   void promoteContainerToBlock();
@@ -161,6 +160,7 @@ private:
   QDoubleSpinBox *secondaryEdit_{};
   QLabel *inspectorHint_{};
   QWidget *blockInspectorPanel_{};
+  QWidget *containerInspectorPanel_{};
   QComboBox *blockParentEdit_{};
   QTableWidget *blockMembersTable_{};
   QTableWidget *blockPortsTable_{};
@@ -192,8 +192,6 @@ private:
   QDoubleSpinBox *globalLossLimit_{};
   QPushButton *renameProfileButton_{};
   QPushButton *deleteProfileButton_{};
-  QComboBox *containerSelector_{};
-  QLineEdit *containerName_{};
   QComboBox *containerParent_{};
   QDoubleSpinBox *containerMargin_{};
   QCheckBox *containerEnabled_{};
@@ -210,12 +208,12 @@ private:
   std::optional<domain::BoardAssociationTarget> associationCandidate_;
   std::string associationReference_;
   std::optional<domain::ComponentId> inspectedComponent_;
+  std::optional<domain::ContainerId> inspectedContainer_;
   std::optional<domain::BlockId> inspectedBlock_;
   bool rebuildingBlockInspector_{};
   std::optional<domain::RailId> inspectedRail_;
   std::optional<domain::ModeId> activeMode_;
   std::optional<domain::ProfileId> activeProfile_;
-  std::optional<domain::ContainerId> activeContainer_;
   std::optional<domain::BlockId> activeBlock_;
   std::optional<domain::ConnectionId> selectedConnection_;
   std::optional<domain::RailId> selectedRail_;
