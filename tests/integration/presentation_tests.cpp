@@ -3,10 +3,14 @@
 // Developed with generative AI assistance; see NOTICE.md.
 
 #include <QtTest>
+#include <odbdesign/widgets/stackup_widget.h>
 
 #include <algorithm>
 
 #include "presentation/main_window.h"
+#include "persistence/odb_importer.h"
+#include "persistence/project_bundle.h"
+#include <QtCore/private/qzipwriter_p.h>
 #include "presentation/board_view_window.h"
 #include "presentation/component_card_item.h"
 #include "presentation/container_frame_item.h"
@@ -20,6 +24,9 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
@@ -27,6 +34,7 @@
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QImage>
 #include <QLabel>
 #include <QLineF>
@@ -34,9 +42,14 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QSettings>
+#include <QPushButton>
 #include <QScreen>
 #include <QTemporaryDir>
 #include <QTabBar>
+#include <QTimer>
+#include <QMessageBox>
+#include <QStatusBar>
+#include <QToolTip>
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QTextBrowser>
@@ -65,6 +78,7 @@ private slots:
   void auxiliaryWindowsAreUniqueAndIndependent();
   void graphicsViewsUseTheExpectedZoomAxes();
   void recentFilesMigrateAndDiscardMissingEntries();
+  void backgroundAutosaveCanBeRecoveredAndSuperseded();
   void workspaceRestoresDockVisibility();
   void componentCardsKeepStableGeometryAndElideLongNames();
   void componentCardsUseSharedIconsAndDistinctStates();
@@ -74,10 +88,363 @@ private slots:
   void temporalLabelsAndPensStayInvariantDuringZoom();
   void schematicItemsSeparateStateSelectionAndInteraction();
   void helpMenuOpensSearchableContextualManual();
-  void odbBoardViewFiltersAndSynchronizesFaces();
+  void odbDesignSynchronizesBoardAndTable();
+  void odbDesignSynchronizesGenericPlacementsAfterReload();
 };
 
-void PresentationTests::odbBoardViewFiltersAndSynchronizesFaces(){ProjectService service;auto load=makeLoad("Charge",{1});QVERIFY(service.addComponent(load,{0,0}).accepted);auto mode=newId<ModeTag>();QVERIFY(service.createMode(mode,"Mode thermique").accepted);HierarchicalBlock block{newId<BlockTag>(),"Carte"};block.components={load.id};BoardAttachment board;PhysicalComponent top;top.reference="U1";top.side="TOP";top.positionXmm=10;top.positionYmm=10;PhysicalComponent bottom;bottom.reference="U2";bottom.side="BOTTOM";bottom.positionXmm=80;bottom.positionYmm=10;PhysicalComponent hidden;hidden.reference="U3";hidden.side="TOP";hidden.included=false;board.components={top,bottom,hidden};board.profile={{0,0},{100,0},{100,50},{0,50}};board.profileContours={board.profile};BoardLayer topLayer;topLayer.name="WIR1";topLayer.order=6;topLayer.type=BoardLayerType::Signal;topLayer.thicknessMm=0.035;topLayer.material="Copper";topLayer.copperIndex=1;topLayer.position=BoardLayerPosition::Top;BoardLayer innerLayer;innerLayer.name="WIR2";innerLayer.order=7;innerLayer.type=BoardLayerType::PowerGround;innerLayer.thicknessMm=0.035;innerLayer.material="Copper";innerLayer.globalCopperFill=0.25;innerLayer.boardAreaMm2=5000;innerLayer.copperAreaMm2=1250;innerLayer.copperContours={{{5,5},{15,5},{15,15},{5,15}}};innerLayer.copperIndex=2;innerLayer.position=BoardLayerPosition::Internal;BoardLayer bottomLayer;bottomLayer.name="WIR3";bottomLayer.order=8;bottomLayer.type=BoardLayerType::Signal;bottomLayer.thicknessMm=0.035;bottomLayer.material="Copper";bottomLayer.copperIndex=3;bottomLayer.position=BoardLayerPosition::Bottom;bottomLayer.copperContours={{{70,5},{80,5},{80,15},{70,15}}};board.layers={topLayer,innerLayer,bottomLayer};board.renderFeatures.push_back({BoardRenderKind::CopperTrack,"","",{{5,5},{15,5},{15,6},{5,6}},true,"WIR2"});board.associations.push_back({load.id,"U1"});block.board=board;QVERIFY(service.createBlock(block).accepted);BoardViewWindow window(service,[](BlockId,std::string){},[]{});window.refresh(block.id);window.show();QCoreApplication::processEvents();auto*table=window.findChild<QTableWidget*>("odbComponentsTable");auto*view=window.findChild<NavigableGraphicsView*>("odbBoardGraphicsView");auto*selector=window.findChild<QComboBox*>("odbThermalAnalysisSelector");auto*layerSelector=window.findChild<QComboBox*>("odbLayerSelector");auto*legend=window.findChild<QWidget*>("odbThermalLegend");QVERIFY(table);QVERIFY(view);QVERIFY(selector);QVERIFY(layerSelector);QVERIFY(legend);QCOMPARE(layerSelector->count(),3);QVERIFY(layerSelector->itemText(0).contains("Couche 1"));QVERIFY(layerSelector->itemText(1).contains("WIR2"));QCOMPARE(table->rowCount(),1);QCOMPARE(table->item(0,0)->text(),QString("U1"));QAction*tracksAction=nullptr;QAction*padsAction=nullptr;QAction*copperDensityAction=nullptr;QAction*thermalAction=nullptr;for(auto*action:window.findChildren<QAction*>()){if(action->text()=="Pistes")tracksAction=action;if(action->text()=="Pads")padsAction=action;if(action->text()=="Cuivre")copperDensityAction=action;if(action->text()=="Vue dissipative")thermalAction=action;}QVERIFY(tracksAction);QVERIFY(!padsAction);QVERIFY(copperDensityAction);QVERIFY(thermalAction);const double initialScale=view->transform().m11();const QPointF local(view->viewport()->rect().center());QWheelEvent wheel(local,view->mapToGlobal(local.toPoint()),{},{0,120},Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);QApplication::sendEvent(view->viewport(),&wheel);QVERIFY(view->transform().m11()>initialScale);const auto zoomed=view->transform().m11();thermalAction->trigger();QCoreApplication::processEvents();QVERIFY(legend->isVisible());QCOMPARE(view->transform().m11(),zoomed);bool associatedTooltip=false;for(auto*item:view->scene()->items())if(item->data(0).toString()=="U1"&&item->data(1).toString()=="component-shape")associatedTooltip=item->toolTip().contains("mW/mm²")&&item->toolTip().contains("Puissance");QVERIFY(associatedTooltip);layerSelector->setCurrentIndex(1);QCoreApplication::processEvents();QCOMPARE(table->rowCount(),0);QVERIFY(!thermalAction->isEnabled());QVERIFY(!legend->isVisible());tracksAction->setChecked(true);copperDensityAction->setChecked(true);QCoreApplication::processEvents();QVERIFY(std::ranges::any_of(view->scene()->items(),[](auto*item){return item->data(1).toString()=="copper-track"&&item->data(4).toString()=="WIR2";}));QVERIFY(std::ranges::any_of(view->scene()->items(),[](auto*item){return item->data(1).toString()=="copper";}));QVERIFY(std::ranges::none_of(view->scene()->items(),[](auto*item){return item->data(1).toString()=="component-shape";}));layerSelector->setCurrentIndex(2);QCoreApplication::processEvents();QCOMPARE(table->rowCount(),1);QCOMPARE(table->item(0,0)->text(),QString("U2"));QVERIFY(thermalAction->isEnabled());QVERIFY(std::ranges::none_of(view->scene()->items(),[](auto*item){return item->data(1).toString()=="copper-track"&&item->data(4).toString()=="WIR2";}));QGraphicsItem*bottomCopper=nullptr;for(auto*item:view->scene()->items())if(item->data(1).toString()=="copper")bottomCopper=item;QVERIFY(bottomCopper);QVERIFY(std::abs(bottomCopper->sceneBoundingRect().left()-20.0)<1e-6);QVERIFY(std::abs(bottomCopper->sceneBoundingRect().right()-30.0)<1e-6);}
+void PresentationTests::odbDesignSynchronizesGenericPlacementsAfterReload()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto source = directory.filePath("generic.zip");
+  QZipWriter writer(source);
+  writer.addFile("job/misc/info", QByteArray("UNITS=MM\nODB_VERSION_MAJOR=8\nODB_VERSION_MINOR=1\n"));
+  writer.addFile("job/matrix/matrix", QByteArray(
+      "STEP {\nNAME=pcb\n}\nLAYER {\nROW=1\nNAME=top\nCONTEXT=BOARD\nTYPE=SIGNAL\n}\n"
+      "LAYER {\nROW=2\nNAME=bottom\nCONTEXT=BOARD\nTYPE=SIGNAL\n}\n"));
+  writer.addFile("job/steps/pcb/profile",
+      QByteArray("U MM\nS P 0\nOB 0 0 I\nOS 20 0\nOS 20 10\nOS 0 10\nOS 0 0\nOE\nSE\n"));
+  writer.addFile("job/steps/pcb/layers/comp_+_top/components",
+      QByteArray("CMP 0 5 5 0 N G* TEST ;\n\nCMP 0 15 5 0 N G* TEST ;\n"));
+  writer.addFile("job/steps/pcb/layers/comp_+_bot/components",
+      QByteArray("CMP 0 10 5 0 N G* TEST ;\n"));
+  for (const auto& layer : {QStringLiteral("top"), QStringLiteral("bottom")})
+    writer.addFile("job/steps/pcb/layers/" + layer + "/features", QByteArray("U MM\n$0 r1000\nP 5 5 0 P 0 0\n"));
+  writer.close();
+
+  const auto path = directory.filePath("generic.pbt");
+  const auto id = newId<BlockTag>();
+  {
+    auto imported = pbt::persistence::OdbImporter::readArchive(source);
+    QVERIFY2(imported.board, qPrintable(imported.error));
+    Project project;
+    HierarchicalBlock block{id, "Carte"};
+    block.board = std::move(imported.board);
+    project.blocks.emplace(id, std::move(block));
+    pbt::persistence::ProjectArchives archives;
+    QString error;
+    QVERIFY2(archives.store(QString::fromStdString(project.blocks.at(id).board->sourceSha256),
+                            imported.archiveBytes, &error), qPrintable(error));
+    QVERIFY2(pbt::persistence::ProjectBundle::save(project, archives, path, &error), qPrintable(error));
+  }
+  QVERIFY(QFile::remove(source));
+  auto archives = std::make_shared<pbt::persistence::ProjectArchives>();
+  auto restored = pbt::persistence::ProjectBundle::load(path, *archives);
+  QVERIFY2(restored.project, qPrintable(restored.error));
+
+  ProjectService service;
+  service.replaceProject(std::move(*restored.project), false);
+  BoardViewWindow window(service, [](BlockId, std::string) {}, [] {}, nullptr, archives);
+  window.refresh(id);
+  window.show();
+  auto* table = window.findChild<QTableWidget*>("odbComponentsTable");
+  auto* board = window.findChild<odbdesign::BoardWidget*>();
+  auto* layers = window.findChild<QComboBox*>("odbLayerSelector");
+  QVERIFY(table && board && layers);
+  auto* canvas = board->findChild<QGraphicsView*>();
+  QVERIFY(canvas && board->isVisible());
+  QCoreApplication::processEvents();
+
+  odbdesign::PlacementId selected;
+  connect(board, &odbdesign::BoardWidget::placementSelectionChanged, &window,
+          [&](const auto& identity) { selected = identity; });
+  const auto verifySelection = [&](int row, const QString& layer, quint64 line, double x) {
+    table->selectRow(row);
+    QCOMPARE(selected.reference, QStringLiteral("G*"));
+    QCOMPARE(selected.layer, layer);
+    QCOMPARE(selected.sourceLine, line);
+
+    table->clearSelection();
+    QVERIFY(selected.reference.isEmpty());
+    const auto position = canvas->mapFromScene(QPointF(x, -5));
+    QVERIFY(canvas->viewport()->rect().contains(position));
+    QTest::mouseClick(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, position);
+    QCOMPARE(selected.sourceLine, line);
+    QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+    QCOMPARE(table->selectionModel()->selectedRows().front().row(), row);
+  };
+  QCOMPARE(table->rowCount(), 2);
+  QCOMPARE(table->item(0, 0)->text(), QStringLiteral("G_UNASSIGNED_1"));
+  QCOMPARE(table->item(1, 0)->text(), QStringLiteral("G_UNASSIGNED_2"));
+  verifySelection(0, "comp_+_top", 1, 5);
+  verifySelection(1, "comp_+_top", 3, 15);
+  layers->setCurrentIndex(1);
+  QCOMPARE(table->rowCount(), 1);
+  QCOMPARE(table->item(0, 0)->text(), QStringLiteral("G_UNASSIGNED_3"));
+  verifySelection(0, "comp_+_bot", 1, 10);
+}
+
+void PresentationTests::odbDesignSynchronizesBoardAndTable()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("board.zip");
+  QZipWriter archive(path);
+  archive.addFile("job/misc/info", QByteArray("UNITS=MM\nODB_VERSION_MAJOR=8\nODB_VERSION_MINOR=1\n"));
+  archive.addFile("job/matrix/matrix", QByteArray(
+      "STEP {\nNAME=pcb\n}\nLAYER {\nROW=1\nNAME=top\nCONTEXT=BOARD\nTYPE=SIGNAL\n}\n"
+      "LAYER {\nROW=2\nNAME=inner\nCONTEXT=BOARD\nTYPE=SIGNAL\n}\n"
+      "LAYER {\nROW=3\nNAME=bottom\nCONTEXT=BOARD\nTYPE=SIGNAL\n}\n"));
+  archive.addFile("job/steps/pcb/profile",
+      QByteArray("U MM\nS P 0\nOB 0 0 I\nOS 20 0\nOS 20 10\nOS 0 10\nOS 0 0\nOE\nSE\n"));
+  archive.addFile("job/steps/pcb/eda/data", QByteArray("LYR top bottom\nPKG SOIC8 0 -2 -1 2 1\n"));
+  archive.addFile("job/steps/pcb/layers/comp_+_top/components", QByteArray("CMP 0 5 5 0 N U1 IC ;\n"));
+  archive.addFile("job/steps/pcb/layers/comp_+_bot/components", QByteArray("CMP 0 10 5 0 N U2 AMP ;\n"));
+  for (const auto& layer : {QStringLiteral("top"), QStringLiteral("bottom")})
+    archive.addFile("job/steps/pcb/layers/" + layer + "/features", QByteArray("U MM\n$0 r1000\nP 5 5 0 P 0 0\n"));
+  archive.addFile("job/steps/pcb/layers/inner/features", QByteArray("U MM\n$0 unsupported_symbol\nP 5 5 0 P 0 0\n"));
+  archive.close();
+
+  auto imported = pbt::persistence::OdbImporter::readArchive(path);
+  QVERIFY2(imported.board, qPrintable(imported.error));
+  const auto hash = QString::fromStdString(imported.board->sourceSha256);
+  ProjectService service;
+  auto load = makeLoad("Charge", {1});
+  QVERIFY(service.addComponent(load, {0, 0}).accepted);
+  HierarchicalBlock block{newId<BlockTag>(), "Carte"};
+  block.components = {load.id};
+  block.board = std::move(imported.board);
+  block.board->associations.push_back({load.id, "U1"});
+  QVERIFY(service.createBlock(block).accepted);
+  const auto projectPath = directory.filePath("original.pbt");
+  const auto movedProject = directory.filePath("moved.pbt");
+  {
+    pbt::persistence::ProjectArchives importedArchives;
+    QString error;
+    QVERIFY2(importedArchives.store(hash, imported.archiveBytes, &error), qPrintable(error));
+    QVERIFY2(pbt::persistence::ProjectBundle::save(service.project(), importedArchives, projectPath, &error),
+             qPrintable(error));
+  }
+  QVERIFY(QFile::remove(path));
+  QVERIFY(QFile::rename(projectPath, movedProject));
+  auto archives = std::make_shared<pbt::persistence::ProjectArchives>();
+  auto loaded = pbt::persistence::ProjectBundle::load(movedProject, *archives);
+  QVERIFY2(loaded.project, qPrintable(loaded.error));
+  service.replaceProject(std::move(*loaded.project), false);
+  QFile restoredArchive(archives->path(hash));
+  QVERIFY(restoredArchive.open(QIODevice::ReadOnly));
+  QCOMPARE(restoredArchive.readAll(), imported.archiveBytes);
+  restoredArchive.close();
+
+  BoardViewWindow window(service, [](BlockId, std::string) {}, [] {}, nullptr, archives);
+  window.refresh(block.id);
+  window.show();
+  auto* table = window.findChild<QTableWidget*>("odbComponentsTable");
+  auto* selector = window.findChild<QComboBox*>("odbLayerSelector");
+  auto* board = window.findChild<odbdesign::BoardWidget*>();
+  QVERIFY(table);
+  QVERIFY(selector);
+  QVERIFY(board);
+  QVERIFY(board->isVisible());
+  QCOMPARE(board->boardColors().background, QColor(Qt::white));
+  QCOMPARE(board->boardColors().copper, QColor("#d99b00"));
+  QCOMPARE(board->boardColors().componentSelection, QColor("#00c878"));
+  QCOMPARE(board->commonCopperOpacity(), 1.0);
+  QCOMPARE(board->componentOutlineMode(), odbdesign::BoardWidget::ComponentOutlineMode::Detailed);
+  QVERIFY(board->interactions().testFlag(odbdesign::BoardWidget::SelectComponent));
+  QVERIFY(!board->interactions().testFlag(odbdesign::BoardWidget::SelectCopper));
+  QVERIFY(!board->interactions().testFlag(odbdesign::BoardWidget::MenuSelectCopper));
+  QVERIFY(board->isCopperOpacityLinked());
+  QVERIFY(!board->currentCopperLayer().isEmpty());
+  QCoreApplication::processEvents();
+
+  auto* canvas = board->findChild<QGraphicsView*>();
+  QVERIFY(canvas);
+  odbdesign::PlacementId selection;
+  connect(board, &odbdesign::BoardWidget::placementSelectionChanged, &window,
+          [&](const auto& identity) { selection = identity; });
+  for (int face = 0; face < 2; ++face) {
+    selector->setCurrentIndex(face == 0 ? 0 : selector->count() - 1);
+    QCOMPARE(board->isBottomView(), face == 1);
+    QCOMPARE(table->rowCount(), 1);
+    const auto reference = face == 0 ? QStringLiteral("U1") : QStringLiteral("U2");
+    table->selectRow(0);
+    QCOMPARE(selection.reference, reference);
+    QVERIFY(selection.sourceLine > 0);
+    table->clearSelection();
+    QVERIFY(selection.reference.isEmpty());
+    const auto position = canvas->mapFromScene(QPointF(face == 0 ? 5 : 10, -5));
+    QVERIFY(canvas->viewport()->rect().contains(position));
+    QTest::mouseClick(canvas->viewport(), Qt::LeftButton, Qt::NoModifier, position);
+    QCOMPARE(selection.reference, reference);
+    QCOMPARE(table->selectedItems().front()->text(), reference);
+    board->clearPlacementSelection();
+    QVERIFY(table->selectedItems().isEmpty());
+  }
+
+  const auto findAction = [&](const QString& name) {
+    for (auto* action : window.findChildren<QAction*>())
+      if (action->text() == name) return action;
+    return static_cast<QAction*>(nullptr);
+  };
+  auto* thermal = findAction("Vue dissipative");
+  auto* physical = findAction("Vue physique");
+  auto* legend = window.findChild<QWidget*>("odbThermalLegend");
+  QVERIFY(thermal);
+  QVERIFY(physical);
+  QVERIFY(legend);
+  QCOMPARE(selector->count(), 3);
+  selector->setCurrentIndex(1);
+  QCOMPARE(table->rowCount(), 0);
+  QVERIFY(!thermal->isEnabled());
+  QCOMPARE(board->currentCopperLayer(), QStringLiteral("inner"));
+  selector->setCurrentIndex(0);
+  const auto substrate = board->boardColors().substrate;
+  QSignalSpy overlays(board, &odbdesign::BoardWidget::placementColorsChanged);
+  thermal->trigger();
+  QVERIFY(board->isVisible());
+  QVERIFY(legend->isVisible());
+  QVERIFY(board->currentCopperLayer().isEmpty());
+  QVERIFY(table->item(0, 0)->toolTip().contains("Densité"));
+  QVERIFY(board->boardColors().substrate != substrate);
+  QCOMPARE(overlays.count(), 1);
+  const auto hover = [&](QPointF scenePoint) {
+    const auto position = canvas->mapFromScene(scenePoint);
+    QHelpEvent event(QEvent::ToolTip, position, canvas->viewport()->mapToGlobal(position));
+    QApplication::sendEvent(canvas->viewport(), &event);
+  };
+  hover({5, -5});
+  QVERIFY(QToolTip::isVisible());
+  QVERIFY(QToolTip::text().contains("U1"));
+  QVERIFY(QToolTip::text().contains("Charge"));
+  QVERIFY(QToolTip::text().contains("Densité"));
+  QVERIFY(selection.reference.isEmpty());
+  QVERIFY(table->selectedItems().isEmpty());
+
+  selector->setCurrentIndex(selector->count() - 1);
+  hover({10, -5});
+  QVERIFY(QToolTip::isVisible());
+  QVERIFY(QToolTip::text().contains("U2"));
+  QVERIFY(QToolTip::text().contains("Non associé"));
+  QVERIFY(table->selectedItems().isEmpty());
+
+  selector->setCurrentIndex(0);
+  table->selectRow(0);
+  QCOMPARE(selection.reference, QStringLiteral("U1"));
+  physical->trigger();
+  hover({5, -5});
+  QTRY_VERIFY(!QToolTip::isVisible());
+  QVERIFY(!legend->isVisible());
+  QVERIFY(table->item(0, 0)->toolTip().isEmpty());
+  QVERIFY(!board->currentCopperLayer().isEmpty());
+  QCOMPARE(board->boardColors().substrate, substrate);
+  QCOMPARE(overlays.count(), 4);
+
+  auto* drills = window.findChild<QAction*>("odbDrillsAction");
+  auto* diameter = window.findChild<QDoubleSpinBox*>("odbDrillDiameter");
+  auto* references = window.findChild<QAction*>("odbReferencesAction");
+  auto* exportBoard = window.findChild<QAction*>("odbExportBoardAction");
+  QVERIFY(drills);
+  QVERIFY(diameter);
+  QVERIFY(references);
+  QVERIFY(exportBoard);
+  QVERIFY(exportBoard->isEnabled());
+  QVERIFY(drills->isChecked());
+  QCOMPARE(diameter->value(), 0.0);
+  QSignalSpy drillVisibility(board, &odbdesign::BoardWidget::drillsVisibilityChanged);
+  QSignalSpy drillThreshold(board, &odbdesign::BoardWidget::minimumDrillDiameterChanged);
+  diameter->setValue(0.35);
+  QVERIFY(!drillThreshold.isEmpty());
+  QCOMPARE(drillThreshold.last().front().toDouble(), 0.35);
+  drills->setChecked(false);
+  QVERIFY(!drillVisibility.isEmpty());
+  QVERIFY(!drillVisibility.last().front().toBool());
+  QVERIFY(!diameter->isEnabled());
+  references->setChecked(false);
+  window.close();
+  window.refresh(block.id);
+  window.show();
+  QVERIFY(drills->isChecked());
+  QVERIFY(references->isChecked());
+  QCOMPARE(diameter->value(), 0.0);
+
+  auto* layers = window.findChild<QAction*>("odbLayersAction");
+  QVERIFY(layers);
+  QImage beforeEdit;
+  QImage afterEdit;
+  bool stackupExported = false;
+  QString profileArea;
+  QString topRate;
+  QString innerRate;
+  QString innerDiagnostic;
+  QTimer waitForCopper;
+  waitForCopper.setInterval(10);
+  connect(&waitForCopper, &QTimer::timeout, &window, [&] {
+    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    if (!dialog) return;
+    auto* preview = dialog->findChild<odbdesign::StackupWidget*>("odbStackupPreview");
+    auto* layerTable = dialog->findChild<QTableWidget*>("odbLayersTable");
+    if (!layerTable || !layerTable->item(0, 9) || !layerTable->item(2, 9)
+        || layerTable->item(0, 9)->text() == "Calcul…" || layerTable->item(2, 9)->text() == "Calcul…")
+      return;
+    waitForCopper.stop();
+    profileArea = layerTable->item(0, 7)->text();
+    topRate = layerTable->item(0, 9)->text();
+    innerRate = layerTable->item(2, 9)->text();
+    innerDiagnostic = layerTable->item(2, 9)->toolTip();
+    if (preview && preview->isVisible() && layerTable && layerTable->rowCount() > 0) {
+      beforeEdit = preview->grab().toImage();
+      layerTable->item(0, 4)->setText("Cuivre de test");
+      layerTable->item(0, 5)->setText("35");
+      afterEdit = preview->grab().toImage();
+      if (dialog->findChild<QPushButton*>("odbExportStackupButton"))
+        stackupExported = preview->exportView(directory.filePath("stackup.svg"));
+    }
+    dialog->reject();
+  });
+  QTimer timeout;
+  timeout.setSingleShot(true);
+  connect(&timeout, &QTimer::timeout, &window, [&] {
+    if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) dialog->reject();
+  });
+  timeout.start(5000);
+  waitForCopper.start();
+  layers->trigger();
+  timeout.stop();
+  waitForCopper.stop();
+  QCOMPARE(profileArea, QStringLiteral("200.00"));
+  QVERIFY(topRate.endsWith(" %"));
+  QCOMPARE(innerRate, QStringLiteral("Incomplet"));
+  QVERIFY(!innerDiagnostic.isEmpty());
+  QVERIFY(!beforeEdit.isNull());
+  QVERIFY(!afterEdit.isNull());
+  QVERIFY(beforeEdit != afterEdit);
+  QVERIFY(stackupExported);
+  QVERIFY(QFileInfo(directory.filePath("stackup.svg")).size() > 0);
+
+  QSettings{}.setValue("odbBoardView/palette/copper", QColor("#345678"));
+  BoardViewWindow reopened(service, [](BlockId, std::string) {}, [] {}, nullptr, archives);
+  reopened.refresh(block.id);
+  auto* reopenedBoard = reopened.findChild<odbdesign::BoardWidget*>();
+  QVERIFY(reopenedBoard);
+  QCOMPARE(reopenedBoard->boardColors().copper, QColor("#345678"));
+  auto* colors = reopened.findChild<QAction*>("odbBoardColorsAction");
+  QVERIFY(colors);
+  QTimer::singleShot(0, &reopened, [&] {
+    auto* dialog = reopened.findChild<QDialog*>("odbBoardColorsDialog");
+    if (!dialog) return;
+    const auto* buttons = dialog->findChild<QDialogButtonBox*>();
+    if (buttons) {
+      for (auto* button : buttons->buttons())
+        if (buttons->buttonRole(button) == QDialogButtonBox::ResetRole) button->click();
+      dialog->accept();
+    } else {
+      dialog->reject();
+    }
+  });
+  colors->trigger();
+  QCOMPARE(reopenedBoard->boardColors().copper, QColor("#d99b00"));
+  QCOMPARE(QSettings{}.value("odbBoardView/palette/copper").value<QColor>(), QColor("#d99b00"));
+
+  BoardViewWindow unavailable(service, [](BlockId, std::string) {}, [] {});
+  unavailable.refresh(block.id);
+  unavailable.show();
+  auto* message = unavailable.findChild<QLabel*>("odbBoardMessage");
+  QVERIFY(message && message->isVisible());
+  QVERIFY(message->text().contains("indisponible"));
+
+}
+
 
 void PresentationTests::initTestCase() {
   QCoreApplication::setOrganizationName("PowerBudgetToolTests");
@@ -316,10 +683,63 @@ void PresentationTests::graphicsViewsUseTheExpectedZoomAxes() {
   QCOMPARE(timeline.transform().m22(), 1.0);
 }
 
+void PresentationTests::backgroundAutosaveCanBeRecoveredAndSuperseded()
+{
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("mission.pbt");
+  ProjectArchives archives;
+  Project project;
+  project.name = "Mission initiale";
+  QString error;
+  QVERIFY2(ProjectBundle::save(project, archives, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+  MainWindow window;
+  window.show();
+  QCoreApplication::processEvents();
+  auto* recent = window.findChild<QMenu*>("recentFilesMenu");
+  auto* timer = window.findChild<QTimer*>("projectAutosaveTimer");
+  QVERIFY(recent && !recent->actions().isEmpty() && timer);
+
+  project.name = "Mission récupérée";
+  const auto recoveryPath = ProjectBundle::autosavePath(path);
+  QVERIFY2(ProjectBundle::save(project, archives, recoveryPath, &error), qPrintable(error));
+  const auto recover = [&] {
+    QTimer::singleShot(0, &window, [] {
+      if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        message->button(QMessageBox::Yes)->click();
+    });
+    recent->actions().front()->trigger();
+  };
+  recover();
+  QTRY_VERIFY(window.statusBar()->currentMessage().contains("automatique récupérée"));
+  QVERIFY(ProjectBundle::discardAutosave(path));
+  QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  QTRY_VERIFY(window.statusBar()->currentMessage().contains("automatique effectuée"));
+  const auto autosaved = ProjectBundle::load(recoveryPath, archives);
+  QVERIFY2(autosaved.project, qPrintable(autosaved.error));
+  QCOMPARE(autosaved.project->name, project.name);
+
+  recover();
+  QTRY_VERIFY(window.statusBar()->currentMessage().contains("automatique récupérée"));
+  QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  QAction* save = nullptr;
+  for (auto* action : window.findChildren<QAction*>())
+    if (action->text() == "Sauvegarder") { save = action; break; }
+  QVERIFY(save);
+  save->trigger();
+  QTRY_VERIFY(!window.findChild<QObject*>("projectAutosaveWatcher"));
+  QVERIFY(!ProjectBundle::hasAutosave(path));
+  const auto saved = ProjectBundle::load(path, archives);
+  QVERIFY2(saved.project, qPrintable(saved.error));
+  QCOMPARE(saved.project->name, project.name);
+}
+
 void PresentationTests::recentFilesMigrateAndDiscardMissingEntries() {
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
-  const QString existing = directory.filePath("project.pbt.json");
+  const QString existing = directory.filePath("project.pbt");
   QFile file(existing);
   QVERIFY(file.open(QIODevice::WriteOnly));
   file.write("{}");
@@ -328,7 +748,7 @@ void PresentationTests::recentFilesMigrateAndDiscardMissingEntries() {
     QSettings settings;
     settings.setValue("recentProject", existing);
     settings.setValue("recentProjects",
-                      QStringList{directory.filePath("missing.pbt.json")});
+                      QStringList{directory.filePath("missing.pbt")});
     settings.sync();
   }
   QVERIFY(QFileInfo::exists(existing));
@@ -338,7 +758,7 @@ void PresentationTests::recentFilesMigrateAndDiscardMissingEntries() {
   auto *menu = window.findChild<QMenu *>("recentFilesMenu");
   QVERIFY(menu);
   QVERIFY(menu->isEnabled());
-  QVERIFY(menu->actions().front()->text().contains("project.pbt.json"));
+  QVERIFY(menu->actions().front()->text().contains("project.pbt"));
   QCOMPARE(QSettings{}.value("recentProjects").toStringList(),
            QStringList{QFileInfo(existing).absoluteFilePath()});
 }

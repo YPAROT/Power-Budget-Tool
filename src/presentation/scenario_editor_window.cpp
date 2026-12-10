@@ -425,7 +425,7 @@ void ScenarioEditorWindow::scheduleCalculation() {
 
 void ScenarioEditorWindow::startCalculation() {
   const auto generation = calculationGeneration_;
-  const auto project = service_.project();
+  auto project = makeCalculationSnapshot(service_.project());
   const auto profile = profile_;
   auto *watcher = new QFutureWatcher<std::vector<ScenarioResult>>(this);
   connect(watcher, &QFutureWatcher<std::vector<ScenarioResult>>::finished, this,
@@ -438,7 +438,7 @@ void ScenarioEditorWindow::startCalculation() {
             rebuildTable();
             rebuildTimeline();
           });
-  watcher->setFuture(QtConcurrent::run([project, profile] {
+  watcher->setFuture(QtConcurrent::run([project = std::move(project), profile] {
     return Calculator{}.calculateScenarios(project, profile);
   }));
 }

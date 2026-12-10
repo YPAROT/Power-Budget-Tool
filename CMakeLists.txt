@@ -16,6 +16,20 @@ if(WIN32)
   set(CMAKE_INSTALL_BINDIR ".")
 endif()
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core CorePrivate Gui Widgets Concurrent Test)
+set(pbt_odbdesign_default "${CMAKE_CURRENT_SOURCE_DIR}/../ODBDesign/.build/ODBDesign-0.2.3-Qt6.10.1-MinGW64")
+if(DEFINED PBT_ODBSDK_PREFIX)
+  cmake_path(SET pbt_odbdesign_cached NORMALIZE "${PBT_ODBSDK_PREFIX}")
+  foreach(pbt_odbdesign_version IN ITEMS 0.1.0 0.2.0 0.2.1 0.2.2)
+    cmake_path(SET pbt_odbdesign_previous NORMALIZE
+      "${CMAKE_CURRENT_SOURCE_DIR}/../ODBDesign/.build/ODBDesign-${pbt_odbdesign_version}-Qt6.10.1-MinGW64")
+    if(pbt_odbdesign_cached STREQUAL pbt_odbdesign_previous)
+      unset(PBT_ODBSDK_PREFIX CACHE)
+      break()
+    endif()
+  endforeach()
+endif()
+set(PBT_ODBSDK_PREFIX "${pbt_odbdesign_default}" CACHE PATH "ODBDesign 0.2.3 SDK prefix")
+find_package(ODBDesign 0.2.3 EXACT CONFIG REQUIRED COMPONENTS Widgets HINTS "${PBT_ODBSDK_PREFIX}")
 include(CTest)
 add_library(pbt_domain src/domain/model.cpp src/domain/calculator.cpp src/domain/display_labels.cpp src/domain/custom_law.cpp)
 target_include_directories(pbt_domain PUBLIC src)
@@ -24,15 +38,9 @@ add_library(pbt_application
   src/application/project_service_block_ports.cpp)
 target_include_directories(pbt_application PUBLIC src)
 target_link_libraries(pbt_application PUBLIC pbt_domain)
-add_library(clipper2 STATIC
-  third_party/clipper2/CPP/Clipper2Lib/src/clipper.engine.cpp
-  third_party/clipper2/CPP/Clipper2Lib/src/clipper.offset.cpp
-  third_party/clipper2/CPP/Clipper2Lib/src/clipper.rectclip.cpp
-  third_party/clipper2/CPP/Clipper2Lib/src/clipper.triangulation.cpp)
-target_include_directories(clipper2 PUBLIC third_party/clipper2/CPP/Clipper2Lib/include)
-add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/odb_importer.cpp src/persistence/odb_copper_geometry.cpp src/persistence/copper_geometry_codec.cpp src/persistence/xlsx_exporter.cpp)
+add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/project_bundle.cpp src/persistence/odb_importer.cpp src/persistence/xlsx_exporter.cpp)
 target_include_directories(pbt_persistence PUBLIC src)
-target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core PRIVATE Qt6::CorePrivate Qt6::Gui clipper2)
+target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core PRIVATE Qt6::CorePrivate)
 add_library(pbt_presentation
   src/presentation/board_view_window.cpp
   src/presentation/component_card_item.cpp
@@ -44,7 +52,7 @@ add_library(pbt_presentation
   src/presentation/schematic_items.cpp
   src/presentation/scenario_editor_window.cpp)
 target_include_directories(pbt_presentation PUBLIC src)
-target_link_libraries(pbt_presentation PUBLIC pbt_application pbt_persistence Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(pbt_presentation PUBLIC pbt_application pbt_persistence Qt6::Widgets Qt6::Concurrent ODBDesign::Widgets)
 qt_add_resources(pbt_presentation "pbt_icons"
   PREFIX "/icons"
   FILES
@@ -63,7 +71,6 @@ qt_add_resources(pbt_presentation "pbt_icons"
     THIRD_PARTY_NOTICES.md
     LICENSES/LGPL-3.0.txt
     LICENSES/GPL-3.0.txt)
-    # Clipper2's Boost licence is installed alongside the application notices.
 qt_add_executable(power_budget_tool WIN32 src/app/main.cpp)
 target_link_libraries(power_budget_tool PRIVATE pbt_presentation)
 target_compile_definitions(power_budget_tool PRIVATE PBT_VERSION="${PROJECT_VERSION}")
@@ -77,11 +84,22 @@ install(FILES
   LICENSES/GCC-RUNTIME-LIBRARY-EXCEPTION.txt
   LICENSES/MINGW-W64-RUNTIME.txt
   DESTINATION licenses)
-install(FILES third_party/clipper2/LICENSE DESTINATION licenses RENAME BSL-1.0.txt)
 qt_generate_deploy_app_script(
   TARGET power_budget_tool
   OUTPUT_SCRIPT pbt_deploy_script
   NO_UNSUPPORTED_PLATFORM_ERROR)
+if(WIN32)
+  add_custom_command(TARGET power_budget_tool POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "$<TARGET_FILE:ODBDesign::Widgets>" "$<TARGET_FILE:ODBDesign::Core>"
+      "$<TARGET_FILE_DIR:power_budget_tool>")
+  install(IMPORTED_RUNTIME_ARTIFACTS ODBDesign::Widgets ODBDesign::Core
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(FILES "${ODBDesign_DIR}/../../../share/doc/ODBDesign/NOTICE.md"
+                "${ODBDesign_DIR}/../../../share/doc/ODBDesign/THIRD_PARTY_NOTICES.md"
+                "${ODBDesign_DIR}/../../../share/doc/ODBDesign/LICENSES/Clipper2.txt"
+    DESTINATION licenses/ODBDesign)
+endif()
 install(SCRIPT ${pbt_deploy_script})
 set(CPACK_PACKAGE_NAME "PowerBudgetToolV2")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
@@ -109,10 +127,10 @@ if(BUILD_TESTING)
   target_link_libraries(pbt_application_tests PRIVATE pbt_application Qt6::Test)
   add_test(NAME pbt_application_tests COMMAND pbt_application_tests)
   add_executable(pbt_presentation_tests tests/integration/presentation_tests.cpp)
-  target_link_libraries(pbt_presentation_tests PRIVATE pbt_presentation Qt6::Test)
+  target_link_libraries(pbt_presentation_tests PRIVATE pbt_presentation Qt6::Test Qt6::CorePrivate)
   add_test(NAME pbt_presentation_tests COMMAND pbt_presentation_tests)
   set_tests_properties(pbt_domain_tests pbt_persistence_tests pbt_application_tests pbt_presentation_tests PROPERTIES
-    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:ODBDesign::Widgets>"
   )
   set_tests_properties(pbt_presentation_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

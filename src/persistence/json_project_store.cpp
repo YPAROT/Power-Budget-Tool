@@ -3,18 +3,12 @@
 // Developed with generative AI assistance; see NOTICE.md.
 
 #include "persistence/json_project_store.h"
-#include "persistence/copper_geometry_codec.h"
 
-#include <QFile>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
 
 #include <algorithm>
-#include <functional>
-#include <set>
 #include <type_traits>
 
 namespace pbt::persistence {
@@ -28,57 +22,6 @@ constexpr int formatMinor = 15;
 QString toQString(const std::string& value) { return QString::fromStdString(value); }
 std::string toString(const QJsonValue& value) { return value.toString().toStdString(); }
 
-void completeDielectricStackup(BoardAttachment& board) {
-    if (board.layers.size() < 2) return;
-    const auto selected = std::ranges::find_if(
-        board.stackupVariants,
-        [&](const auto& variant) { return variant.id == board.selectedStackupVariant; });
-    const auto conductive = [](const BoardLayer& layer) {
-        return layer.type != BoardLayerType::Dielectric;
-    };
-    std::vector<BoardLayer> completed;
-    completed.reserve(board.layers.size() * 2);
-    int generated = 0;
-    for (std::size_t index = 0; index < board.layers.size(); ++index) {
-        completed.push_back(std::move(board.layers[index]));
-        if (index + 1 >= board.layers.size() || !conductive(completed.back()) ||
-            !conductive(board.layers[index + 1]))
-            continue;
-        bool inserted = false;
-        if (selected != board.stackupVariants.end()) {
-            const auto current = std::ranges::find_if(selected->layers, [&](const auto& value) {
-                return QString::fromStdString(value.layerName).compare(
-                           QString::fromStdString(completed.back().name), Qt::CaseInsensitive) == 0;
-            });
-            const auto next = std::ranges::find_if(selected->layers, [&](const auto& value) {
-                return QString::fromStdString(value.layerName).compare(
-                           QString::fromStdString(board.layers[index + 1].name), Qt::CaseInsensitive) == 0;
-            });
-            if (current != selected->layers.end() && next != selected->layers.end() && current < next) {
-                for (auto value = std::next(current); value < next; ++value) {
-                    BoardLayer dielectric;
-                    dielectric.name = value->layerName;
-                    dielectric.order = completed.back().order;
-                    dielectric.type = BoardLayerType::Dielectric;
-                    dielectric.material = value->material;
-                    dielectric.thicknessMm = value->thicknessMm;
-                    dielectric.stackupOrigin = selected->edaData ? BoardStackupOrigin::EdaData
-                                                                 : BoardStackupOrigin::SupplierData;
-                    completed.push_back(std::move(dielectric));
-                    inserted = true;
-                }
-            }
-        }
-        if (!inserted) {
-            BoardLayer dielectric;
-            dielectric.name = QString("DIELECTRIC_%1").arg(++generated).toStdString();
-            dielectric.order = completed.back().order;
-            dielectric.type = BoardLayerType::Dielectric;
-            completed.push_back(std::move(dielectric));
-        }
-    }
-    board.layers = std::move(completed);
-}
 
 QJsonObject pointToJson(const Point& point) {
     return {{"x", point.x}, {"y", point.y}};
@@ -170,9 +113,20 @@ QJsonObject valueMapToJson(const std::map<Id, Value>& values) {
 QJsonObject boardToJson(const BoardAttachment&board){
   QJsonArray profile;for(const auto&p:board.profile)profile.append(QJsonObject{{"x",p.xMm},{"y",p.yMm}});
   QJsonArray profileContours;for(const auto&contour:board.profileContours){QJsonArray points;for(const auto&p:contour)points.append(QJsonObject{{"x",p.xMm},{"y",p.yMm}});profileContours.append(points);}
-  QJsonArray components;for(const auto&c:board.components){QJsonArray warnings;for(const auto&w:c.warnings)warnings.append(toQString(w));components.append(QJsonObject{{"reference",toQString(c.reference)},{"package",toQString(c.packageName)},{"side",toQString(c.side)},{"x",c.positionXmm},{"y",c.positionYmm},{"rotation",c.rotationDeg},{"width",c.widthMm},{"height",c.heightMm},{"componentHeight",c.componentHeightMm},{"suggestedCategory",int(c.suggestedCategory)},{"category",int(c.category)},{"included",c.included},{"warnings",warnings}});}
-  QJsonArray features;for(const auto&f:board.renderFeatures){if(f.kind==BoardRenderKind::Pad)continue;QJsonArray points;for(const auto&p:f.points)points.append(QJsonObject{{"x",p.xMm},{"y",p.yMm}});features.append(QJsonObject{{"kind",int(f.kind)},{"reference",toQString(f.reference)},{"side",toQString(f.side)},{"layer",toQString(f.layer)},{"closed",f.closed},{"points",points}});}
-  QJsonArray layers;for(const auto&l:board.layers){auto blob=l.copperGeometryBlob;auto pointCount=l.copperPointCount;auto contourCount=l.copperContourCount;if(blob.empty()&&!l.copperContours.empty()){auto encoded=encodeCopperGeometry(l.copperContours);blob=std::move(encoded.blob);pointCount=encoded.pointCount;contourCount=encoded.contourCount;}const QByteArray bytes(reinterpret_cast<const char*>(blob.data()),qsizetype(blob.size()));QJsonObject layer{{"name",toQString(l.name)},{"order",l.order},{"type",int(l.type)},{"material",toQString(l.material)},{"copperIndex",l.copperIndex},{"position",int(l.position)},{"boardArea",l.boardAreaMm2},{"copperArea",l.copperAreaMm2},{"globalCopperFill",l.globalCopperFill},{"copperGeometry",QString::fromLatin1(bytes.toBase64())},{"copperPointCount",qint64(pointCount)},{"copperContourCount",int(contourCount)},{"copperAreaComplete",l.copperAreaComplete},{"legacyCopperEstimate",l.legacyCopperEstimate},{"stackupOrigin",int(l.stackupOrigin)},{"negativePolarity",l.negativePolarity}};if(l.thicknessMm)layer["thickness"]=*l.thicknessMm;if(l.copperWeightOzFt2)layer["copperWeightOzFt2"]=*l.copperWeightOzFt2;if(l.manualOverride.material)layer["manualMaterial"]=toQString(*l.manualOverride.material);if(l.manualOverride.thicknessMm)layer["manualThickness"]=*l.manualOverride.thicknessMm;layers.append(layer);}
+  QJsonArray components;for(const auto&c:board.components){QJsonArray warnings;for(const auto&w:c.warnings)warnings.append(toQString(w));components.append(QJsonObject{{"reference",toQString(c.reference)},{"package",toQString(c.packageName)},{"side",toQString(c.side)},{"x",c.positionXmm},{"y",c.positionYmm},{"rotation",c.rotationDeg},{"width",c.widthMm},{"height",c.heightMm},{"suggestedCategory",int(c.suggestedCategory)},{"category",int(c.category)},{"included",c.included},{"warnings",warnings}});}
+  QJsonArray features;for(const auto&f:board.renderFeatures){QJsonArray points;for(const auto&p:f.points)points.append(QJsonObject{{"x",p.xMm},{"y",p.yMm}});features.append(QJsonObject{{"kind",int(f.kind)},{"reference",toQString(f.reference)},{"side",toQString(f.side)},{"closed",f.closed},{"points",points}});}
+  QJsonArray layers;
+  for (const auto& layer : board.layers) {
+      QJsonObject entry{{"name", toQString(layer.name)}, {"order", layer.order},
+                        {"type", int(layer.type)}, {"material", toQString(layer.material)},
+                        {"copperIndex", layer.copperIndex}, {"position", int(layer.position)},
+                        {"stackupOrigin", int(layer.stackupOrigin)}};
+      if (layer.thicknessMm) entry["thickness"] = *layer.thicknessMm;
+      if (layer.copperWeightOzFt2) entry["copperWeightOzFt2"] = *layer.copperWeightOzFt2;
+      if (layer.manualOverride.material) entry["manualMaterial"] = toQString(*layer.manualOverride.material);
+      if (layer.manualOverride.thicknessMm) entry["manualThickness"] = *layer.manualOverride.thicknessMm;
+      layers.append(entry);
+  }
   QJsonArray variants;for(const auto&variant:board.stackupVariants){QJsonArray values;for(const auto&value:variant.layers){QJsonObject entry{{"layerName",toQString(value.layerName)},{"material",toQString(value.material)},{"originalUnit",toQString(value.originalUnit)}};if(value.thicknessMm)entry["thickness"]=*value.thicknessMm;if(value.copperWeightOzFt2)entry["copperWeightOzFt2"]=*value.copperWeightOzFt2;values.append(entry);}variants.append(QJsonObject{{"id",toQString(variant.id)},{"name",toQString(variant.name)},{"edaData",variant.edaData},{"layers",values}});}
   QJsonArray associations;for(const auto&association:board.associations){QString type,id;std::visit([&](const auto&target){using T=std::decay_t<decltype(target)>;if constexpr(std::is_same_v<T,ComponentId>)type="component";else if constexpr(std::is_same_v<T,ContainerId>)type="container";else type="block";id=toQString(target.value());},association.target);associations.append(QJsonObject{{"targetType",type},{"targetId",id},{"reference",toQString(association.reference)}});}
   return{{"sourceFileName",toQString(board.sourceFileName)},{"sourceSha256",toQString(board.sourceSha256)},{"odbVersion",toQString(board.odbVersion)},{"sourceCad",toQString(board.sourceCad)},{"stepName",toQString(board.stepName)},{"profile",profile},{"profileContours",profileContours},{"components",components},{"renderFeatures",features},{"layers",layers},{"stackupVariants",variants},{"selectedStackupVariant",toQString(board.selectedStackupVariant)},{"associations",associations}};
@@ -181,12 +135,27 @@ BoardAttachment boardFromJson(const QJsonObject&o){
   BoardAttachment board;board.sourceFileName=toString(o["sourceFileName"]);board.sourceSha256=toString(o["sourceSha256"]);board.odbVersion=toString(o["odbVersion"]);board.sourceCad=toString(o["sourceCad"]);board.stepName=toString(o["stepName"]);
   for(const auto&v:o["profile"].toArray()){const auto p=v.toObject();board.profile.push_back({p["x"].toDouble(),p["y"].toDouble()});}
   for(const auto&contourValue:o["profileContours"].toArray()){std::vector<BoardPoint> contour;for(const auto&pointValue:contourValue.toArray()){const auto p=pointValue.toObject();contour.push_back({p["x"].toDouble(),p["y"].toDouble()});}if(!contour.empty())board.profileContours.push_back(std::move(contour));}if(board.profileContours.empty()&&!board.profile.empty())board.profileContours.push_back(board.profile);
-  for(const auto&v:o["components"].toArray()){const auto c=v.toObject();PhysicalComponent component;component.reference=toString(c["reference"]);component.packageName=toString(c["package"]);component.side=toString(c["side"]);component.positionXmm=c["x"].toDouble();component.positionYmm=c["y"].toDouble();component.rotationDeg=c["rotation"].toDouble();component.widthMm=c["width"].toDouble();component.heightMm=c["height"].toDouble();component.componentHeightMm=c["componentHeight"].toDouble();component.suggestedCategory=PhysicalComponentCategory(c["suggestedCategory"].toInt());component.category=PhysicalComponentCategory(c["category"].toInt());component.included=c["included"].toBool(true);for(const auto&w:c["warnings"].toArray())component.warnings.push_back(toString(w));board.components.push_back(std::move(component));}
-  for(const auto&v:o["renderFeatures"].toArray()){const auto f=v.toObject();BoardRenderFeature feature;feature.kind=BoardRenderKind(f["kind"].toInt());if(feature.kind==BoardRenderKind::Pad)continue;feature.reference=toString(f["reference"]);feature.side=toString(f["side"]);feature.layer=toString(f["layer"]);feature.closed=f["closed"].toBool(true);for(const auto&pv:f["points"].toArray()){const auto p=pv.toObject();feature.points.push_back({p["x"].toDouble(),p["y"].toDouble()});}board.renderFeatures.push_back(std::move(feature));}
-  for(const auto&v:o["layers"].toArray()){const auto l=v.toObject();BoardLayer layer;layer.name=toString(l["name"]);layer.order=l["order"].toInt();layer.type=BoardLayerType(l["type"].toInt());if(l.contains("thickness"))layer.thicknessMm=l["thickness"].toDouble();layer.material=toString(l["material"]);layer.copperIndex=l["copperIndex"].toInt();layer.position=BoardLayerPosition(l["position"].toInt(int(BoardLayerPosition::NotApplicable)));layer.boardAreaMm2=l["boardArea"].toDouble();layer.copperAreaMm2=l["copperArea"].toDouble();layer.globalCopperFill=l["globalCopperFill"].toDouble();layer.copperAreaComplete=l["copperAreaComplete"].toBool(true);layer.legacyCopperEstimate=l.contains("cells")||l["legacyCopperEstimate"].toBool();layer.stackupOrigin=BoardStackupOrigin(l["stackupOrigin"].toInt(int(layer.legacyCopperEstimate?BoardStackupOrigin::LegacyEstimate:BoardStackupOrigin::Missing)));layer.negativePolarity=l["negativePolarity"].toBool();if(l.contains("copperWeightOzFt2"))layer.copperWeightOzFt2=l["copperWeightOzFt2"].toDouble();if(l.contains("manualMaterial")&&!l["manualMaterial"].toString().trimmed().isEmpty())layer.manualOverride.material=toString(l["manualMaterial"]);if(l.contains("manualThickness"))layer.manualOverride.thicknessMm=l["manualThickness"].toDouble();if(l.contains("copperGeometry")){const auto bytes=QByteArray::fromBase64(l["copperGeometry"].toString().toLatin1());layer.copperGeometryBlob.assign(reinterpret_cast<const std::uint8_t*>(bytes.constData()),reinterpret_cast<const std::uint8_t*>(bytes.constData()+bytes.size()));layer.copperPointCount=std::uint64_t(l["copperPointCount"].toInteger());layer.copperContourCount=std::uint32_t(l["copperContourCount"].toInt());}else{for(const auto&cv:l["copperContours"].toArray()){std::vector<BoardPoint> contour;for(const auto&pv:cv.toArray()){const auto p=pv.toObject();contour.push_back({p["x"].toDouble(),p["y"].toDouble()});}if(!contour.empty())layer.copperContours.push_back(std::move(contour));}const auto encoded=encodeCopperGeometry(layer.copperContours);layer.copperGeometryBlob=encoded.blob;layer.copperPointCount=encoded.pointCount;layer.copperContourCount=encoded.contourCount;layer.copperContours.clear();}board.layers.push_back(std::move(layer));}
-  for(const auto&vv:o["stackupVariants"].toArray()){const auto value=vv.toObject();BoardStackupVariant variant;variant.id=toString(value["id"]);variant.name=toString(value["name"]);variant.edaData=value["edaData"].toBool();for(const auto&lv:value["layers"].toArray()){const auto entry=lv.toObject();BoardStackupLayerValue layer;layer.layerName=toString(entry["layerName"]);layer.material=toString(entry["material"]);layer.originalUnit=toString(entry["originalUnit"]);if(entry.contains("thickness"))layer.thicknessMm=entry["thickness"].toDouble();if(entry.contains("copperWeightOzFt2"))layer.copperWeightOzFt2=entry["copperWeightOzFt2"].toDouble();variant.layers.push_back(std::move(layer));}board.stackupVariants.push_back(std::move(variant));}board.selectedStackupVariant=toString(o["selectedStackupVariant"]);completeDielectricStackup(board);
+  for(const auto&v:o["components"].toArray()){const auto c=v.toObject();PhysicalComponent component;component.reference=toString(c["reference"]);component.packageName=toString(c["package"]);component.side=toString(c["side"]);component.positionXmm=c["x"].toDouble();component.positionYmm=c["y"].toDouble();component.rotationDeg=c["rotation"].toDouble();component.widthMm=c["width"].toDouble();component.heightMm=c["height"].toDouble();component.suggestedCategory=PhysicalComponentCategory(c["suggestedCategory"].toInt());component.category=PhysicalComponentCategory(c["category"].toInt());component.included=c["included"].toBool(true);for(const auto&w:c["warnings"].toArray())component.warnings.push_back(toString(w));board.components.push_back(std::move(component));}
+  for(const auto&v:o["renderFeatures"].toArray()){const auto f=v.toObject();BoardRenderFeature feature;feature.kind=BoardRenderKind(f["kind"].toInt());if(feature.kind!=BoardRenderKind::PackageOutline)continue;feature.reference=toString(f["reference"]);feature.side=toString(f["side"]);feature.closed=f["closed"].toBool(true);for(const auto&pv:f["points"].toArray()){const auto p=pv.toObject();feature.points.push_back({p["x"].toDouble(),p["y"].toDouble()});}board.renderFeatures.push_back(std::move(feature));}
+  for (const auto& value : o["layers"].toArray()) {
+      const auto entry = value.toObject();
+      BoardLayer layer;
+      layer.name = toString(entry["name"]);
+      layer.order = entry["order"].toInt();
+      layer.type = BoardLayerType(entry["type"].toInt());
+      layer.material = toString(entry["material"]);
+      layer.copperIndex = entry["copperIndex"].toInt();
+      layer.position = BoardLayerPosition(entry["position"].toInt(int(BoardLayerPosition::NotApplicable)));
+      layer.stackupOrigin = BoardStackupOrigin(entry["stackupOrigin"].toInt());
+      if (entry.contains("thickness")) layer.thicknessMm = entry["thickness"].toDouble();
+      if (entry.contains("copperWeightOzFt2")) layer.copperWeightOzFt2 = entry["copperWeightOzFt2"].toDouble();
+      if (entry.contains("manualMaterial") && !entry["manualMaterial"].toString().trimmed().isEmpty())
+          layer.manualOverride.material = toString(entry["manualMaterial"]);
+      if (entry.contains("manualThickness")) layer.manualOverride.thicknessMm = entry["manualThickness"].toDouble();
+      board.layers.push_back(std::move(layer));
+  }
+  for(const auto&vv:o["stackupVariants"].toArray()){const auto value=vv.toObject();BoardStackupVariant variant;variant.id=toString(value["id"]);variant.name=toString(value["name"]);variant.edaData=value["edaData"].toBool();for(const auto&lv:value["layers"].toArray()){const auto entry=lv.toObject();BoardStackupLayerValue layer;layer.layerName=toString(entry["layerName"]);layer.material=toString(entry["material"]);layer.originalUnit=toString(entry["originalUnit"]);if(entry.contains("thickness"))layer.thicknessMm=entry["thickness"].toDouble();if(entry.contains("copperWeightOzFt2"))layer.copperWeightOzFt2=entry["copperWeightOzFt2"].toDouble();variant.layers.push_back(std::move(layer));}board.stackupVariants.push_back(std::move(variant));}board.selectedStackupVariant=toString(o["selectedStackupVariant"]);
   for(const auto&v:o["associations"].toArray()){const auto a=v.toObject();const auto type=a["targetType"].toString();const auto id=toString(a["targetId"]);BoardAssociationTarget target;if(type=="container")target=ContainerId{id};else if(type=="block")target=BlockId{id};else target=ComponentId{id};board.associations.push_back({std::move(target),toString(a["reference"])});}
-  const auto mappings=o["mappings"].toObject();for(auto it=mappings.begin();it!=mappings.end();++it)board.associations.push_back({ComponentId{it.key().toStdString()},toString(it.value())});
   return board;
 }
 
@@ -361,9 +330,8 @@ void readValueMap(const QJsonValue& value, std::map<Id, Value>& destination) {
 
 LoadResult loadProject(const QJsonObject& root) {
     const auto version = root["formatVersion"].toObject();
-    const int loadedMinor=version["minor"].toInt(0);
-    if (version["major"].toInt(-1) != formatMajor) {
-        return {{}, "Version majeure non prise en charge"};
+    if (version["major"].toInt(-1) != formatMajor || version["minor"].toInt(-1) != formatMinor) {
+        return {{}, "Version du modèle projet non prise en charge."};
     }
 
     Project project;
@@ -430,11 +398,6 @@ LoadResult loadProject(const QJsonObject& root) {
         for(const auto&container:object["containers"].toArray())block.containers.emplace_back(toString(container));
         for(const auto&entry:object["ports"].toArray()){const auto port=entry.toObject();block.ports.push_back({BlockPortId{toString(port["id"])},toString(port["name"]),PortDirection(port["direction"].toInt()),RailId{toString(port["internalRail"])}});}
         if(object.contains("board"))block.board=boardFromJson(object["board"].toObject());project.blocks[block.id]=std::move(block);
-    }
-    if(loadedMinor<10){
-        std::function<void(ContainerId,std::set<ComponentId>&)>collectContainer=[&](ContainerId id,std::set<ComponentId>&out){const auto&c=project.schematic.containers().at(id);out.insert(c.components.begin(),c.components.end());for(const auto&[childId,child]:project.schematic.containers())if(child.parent==id)collectContainer(childId,out);};
-        std::function<void(BlockId,std::set<ComponentId>&)>collectBlock=[&](BlockId id,std::set<ComponentId>&out){const auto&b=project.blocks.at(id);out.insert(b.components.begin(),b.components.end());for(const auto container:b.containers)collectContainer(container,out);for(const auto&[childId,child]:project.blocks)if(child.parent==id)collectBlock(childId,out);};
-        for(const auto&[blockId,block]:project.blocks){std::set<ComponentId>inside;collectBlock(blockId,inside);for(const auto&port:block.ports){project.schematic.setNetScope(port.internalRail,blockId);const auto original=project.schematic.nets().at(port.internalRail).connections;RailId parentRail;auto ensureParent=[&](){if(!parentRail.empty())return;auto rail=makeNet(project.schematic.nets().at(port.internalRail).name);rail.scope=block.parent;parentRail=rail.id;project.schematic.addNet(rail);};for(const auto&connection:original){auto owner=[&](const std::optional<PortId>&endpoint)->std::optional<ComponentId>{return endpoint?std::optional<ComponentId>{project.schematic.ports().at(*endpoint).owner}:std::nullopt;};const auto a=owner(connection.endpointA),b=owner(connection.endpointB);const bool ai=a&&inside.contains(*a),bi=b&&inside.contains(*b);if(ai!=bi){ensureParent();const int internalSide=ai?0:1,externalSide=ai?1:0;const auto external=externalSide==0?connection.endpointA:connection.endpointB;project.schematic.setConnectionBlockEndpoint(port.internalRail,connection.id,externalSide,port.id);Connection parentConnection{newId<ConnectionTag>()};if(internalSide==0){parentConnection.endpointB=external;parentConnection.blockEndpointA=port.id;}else{parentConnection.endpointA=external;parentConnection.blockEndpointB=port.id;}project.schematic.addConnection(parentRail,parentConnection);}else if(!a||!b){const int missing=!a?0:1;project.schematic.setConnectionBlockEndpoint(port.internalRail,connection.id,missing,port.id);}}}}
     }
     if(const auto validation=validateBlocks(project);!validation.accepted)return{{},QString::fromStdString(validation.diagnostics.front().message)};
 
@@ -532,51 +495,18 @@ LoadResult loadProject(const QJsonObject& root) {
 
 } // namespace
 
-bool JsonProjectStore::save(const Project& project, const QString& path, QString* error) {
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        if (error) {
-            *error = file.errorString();
-        }
-        return false;
-    }
-    if (file.write(QJsonDocument(projectToJson(project)).toJson()) < 0 || !file.commit()) {
-        if (error) {
-            *error = file.errorString();
-        }
-        return false;
-    }
-    return true;
+QByteArray JsonProjectStore::encode(const Project& project)
+{
+    return QJsonDocument(projectToJson(project)).toJson(QJsonDocument::Compact);
 }
 
-LoadResult JsonProjectStore::load(const QString& path) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return {{}, file.errorString()};
-    }
+LoadResult JsonProjectStore::decode(const QByteArray& json)
+{
     QJsonParseError error;
-    const auto document = QJsonDocument::fromJson(file.readAll(), &error);
-    if (error.error != QJsonParseError::NoError || !document.isObject()) {
-        return {{}, error.errorString()};
-    }
+    const auto document = QJsonDocument::fromJson(json, &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject())
+        return {{}, "Les données JSON du projet sont invalides."};
     return loadProject(document.object());
-}
-
-QString JsonProjectStore::autosavePath(const QString& projectPath) {
-    return projectPath + ".autosave.pbt.json";
-}
-
-bool JsonProjectStore::saveAutosave(const Project& project, const QString& path, QString* error) {
-    return save(project, autosavePath(path), error);
-}
-
-bool JsonProjectStore::hasAutosave(const QString& path) {
-    return QFileInfo::exists(autosavePath(path));
-}
-
-bool JsonProjectStore::discardAutosave(const QString& path) {
-    const auto autosave = autosavePath(path);
-    return !QFileInfo::exists(autosave) || QFile::remove(autosave);
 }
 
 } // namespace pbt::persistence

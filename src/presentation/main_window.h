@@ -5,11 +5,15 @@
 #pragma once
 
 #include "application/project_service.h"
+#include "persistence/project_bundle.h"
 
 #include <QMainWindow>
 #include <QList>
+#include <QMap>
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 
 class QCheckBox;
@@ -29,6 +33,7 @@ class QTreeWidget;
 class QPointF;
 class QTimer;
 class QCloseEvent;
+template<class T> class QFutureWatcher;
 
 namespace pbt::presentation {
 
@@ -85,8 +90,11 @@ private:
   void rebuildRecentFilesMenu();
   void rememberRecentFile(const QString &);
   void autosave();
+  void discardAutosave(const QString &path);
   void recoverAutosaveAtStartup();
   bool loadProjectFile(const QString &, bool offerRecovery);
+  void finishProjectLoad(const QString&, bool recovered, persistence::LoadResult,
+                         std::shared_ptr<persistence::ProjectArchives>);
   void updatePosition(const domain::ComponentId &, double, double);
   void updateBlockPosition(const domain::BlockId &, double, double);
   void updateInspectorFromSelection();
@@ -178,6 +186,7 @@ private:
   ScenarioEditorWindow *scenarioEditorWindow_{};
   PowerAnalysisWindow *powerAnalysisWindow_{};
   HelpWindow *helpWindow_{};
+  std::shared_ptr<pbt::persistence::ProjectArchives> projectArchives_{std::make_shared<pbt::persistence::ProjectArchives>()};
   BoardViewWindow *boardViewWindow_{};
   QMenu *recentFilesMenu_{};
   QAction *scenarioWindowAction_{};
@@ -223,6 +232,15 @@ private:
   std::uint64_t calculationGeneration_{};
   std::optional<domain::AnalysisResult> latestAnalysis_;
   std::uint64_t lastAutosaveSerial_{};
+  struct AutosaveJob {
+    std::mutex commitMutex;
+    bool canceled{};
+    std::uint64_t serial{};
+    QFutureWatcher<QString>* watcher{};
+  };
+  QMap<QString, std::shared_ptr<AutosaveJob>> autosaveJobs_;
+  bool closingAfterAutosave_{};
+  std::uint64_t projectLoadGeneration_{};
   int placementIndex_{};
 };
 

@@ -3,21 +3,27 @@
 // Developed with generative AI assistance; see NOTICE.md.
 
 #include "presentation/board_view_window.h"
-#include "persistence/copper_geometry_codec.h"
-#include "presentation/navigable_graphics_view.h"
+#include "persistence/project_bundle.h"
+#include "persistence/odb_importer.h"
+#include <odbdesign/product.h>
+#include <odbdesign/copper_cache.h>
+#include <odbdesign/widgets/board_widget.h>
+#include <odbdesign/widgets/stackup_widget.h>
 #include <QActionGroup>
+#include <QFileDialog>
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
+#include <QScrollArea>
+#include <QStackedWidget>
+#include <QStandardPaths>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QGraphicsItem>
-#include <QGraphicsDropShadowEffect>
-#include <QGraphicsPathItem>
-#include <QGraphicsRectItem>
-#include <QGraphicsScene>
-#include <QGraphicsView>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QHeaderView>
 #include <QFutureWatcher>
 #include <QLabel>
@@ -33,12 +39,16 @@
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QToolBar>
+#include <QToolButton>
+#include <QWidgetAction>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 #include <type_traits>
+#include <utility>
 
 namespace pbt::presentation {namespace {using namespace domain;
 QString categoryName(PhysicalComponentCategory value){switch(value){case PhysicalComponentCategory::Electrical:return"Électrique";case PhysicalComponentCategory::Mechanical:return"Mécanique";case PhysicalComponentCategory::Fiducial:return"Mire";case PhysicalComponentCategory::Marking:return"Marquage";case PhysicalComponentCategory::Drawing:return"Dessin";case PhysicalComponentCategory::Other:return"Autre";}return"Autre";}
@@ -51,107 +61,728 @@ const BoardDissipationAssociation* associationForReference(const BoardAttachment
 QString blockPath(const Project&project,BlockId id){QStringList parts;while(project.blocks.contains(id)){const auto&block=project.blocks.at(id);parts.prepend(QString::fromStdString(block.name));if(!block.parent)break;id=*block.parent;}return parts.join(" / ");}
 QString containerPath(const Project&project,ContainerId id){if(!project.schematic.containers().contains(id))return QString::fromStdString(id.value());QStringList parts;auto current=id;while(project.schematic.containers().contains(current)){const auto&container=project.schematic.containers().at(current);parts.prepend(QString::fromStdString(container.name));if(!container.parent)break;current=*container.parent;}for(const auto&[blockId,block]:project.blocks)if(std::ranges::find(block.containers,current)!=block.containers.end()){parts.prepend(blockPath(project,blockId));break;}return parts.join(" / ");}
 QString mappingName(const Project&project,const BoardAttachment&board,const QString&reference){const auto*association=associationForReference(board,reference);if(!association)return{};return std::visit([&](const auto&id){using T=std::decay_t<decltype(id)>;QString type,name,path;if constexpr(std::is_same_v<T,ComponentId>){type="Composant";const auto found=project.schematic.components().find(id);name=found==project.schematic.components().end()?QString::fromStdString(id.value()):QString::fromStdString(found->second.name);path=name;for(const auto&[containerId,container]:project.schematic.containers())if(std::ranges::find(container.components,id)!=container.components.end()){path=containerPath(project,containerId)+" / "+name;break;}if(path==name)for(const auto&[blockId,block]:project.blocks)if(std::ranges::find(block.components,id)!=block.components.end()){path=blockPath(project,blockId)+" / "+name;break;}}else if constexpr(std::is_same_v<T,ContainerId>){type="Conteneur";const auto found=project.schematic.containers().find(id);name=found==project.schematic.containers().end()?QString::fromStdString(id.value()):QString::fromStdString(found->second.name);path=containerPath(project,id);}else{type="Bloc";const auto found=project.blocks.find(id);name=found==project.blocks.end()?QString::fromStdString(id.value()):QString::fromStdString(found->second.name);path=blockPath(project,id);}return QString("%1 · %2 — %3").arg(type,name,path);},association->target);}
-QColor thermalColor(double density,double maximum){
- const double ratio=maximum>0?std::clamp(density/maximum,0.0,1.0):0.0;
- struct Stop{double position;QColor color;};
- static const std::array stops{Stop{0.0,QColor("#3565f2")},Stop{.25,QColor("#22b8e6")},Stop{.5,QColor("#31c96b")},Stop{.75,QColor("#ffd43b")},Stop{1.0,QColor("#ef2b2d")}};
- const auto upper=std::ranges::find_if(stops,[&](const Stop&stop){return stop.position>=ratio;});if(upper==stops.begin())return upper->color;if(upper==stops.end())return stops.back().color;const auto&high=*upper;const auto&low=*std::prev(upper);const double local=(ratio-low.position)/(high.position-low.position);return QColor::fromRgbF(low.color.redF()+(high.color.redF()-low.color.redF())*local,low.color.greenF()+(high.color.greenF()-low.color.greenF())*local,low.color.blueF()+(high.color.blueF()-low.color.blueF())*local);
+const std::array thermalStops{
+    QColor("#3565f2"), QColor("#22b8e6"), QColor("#31c96b"), QColor("#ffd43b"), QColor("#ef2b2d"),
+};
+const QColor physicalComponentColor = QColor::fromRgbF(0.5, 0.5, 0.5, 0.7);
+
+QColor thermalColor(double density, double maximum)
+{
+    const double ratio = maximum > 0 && std::isfinite(density)
+        ? std::clamp(density / maximum, 0.0, 1.0) : 0.0;
+    const double scaled = ratio * (thermalStops.size() - 1);
+    const auto index = std::min(static_cast<std::size_t>(scaled), thermalStops.size() - 2);
+    const auto& low = thermalStops[index];
+    const auto& high = thermalStops[index + 1];
+    const double fraction = scaled - index;
+    return QColor::fromRgbF(std::lerp(low.redF(), high.redF(), fraction),
+                            std::lerp(low.greenF(), high.greenF(), fraction),
+                            std::lerp(low.blueF(), high.blueF(), fraction));
 }
-QString thermalNumber(double value){return QString::number(value,'g',5);}
-class ThermalLegendWidget final:public QWidget{public:explicit ThermalLegendWidget(QWidget*parent):QWidget(parent){setObjectName("odbThermalLegend");setFixedSize(124,224);setAttribute(Qt::WA_TransparentForMouseEvents);}void setMaximum(double value){maximum_=value;update();}protected:void paintEvent(QPaintEvent*)override{QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(QPen(QColor(40,45,50,170),1));painter.setBrush(QColor(255,255,255,225));painter.drawRoundedRect(rect().adjusted(1,1,-1,-1),6,6);painter.setPen(QColor(25,30,35));painter.drawText(QRectF(8,7,width()-16,20),Qt::AlignCenter,"Densité");const QRectF bar(18,34,24,156);QLinearGradient gradient(bar.bottomLeft(),bar.topLeft());for(int index=0;index<=4;++index){const double ratio=index/4.0;gradient.setColorAt(ratio,thermalColor(ratio,1));}painter.fillRect(bar,gradient);painter.setPen(QColor(45,50,55));painter.drawRect(bar);for(const auto ratio:{0.0,.5,1.0}){const double y=bar.bottom()-ratio*bar.height();painter.drawLine(QPointF(bar.right(),y),QPointF(bar.right()+5,y));painter.drawText(QRectF(bar.right()+8,y-10,width()-bar.right()-12,20),Qt::AlignLeft|Qt::AlignVCenter,thermalNumber(maximum_*1000.0*ratio));}painter.drawText(QRectF(6,195,width()-12,20),Qt::AlignCenter,"mW/mm²");}private:double maximum_{};};
+struct PaletteField {
+    const char* label;
+    const char* key;
+    QColor odbdesign::BoardColors::* value;
+};
+
+constexpr std::array paletteFields{
+    PaletteField{"Fond et perçages", "background", &odbdesign::BoardColors::background},
+    PaletteField{"Substrat physique", "substrate", &odbdesign::BoardColors::substrate},
+    PaletteField{"Cuivre", "copper", &odbdesign::BoardColors::copper},
+    PaletteField{"Sélection", "selection", &odbdesign::BoardColors::componentSelection},
+};
+
+odbdesign::BoardColors defaultPalette()
+{
+    odbdesign::BoardColors colors;
+    colors.copper = QColor("#d99b00");
+    colors.componentSelection = QColor("#00c878");
+    return colors;
 }
 
-BoardViewWindow::BoardViewWindow(application::ProjectService&service,std::function<void(BlockId,std::string)>beginAssociation,std::function<void()>projectChanged,QWidget*parent):QMainWindow(parent),service_(service),beginAssociation_(std::move(beginAssociation)),projectChanged_(std::move(projectChanged)){
- setWindowTitle("Vue de carte ODB++");setAttribute(Qt::WA_DeleteOnClose,false);resize(1100,700);auto*toolbar=addToolBar("Carte");blockSelector_=new QComboBox(this);blockSelector_->setMinimumWidth(220);toolbar->addWidget(blockSelector_);previousLayerAction_=toolbar->addAction("‹");previousLayerAction_->setObjectName("odbPreviousLayerAction");layerSelector_=new QComboBox(this);layerSelector_->setObjectName("odbLayerSelector");layerSelector_->setMinimumWidth(190);toolbar->addWidget(layerSelector_);nextLayerAction_=toolbar->addAction("›");nextLayerAction_->setObjectName("odbNextLayerAction");topAction_=toolbar->addAction("Top");bottomAction_=toolbar->addAction("Bottom");topAction_->setCheckable(true);bottomAction_->setCheckable(true);topAction_->setChecked(true);topAction_->setVisible(false);bottomAction_->setVisible(false);auto*fit=toolbar->addAction("Ajuster");toolbar->addSeparator();auto*viewGroup=new QActionGroup(this);viewGroup->setExclusive(true);physicalViewAction_=toolbar->addAction("Vue physique");thermalViewAction_=toolbar->addAction("Vue dissipative");for(auto*action:{physicalViewAction_,thermalViewAction_}){action->setCheckable(true);viewGroup->addAction(action);}physicalViewAction_->setChecked(true);toolbar->addWidget(new QLabel("Analyse :",this));analysisSelector_=new QComboBox(this);analysisSelector_->setObjectName("odbThermalAnalysisSelector");analysisSelector_->setMinimumWidth(150);toolbar->addWidget(analysisSelector_);toolbar->addSeparator();showOutlinesAction_=toolbar->addAction("Contours");showReferencesAction_=toolbar->addAction("Repères");showTracksAction_=toolbar->addAction("Pistes");showTracksAction_->setVisible(false);showCopperDensityAction_=toolbar->addAction("Cuivre");for(auto*action:{showOutlinesAction_,showReferencesAction_,showTracksAction_,showCopperDensityAction_})action->setCheckable(true);showOutlinesAction_->setChecked(true);showReferencesAction_->setChecked(true);showCopperDensityAction_->setChecked(true);auto*layers=toolbar->addAction("Couches…");layers->setObjectName("odbLayersAction");search_=new QLineEdit(this);search_->setPlaceholderText("Rechercher un repère");search_->setMaximumWidth(220);toolbar->addWidget(search_);auto*configure=toolbar->addAction("Configuration de la carte…");scene_=new QGraphicsScene(this);view_=new NavigableGraphicsView(scene_,NavigableGraphicsView::Mode::Diagram,this);view_->setZoomRange(1.0e-4,1.0e6);view_->setFitMargin(2.0);view_->setRenderHint(QPainter::Antialiasing);view_->setDragMode(QGraphicsView::ScrollHandDrag);view_->setContextMenuPolicy(Qt::CustomContextMenu);view_->setToolTip("Molette : zoom sous la souris · Glisser : déplacer · Bouton central ou Espace+glisser : panoramique");thermalLegend_=new ThermalLegendWidget(view_->viewport());thermalLegend_->hide();table_=new QTableWidget(this);table_->setObjectName("odbComponentsTable");view_->setObjectName("odbBoardGraphicsView");table_->setColumnCount(6);table_->setHorizontalHeaderLabels({"Référence","Face","Package","Catégorie","Composant power budget associé","Chemin hiérarchique"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setStretchLastSection(true);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setContextMenuPolicy(Qt::CustomContextMenu);splitter_=new QSplitter(this);splitter_->addWidget(view_);splitter_->addWidget(table_);splitter_->setStretchFactor(0,3);splitter_->setStretchFactor(1,2);setCentralWidget(splitter_);renderStatus_=new QLabel(this);statusBar()->addWidget(renderStatus_,1);
- connect(blockSelector_,&QComboBox::currentIndexChanged,this,[this](int index){if(index<0)return;activeBlock_=BlockId{blockSelector_->itemData(index).toString().toStdString()};rebuild();});connect(layerSelector_,&QComboBox::currentIndexChanged,this,[this](int index){activateLayer(index);});connect(previousLayerAction_,&QAction::triggered,this,[this]{activateLayer(layerSelector_->currentIndex()-1);});connect(nextLayerAction_,&QAction::triggered,this,[this]{activateLayer(layerSelector_->currentIndex()+1);});connect(topAction_,&QAction::triggered,this,[this]{bottom_=false;topAction_->setChecked(true);bottomAction_->setChecked(false);renderBoard();});connect(bottomAction_,&QAction::triggered,this,[this]{bottom_=true;bottomAction_->setChecked(true);topAction_->setChecked(false);renderBoard();});connect(physicalViewAction_,&QAction::triggered,this,[this]{thermalView_=false;analysisSelector_->setEnabled(false);renderBoard(true);});connect(thermalViewAction_,&QAction::triggered,this,[this]{thermalView_=true;analysisSelector_->setEnabled(true);renderBoard(true);});connect(analysisSelector_,&QComboBox::currentIndexChanged,this,[this](int index){if(index<0)return;const auto value=analysisSelector_->itemData(index).toString();thermalMode_=value.isEmpty()?std::nullopt:std::optional<ModeId>{ModeId{value.toStdString()}};if(thermalView_)renderBoard(true);});connect(fit,&QAction::triggered,this,[this]{view_->fitContent();});for(auto*action:{showOutlinesAction_,showReferencesAction_,showTracksAction_,showCopperDensityAction_})connect(action,&QAction::toggled,this,[this]{renderBoard(true);});connect(layers,&QAction::triggered,this,[this]{openLayers();});connect(search_,&QLineEdit::textChanged,this,[this]{applySearch();});connect(search_,&QLineEdit::returnPressed,this,[this]{const auto query=search_->text().trimmed();if(query.isEmpty())return;for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->text().contains(query,Qt::CaseInsensitive)){selectReference(table_->item(row,0)->text(),true);break;}});connect(configure,&QAction::triggered,this,[this]{openConfiguration();});connect(table_,&QTableWidget::itemSelectionChanged,this,[this]{if(synchronizing_||table_->currentRow()<0)return;selectReference(table_->item(table_->currentRow(),0)->text(),true);});connect(scene_,&QGraphicsScene::selectionChanged,this,[this]{if(synchronizing_)return;updateSelectionAppearance();for(auto*item:scene_->selectedItems()){const auto ref=item->data(0).toString();if(!ref.isEmpty()){selectReference(ref);break;}}});connect(view_,&QWidget::customContextMenuRequested,this,[this](const QPoint&p){showContextMenu(p,false);});connect(table_,&QWidget::customContextMenuRequested,this,[this](const QPoint&p){showContextMenu(p,true);});connect(splitter_,&QSplitter::splitterMoved,this,[this]{positionThermalLegend();});QSettings settings;restoreGeometry(settings.value("odbBoardView/geometry").toByteArray());splitter_->restoreState(settings.value("odbBoardView/splitter").toByteArray());bottom_=settings.value("odbBoardView/bottom",false).toBool();bottomAction_->setChecked(bottom_);topAction_->setChecked(!bottom_);analysisSelector_->setEnabled(false);
+void exportOdbView(QWidget& parent, const QString& title, const QString& baseName, auto& widget)
+{
+    const QString png = "PNG (*.png)";
+    const QString jpg = "JPEG (*.jpg *.jpeg)";
+    const QString svg = "SVG (*.svg)";
+    QFileDialog dialog(&parent, title);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilters({png, jpg, svg});
+    dialog.setDefaultSuffix("png");
+    dialog.selectFile(baseName);
+    QObject::connect(&dialog, &QFileDialog::filterSelected, &dialog, [&](const QString& filter) {
+        dialog.setDefaultSuffix(filter == svg ? "svg" : filter == jpg ? "jpg" : "png");
+    });
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return;
+    const auto path = dialog.selectedFiles().front();
+    QString error;
+    if (!widget.exportView(path, &error))
+        QMessageBox::warning(&parent, title, error);
 }
-void BoardViewWindow::closeEvent(QCloseEvent*event){QSettings settings;settings.setValue("odbBoardView/geometry",saveGeometry());settings.setValue("odbBoardView/splitter",splitter_->saveState());settings.setValue("odbBoardView/bottom",bottom_);QMainWindow::closeEvent(event);}
+
+QString thermalNumber(double value){return QString::number(value,'g',5);}
+
+QString thermalComponentDetails(const application::ProjectService& service,
+                                const application::BoardThermalReference* reference)
+{
+    if (!reference)
+        return QStringLiteral("Non associé\nLa dissipation logique éventuelle est incluse dans le résiduel homogène de la carte.");
+    const auto target = service.describeBoardAssociationTarget(reference->target);
+    return QString("Cible : %1\nPuissance : %2 W\nSurface : %3 mm²%4\nDensité : %5 mW/mm²")
+        .arg(target ? QString::fromStdString(target->type + " · " + target->path) : QStringLiteral("?"),
+             thermalNumber(reference->dissipation.value), thermalNumber(reference->areaMm2),
+             reference->fallbackArea ? QStringLiteral(" (secours)") : QString{},
+             thermalNumber(reference->densityWPerMm2 * 1000.0));
+}
+
+class ThermalLegendWidget final : public QWidget {
+public:
+    explicit ThermalLegendWidget(QWidget* parent) : QWidget(parent)
+    {
+        setObjectName("odbThermalLegend");
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setMaximum(0);
+    }
+
+    void setMaximum(double value)
+    {
+        maximum_ = value;
+        const QString title = "Densité de dissipation";
+        const QString unit = "mW/mm²";
+        const QFontMetrics metrics(font());
+        int contentWidth = std::max(metrics.horizontalAdvance(title), metrics.horizontalAdvance(unit));
+        contentWidth = std::max(contentWidth, 32 + metrics.horizontalAdvance("Non associé"));
+        if (maximum_ > 0) {
+            for (std::size_t i = 0; i < thermalStops.size(); ++i)
+                contentWidth = std::max(contentWidth, 32 + metrics.horizontalAdvance(tickLabel(i)));
+            setAccessibleName(QString("%1 de 0 à %2 %3. Gris : non associé.")
+                .arg(title, tickLabel(thermalStops.size() - 1), unit));
+        } else {
+            contentWidth = std::max(contentWidth, 32 + metrics.horizontalAdvance("0 mW/mm²"));
+            setAccessibleName("Densité de dissipation de 0 mW/mm². Gris : non associé.");
+        }
+        setFixedSize(contentWidth + 24, maximum_ > 0 ? 168 + 4 * metrics.height() : 24 + 3 * metrics.height());
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QColor(40, 45, 50, 170));
+        painter.setBrush(QColor(255, 255, 255, 238));
+        painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 6, 6);
+        painter.setPen(QColor(25, 30, 35));
+        constexpr int margin = 12;
+        const int row = painter.fontMetrics().height();
+        const int contentWidth = width() - 2 * margin;
+        painter.drawText(QRect(margin, margin, contentWidth, row), Qt::AlignCenter, "Densité de dissipation");
+        const auto swatch = [&](int top, const QColor& color, const QString& text) {
+            painter.fillRect(QRect(margin, top + 2, 20, row - 4), color);
+            painter.drawText(QRect(margin + 32, top, contentWidth - 32, row), Qt::AlignVCenter, text);
+        };
+        if (maximum_ > 0) {
+            painter.drawText(QRect(margin, margin + row, contentWidth, row), Qt::AlignCenter, "mW/mm²");
+            const QRectF bar(margin, margin + 2.5 * row, 20, 144);
+            QLinearGradient gradient(bar.bottomLeft(), bar.topLeft());
+            for (std::size_t i = 0; i < thermalStops.size(); ++i) {
+                const double ratio = double(i) / (thermalStops.size() - 1);
+                gradient.setColorAt(ratio, thermalStops[i]);
+                const double y = bar.bottom() - ratio * bar.height();
+                painter.drawLine(QPointF(bar.right(), y), QPointF(bar.right() + 5, y));
+                painter.drawText(QRectF(margin + 32, y - row / 2.0, contentWidth - 32, row),
+                                 Qt::AlignVCenter, tickLabel(i));
+            }
+            painter.fillRect(bar, gradient);
+            swatch(height() - margin - row, physicalComponentColor, "Non associé");
+        } else {
+            swatch(margin + row, thermalStops.front(), "0 mW/mm²");
+            swatch(margin + 2 * row, physicalComponentColor, "Non associé");
+        }
+    }
+
+private:
+    QString tickLabel(std::size_t index) const
+    {
+        return thermalNumber(maximum_ * 1000.0 * index / (thermalStops.size() - 1));
+    }
+
+    double maximum_{};
+};
+}
+
+BoardViewWindow::BoardViewWindow(application::ProjectService&service,std::function<void(BlockId,std::string)>beginAssociation,std::function<void()>projectChanged,QWidget*parent,std::shared_ptr<const persistence::ProjectArchives> archives):QMainWindow(parent),archives_(std::move(archives)),service_(service),beginAssociation_(std::move(beginAssociation)),projectChanged_(std::move(projectChanged)){
+ setWindowTitle("Vue de carte ODB++");setAttribute(Qt::WA_DeleteOnClose,false);resize(1100,700);auto*toolbar=addToolBar("Carte");blockSelector_=new QComboBox(this);blockSelector_->setMinimumWidth(220);toolbar->addWidget(blockSelector_);previousLayerAction_=toolbar->addAction("‹");previousLayerAction_->setObjectName("odbPreviousLayerAction");layerSelector_=new QComboBox(this);layerSelector_->setObjectName("odbLayerSelector");layerSelector_->setMinimumWidth(190);toolbar->addWidget(layerSelector_);nextLayerAction_=toolbar->addAction("›");nextLayerAction_->setObjectName("odbNextLayerAction");auto*fit=toolbar->addAction("Ajuster");toolbar->addSeparator();auto*viewGroup=new QActionGroup(this);viewGroup->setExclusive(true);physicalViewAction_=toolbar->addAction("Vue physique");thermalViewAction_=toolbar->addAction("Vue dissipative");for(auto*action:{physicalViewAction_,thermalViewAction_}){action->setCheckable(true);viewGroup->addAction(action);}physicalViewAction_->setChecked(true);toolbar->addWidget(new QLabel("Analyse :",this));analysisSelector_=new QComboBox(this);analysisSelector_->setObjectName("odbThermalAnalysisSelector");analysisSelector_->setMinimumWidth(150);toolbar->addWidget(analysisSelector_);toolbar->addSeparator();showReferencesAction_=toolbar->addAction("Repères");showReferencesAction_->setObjectName("odbReferencesAction");showCopperDensityAction_=toolbar->addAction("Cuivre");showCopperDensityAction_->setObjectName("odbCopperAction");for(auto*action:{showReferencesAction_,showCopperDensityAction_})action->setCheckable(true);showReferencesAction_->setChecked(true);showCopperDensityAction_->setChecked(true);auto*layers=toolbar->addAction("Couches…");layers->setObjectName("odbLayersAction");search_=new QLineEdit(this);search_->setPlaceholderText("Rechercher un repère");search_->setMaximumWidth(220);toolbar->addWidget(search_);auto*configure=toolbar->addAction("Configuration de la carte…");table_=new QTableWidget(this);table_->setObjectName("odbComponentsTable");table_->setColumnCount(6);table_->setHorizontalHeaderLabels({"Référence","Face","Package","Catégorie","Composant power budget associé","Chemin hiérarchique"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setStretchLastSection(true);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setContextMenuPolicy(Qt::CustomContextMenu);splitter_=new QSplitter(this);boardViews_=new QStackedWidget(splitter_);
+    boardColors_ = defaultPalette();
+    QSettings paletteSettings;
+    paletteSettings.beginGroup("odbBoardView/palette");
+    for (const auto& field : paletteFields) {
+        const auto color = paletteSettings.value(field.key).value<QColor>();
+        if (color.isValid()) boardColors_.*(field.value) = color;
+    }
+    auto* displayButton = new QToolButton(toolbar);
+    displayButton->setText("Affichage");
+    displayButton->setPopupMode(QToolButton::InstantPopup);
+    auto* displayMenu = new QMenu(displayButton);
+    displayButton->setMenu(displayMenu);
+    toolbar->addWidget(displayButton);
+    drillsAction_ = displayMenu->addAction("Perçages et vias");
+    drillsAction_->setObjectName("odbDrillsAction");
+    drillsAction_->setCheckable(true);
+    drillsAction_->setChecked(true);
+    auto* drillThreshold = new QWidgetAction(displayMenu);
+    auto* thresholdWidget = new QWidget(displayMenu);
+    auto* thresholdLayout = new QFormLayout(thresholdWidget);
+    drillDiameter_ = new QDoubleSpinBox(thresholdWidget);
+    drillDiameter_->setObjectName("odbDrillDiameter");
+    drillDiameter_->setDecimals(3);
+    drillDiameter_->setRange(0.0, 1000.0);
+    drillDiameter_->setSingleStep(0.1);
+    drillDiameter_->setSuffix(" mm");
+    thresholdLayout->addRow("Diamètre minimal", drillDiameter_);
+    drillThreshold->setDefaultWidget(thresholdWidget);
+    displayMenu->addAction(drillThreshold);
+    connect(drillsAction_, &QAction::toggled, this, [this](bool visible) {
+        drillDiameter_->setEnabled(visible);
+        sdkBoard_->setDrillsVisible(visible);
+    });
+    connect(drillDiameter_, &QDoubleSpinBox::valueChanged, this, [this](double diameter) {
+        sdkBoard_->setMinimumDrillDiameterMm(diameter);
+    });
+    auto* colors = displayMenu->addAction("Couleurs de la carte…", this, &BoardViewWindow::openColors);
+    colors->setObjectName("odbBoardColorsAction");
+    exportAction_ = displayMenu->addAction("Exporter la carte…", this, [this] {
+        exportOdbView(*this, "Exporter la carte", "Carte", *sdkBoard_);
+    });
+    exportAction_->setObjectName("odbExportBoardAction");
+    drillsAction_->setEnabled(false);
+    drillDiameter_->setEnabled(false);
+    exportAction_->setEnabled(false);
+    boardMessage_ = new QLabel(boardViews_);
+    boardMessage_->setObjectName("odbBoardMessage");
+    boardMessage_->setAlignment(Qt::AlignCenter);
+    boardMessage_->setWordWrap(true);
+    boardViews_->addWidget(boardMessage_);
+    thermalLegend_ = new ThermalLegendWidget(boardViews_);
+    thermalLegend_->hide();
+    sdkBoard_=new odbdesign::BoardWidget(boardViews_);
+    sdkBoard_->setObjectName("odbDesignBoard");
+    sdkBoard_->setComponentPinsVisible(false);
+    sdkBoard_->setComponentOutlineMode(odbdesign::BoardWidget::ComponentOutlineMode::Detailed);
+    sdkBoard_->setInteractions(odbdesign::BoardWidget::SelectComponent
+        | odbdesign::BoardWidget::MenuFitBoard
+        | odbdesign::BoardWidget::MenuCenterComponent
+        | odbdesign::BoardWidget::MenuZoomComponent);
+    const auto cacheLocation = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (!cacheLocation.isEmpty()) {
+        sdkCopperDirectory_ = std::filesystem::path((cacheLocation + "/odbdesign-copper").toStdU16String());
+        sdkBoard_->setCopperCacheDirectory(sdkCopperDirectory_);
+    }
+    boardViews_->addWidget(sdkBoard_);
+    splitter_->addWidget(boardViews_);
+    connect(sdkBoard_,&odbdesign::BoardWidget::placementSelectionChanged,this,&BoardViewWindow::sdkSelectionChanged);splitter_->addWidget(table_);splitter_->setStretchFactor(0,3);splitter_->setStretchFactor(1,2);setCentralWidget(splitter_);renderStatus_=new QLabel(this);statusBar()->addWidget(renderStatus_,1);
+ connect(blockSelector_,&QComboBox::currentIndexChanged,this,[this](int index){if(index<0)return;activeBlock_=BlockId{blockSelector_->itemData(index).toString().toStdString()};selectedReference_.clear();rebuild();});connect(layerSelector_,&QComboBox::currentIndexChanged,this,[this](int index){activateLayer(index);});connect(previousLayerAction_,&QAction::triggered,this,[this]{activateLayer(layerSelector_->currentIndex()-1);});connect(nextLayerAction_,&QAction::triggered,this,[this]{activateLayer(layerSelector_->currentIndex()+1);});connect(physicalViewAction_,&QAction::triggered,this,[this]{thermalView_=false;{const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(physicalCopper_);}analysisSelector_->setEnabled(false);renderBoard();});connect(thermalViewAction_,&QAction::triggered,this,[this]{thermalView_=true;{const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(thermalCopper_);}analysisSelector_->setEnabled(true);renderBoard();});connect(analysisSelector_,&QComboBox::currentIndexChanged,this,[this](int index){if(index<0)return;const auto value=analysisSelector_->itemData(index).toString();thermalMode_=value.isEmpty()?std::nullopt:std::optional<ModeId>{ModeId{value.toStdString()}};if(thermalView_)renderBoard();});connect(fit,&QAction::triggered,this,[this]{if(boardViews_->currentWidget()==sdkBoard_)sdkBoard_->fitBoard();});for(auto*action:{showReferencesAction_,showCopperDensityAction_})connect(action,&QAction::toggled,this,[this]{renderBoard();});connect(showCopperDensityAction_, &QAction::toggled, this, [this](bool visible) {
+        (thermalView_ ? thermalCopper_ : physicalCopper_) = visible;
+    });
+    connect(layers,&QAction::triggered,this,[this]{openLayers();});connect(search_,&QLineEdit::returnPressed,this,[this]{const auto query=search_->text().trimmed();if(query.isEmpty())return;for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->text().contains(query,Qt::CaseInsensitive)){selectReference(table_->item(row,0)->text(),true);break;}});connect(configure,&QAction::triggered,this,[this]{openConfiguration();});connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
+        if (synchronizing_) return;
+        const auto rows = table_->selectionModel()->selectedRows();
+        if (rows.isEmpty()) clearSelection();
+        else selectReference(table_->item(rows.front().row(), 0)->text(), true);
+    });
+    connect(table_, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
+        if (const auto* item = table_->itemAt(position))
+            showAssociationMenu(table_->item(item->row(), 0)->text(), table_->viewport()->mapToGlobal(position));
+    });
+    connect(splitter_,&QSplitter::splitterMoved,this,[this]{positionThermalLegend();});QSettings settings;restoreGeometry(settings.value("odbBoardView/geometry").toByteArray());splitter_->restoreState(settings.value("odbBoardView/splitter").toByteArray());analysisSelector_->setEnabled(false);
+}
+void BoardViewWindow::closeEvent(QCloseEvent*event){
+    displayedBlock_.reset();
+    thermalMode_.reset();
+    const QSignalBlocker referencesBlocker(showReferencesAction_);
+    const QSignalBlocker drillsBlocker(drillsAction_);
+    const QSignalBlocker diameterBlocker(drillDiameter_);
+    showReferencesAction_->setChecked(true);
+    drillsAction_->setChecked(true);
+    drillDiameter_->setValue(0.0);
+    QSettings settings;settings.setValue("odbBoardView/geometry",saveGeometry());settings.setValue("odbBoardView/splitter",splitter_->saveState());QMainWindow::closeEvent(event);}
 void BoardViewWindow::resizeEvent(QResizeEvent*event){QMainWindow::resizeEvent(event);positionThermalLegend();}
-void BoardViewWindow::positionThermalLegend(){if(!thermalLegend_||!view_)return;thermalLegend_->move(std::max(8,view_->viewport()->width()-thermalLegend_->width()-12),12);thermalLegend_->raise();}
+void BoardViewWindow::positionThermalLegend(){if(!thermalLegend_)return;thermalLegend_->move(std::max(8,boardViews_->width()-thermalLegend_->width()-12),12);thermalLegend_->raise();}
 void BoardViewWindow::rebuildAnalysisSelector(){const auto previous=thermalMode_?QString::fromStdString(thermalMode_->value()):QString{};analysisSelector_->blockSignals(true);analysisSelector_->clear();analysisSelector_->addItem("Nominal",QString{});for(const auto&[id,mode]:service_.project().modes)analysisSelector_->addItem(QString::fromStdString(mode.name),QString::fromStdString(id.value()));int index=analysisSelector_->findData(previous);if(index<0)index=0;analysisSelector_->setCurrentIndex(index);analysisSelector_->blockSignals(false);const auto value=analysisSelector_->currentData().toString();thermalMode_=value.isEmpty()?std::nullopt:std::optional<ModeId>{ModeId{value.toStdString()}};}
 const BoardLayer* BoardViewWindow::activeLayer()const{if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_)||!service_.project().blocks.at(*activeBlock_).board)return nullptr;const auto&layers=service_.project().blocks.at(*activeBlock_).board->layers;const auto found=std::ranges::find_if(layers,[this](const auto&layer){return layer.name==activeLayerName_;});return found==layers.end()?nullptr:&*found;}
 
-QPainterPath BoardViewWindow::copperPath(const BoardLayer&layer){
- const auto*board=activeBlock_&&service_.project().blocks.at(*activeBlock_).board?&*service_.project().blocks.at(*activeBlock_).board:nullptr;const auto source=board?board->sourceSha256:std::string{};
- double mirrorAxis{};if(board){const auto&profile=board->profile;const auto [minimum,maximum]=std::minmax_element(profile.begin(),profile.end(),[](const auto&a,const auto&b){return a.xMm<b.xMm;});if(minimum!=profile.end())mirrorAxis=minimum->xMm+maximum->xMm;}
- const std::string key=(activeBlock_?activeBlock_->value():std::string{})+"|"+source+"|"+layer.name+(bottom_?"|B":"|T");
- if(auto found=copperCache_.find(key);found!=copperCache_.end()){found->second.access=++copperCacheClock_;return found->second.path;}
- std::vector<std::vector<BoardPoint>>contours=layer.copperContours;
- auto build=[](const std::vector<std::vector<BoardPoint>>&values,bool mirrored,double axis){QPainterPath path;path.setFillRule(Qt::OddEvenFill);const auto x=[=](double value){return mirrored?axis-value:value;};for(const auto&contour:values){if(contour.empty())continue;QPainterPath part;part.moveTo(x(contour.front().xMm),-contour.front().yMm);for(std::size_t i=1;i<contour.size();++i)part.lineTo(x(contour[i].xMm),-contour[i].yMm);part.closeSubpath();path.addPath(part);}return path;};
- if(contours.empty()&&!layer.copperGeometryBlob.empty()){
-  if(!pendingCopper_.contains(key)){pendingCopper_.insert(key);renderStatus_->setText("Décodage de la couche cuivre…");auto*watcher=new QFutureWatcher<CopperBuildResult>(this);connect(watcher,&QFutureWatcher<CopperBuildResult>::finished,this,[this,watcher]{auto result=watcher->result();watcher->deleteLater();pendingCopper_.erase(result.key);if(!result.error.isEmpty()){renderStatus_->setText(result.error);return;}CopperCacheEntry entry{result.path,result.bytes,++copperCacheClock_};copperCacheBytes_+=entry.bytes;copperCache_[result.key]=std::move(entry);trimCopperCache();renderBoard(true);});const auto blob=layer.copperGeometryBlob;const bool mirrored=bottom_;watcher->setFuture(QtConcurrent::run([blob,key,mirrored,mirrorAxis,build]{std::vector<std::vector<BoardPoint>>decoded;QString error;if(!persistence::decodeCopperGeometry(blob,&decoded,&error))return CopperBuildResult{key,{},blob.size(),error};std::size_t points=0;for(const auto&contour:decoded)points+=contour.size();return CopperBuildResult{key,build(decoded,mirrored,mirrorAxis),std::max(points*std::size_t(48),blob.size()),{}};}));}
-  return{};
- }
- QPainterPath path=build(contours,bottom_,mirrorAxis);std::size_t points=0;for(const auto&contour:contours)points+=contour.size();
- CopperCacheEntry entry{path,std::max(points*std::size_t(48),layer.copperGeometryBlob.size()),++copperCacheClock_};copperCacheBytes_+=entry.bytes;copperCache_[key]=std::move(entry);trimCopperCache();return path;
-}
-void BoardViewWindow::trimCopperCache(){constexpr std::size_t limit=128ull*1024*1024;while(copperCacheBytes_>limit&&!copperCache_.empty()){auto victim=std::min_element(copperCache_.begin(),copperCache_.end(),[](const auto&a,const auto&b){return a.second.access<b.second.access;});copperCacheBytes_-=victim->second.bytes;copperCache_.erase(victim);}}
-
 void BoardViewWindow::rebuildLayerSelector(){const auto previous=activeLayerName_;layerSelector_->blockSignals(true);layerSelector_->clear();if(activeBlock_&&service_.project().blocks.contains(*activeBlock_)&&service_.project().blocks.at(*activeBlock_).board){int fallbackIndex=0;for(const auto&layer:service_.project().blocks.at(*activeBlock_).board->layers)if(layer.type!=BoardLayerType::Dielectric){++fallbackIndex;const auto label=layer.copperIndex>0?layerLabel(layer):QString("Couche %1 — %2").arg(fallbackIndex).arg(QString::fromStdString(layer.name));layerSelector_->addItem(label,QString::fromStdString(layer.name));}}int index=layerSelector_->findData(QString::fromStdString(previous));if(index<0&&layerSelector_->count())index=0;layerSelector_->setCurrentIndex(index);layerSelector_->blockSignals(false);activateLayer(index);}
-void BoardViewWindow::activateLayer(int index){if(index<0||index>=layerSelector_->count()){previousLayerAction_->setEnabled(false);nextLayerAction_->setEnabled(false);activeLayerName_.clear();return;}layerSelector_->blockSignals(true);layerSelector_->setCurrentIndex(index);layerSelector_->blockSignals(false);activeLayerName_=layerSelector_->itemData(index).toString().toStdString();previousLayerAction_->setEnabled(index>0);nextLayerAction_->setEnabled(index+1<layerSelector_->count());const auto*layer=activeLayer();const auto position=layer&&layer->position!=BoardLayerPosition::NotApplicable?layer->position:(index==0?BoardLayerPosition::Top:(index+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool internal=position==BoardLayerPosition::Internal;bottom_=position==BoardLayerPosition::Bottom;topAction_->setChecked(!bottom_);bottomAction_->setChecked(bottom_);thermalViewAction_->setEnabled(!internal);if(internal&&thermalView_){thermalView_=false;physicalViewAction_->setChecked(true);thermalViewAction_->setChecked(false);analysisSelector_->setEnabled(false);}rebuildTable();renderBoard(true);}
-void BoardViewWindow::rebuildLayerVisuals(){
- if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_)||!service_.project().blocks.at(*activeBlock_).board){layerVisuals_.clear();return;}
- const auto&board=*service_.project().blocks.at(*activeBlock_).board;std::map<std::string,LayerVisual>updated;QSettings settings;const QString prefix="odbBoardView/layers/"+QString::fromStdString(board.sourceSha256).left(16)+"/";
- for(std::size_t index=0;index<board.layers.size();++index){const auto&layer=board.layers[index];LayerVisual visual;visual.color=QColor("#d99b00");visual.visible=layer.type!=BoardLayerType::Dielectric;if(const auto found=layerVisuals_.find(layer.name);found!=layerVisuals_.end())visual=found->second;const QString key=prefix+QString::fromStdString(layer.name)+"/";visual.visible=settings.value(key+"visible",visual.visible).toBool();visual.color=settings.value(key+"color",visual.color).value<QColor>();visual.opacity=settings.value(key+"opacity",visual.opacity).toInt();updated[layer.name]=visual;}layerVisuals_=std::move(updated);
-}
+void BoardViewWindow::activateLayer(int index){if(index<0||index>=layerSelector_->count()){previousLayerAction_->setEnabled(false);nextLayerAction_->setEnabled(false);activeLayerName_.clear();return;}layerSelector_->blockSignals(true);layerSelector_->setCurrentIndex(index);layerSelector_->blockSignals(false);activeLayerName_=layerSelector_->itemData(index).toString().toStdString();previousLayerAction_->setEnabled(index>0);nextLayerAction_->setEnabled(index+1<layerSelector_->count());const auto*layer=activeLayer();const auto position=layer&&layer->position!=BoardLayerPosition::NotApplicable?layer->position:(index==0?BoardLayerPosition::Top:(index+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool internal=position==BoardLayerPosition::Internal;bottom_=position==BoardLayerPosition::Bottom;thermalViewAction_->setEnabled(!internal);if(internal&&thermalView_){thermalView_=false;physicalViewAction_->setChecked(true);thermalViewAction_->setChecked(false);analysisSelector_->setEnabled(false);const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(physicalCopper_);}rebuildTable();renderBoard();}
 void BoardViewWindow::refresh(std::optional<BlockId>preferred,const QString&reference){const auto previous=preferred?QString::fromStdString(preferred->value()):(activeBlock_?QString::fromStdString(activeBlock_->value()):QString{});blockSelector_->blockSignals(true);blockSelector_->clear();for(const auto&[id,block]:service_.project().blocks)if(block.board)blockSelector_->addItem(QString::fromStdString(block.name),QString::fromStdString(id.value()));int index=blockSelector_->findData(previous);if(index<0&&blockSelector_->count())index=0;blockSelector_->setCurrentIndex(index);blockSelector_->blockSignals(false);activeBlock_=index>=0?std::optional<BlockId>{BlockId{blockSelector_->itemData(index).toString().toStdString()}}:std::nullopt;rebuildAnalysisSelector();selectedReference_=reference;rebuild();}
-void BoardViewWindow::rebuild(){if(table_->horizontalHeaderItem(4))table_->horizontalHeaderItem(4)->setText("Cible power budget associée");rebuildLayerVisuals();rebuildLayerSelector();if(!activeLayer()){rebuildTable();renderBoard();}if(!selectedReference_.isEmpty())selectReference(selectedReference_);}
-QString BoardViewWindow::logicalPath(const ComponentId&id)const{const auto found=service_.project().schematic.components().find(id);if(found==service_.project().schematic.components().end())return{};QStringList parts;parts<<QString::fromStdString(found->second.name);std::function<bool(BlockId)>walk=[&](BlockId blockId){const auto&block=service_.project().blocks.at(blockId);if(std::ranges::find(block.components,id)!=block.components.end()){parts.prepend(QString::fromStdString(block.name));return true;}for(const auto container:block.containers){std::function<bool(ContainerId)>inside=[&](ContainerId cid){const auto&c=service_.project().schematic.containers().at(cid);if(std::ranges::find(c.components,id)!=c.components.end()){parts.prepend(QString::fromStdString(c.name));return true;}for(const auto&[childId,child]:service_.project().schematic.containers())if(child.parent==cid&&inside(childId))return true;return false;};if(inside(container)){parts.prepend(QString::fromStdString(block.name));return true;}}for(const auto&[childId,child]:service_.project().blocks)if(child.parent==blockId&&walk(childId)){parts.prepend(QString::fromStdString(block.name));return true;}return false;};if(activeBlock_)walk(*activeBlock_);return parts.join(" / ");}
-void BoardViewWindow::rebuildTable(){table_->setRowCount(0);if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_))return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;const auto*layer=activeLayer();const auto position=layer&&layer->position!=BoardLayerPosition::NotApplicable?layer->position:(layerSelector_->currentIndex()==0?BoardLayerPosition::Top:(layerSelector_->currentIndex()+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool external=position==BoardLayerPosition::Top||position==BoardLayerPosition::Bottom,bottom=position==BoardLayerPosition::Bottom;for(const auto&component:board.components){if(!external||!component.included||bottom!=(sideName(component.side)=="Bottom"))continue;const int row=table_->rowCount();table_->insertRow(row);table_->setItem(row,0,new QTableWidgetItem(QString::fromStdString(component.reference)));table_->setItem(row,1,new QTableWidgetItem(sideName(component.side)));table_->setItem(row,2,new QTableWidgetItem(QString::fromStdString(component.packageName)));table_->setItem(row,3,new QTableWidgetItem(categoryName(component.category)));QString associated,path;if(const auto*association=associationForReference(board,QString::fromStdString(component.reference))){if(const auto info=service_.describeBoardAssociationTarget(association->target)){associated=QString::fromStdString(info->type+" · "+info->name);path=QString::fromStdString(info->path);}}table_->setItem(row,4,new QTableWidgetItem(associated));table_->setItem(row,5,new QTableWidgetItem(path));}}
-void BoardViewWindow::renderBoard(bool preserveViewport){
-  const auto previousTransform=view_->transform();
-  const auto previousCenter=view_->mapToScene(view_->viewport()->rect().center());
-  scene_->clear();
-  if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_)||!service_.project().blocks.at(*activeBlock_).board){thermalLegend_->hide();renderStatus_->setText("Aucune géométrie de carte.");return;}
-  const auto&board=*service_.project().blocks.at(*activeBlock_).board;
-  const auto*selectedLayer=activeLayer();const auto selectedPosition=selectedLayer&&selectedLayer->position!=BoardLayerPosition::NotApplicable?selectedLayer->position:(layerSelector_->currentIndex()==0?BoardLayerPosition::Top:(layerSelector_->currentIndex()+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool externalLayer=selectedPosition==BoardLayerPosition::Top||selectedPosition==BoardLayerPosition::Bottom;const bool visibleBottom=selectedPosition==BoardLayerPosition::Bottom;
-  std::optional<application::BoardThermalMap>thermal;std::map<QString,const application::BoardThermalReference*>thermalReferences;
-  if(thermalView_){thermal=service_.computeBoardThermalMap(*activeBlock_,thermalMode_);if(!thermal->operation.accepted){thermalLegend_->hide();renderStatus_->setText(QString::fromStdString(thermal->operation.diagnostics.empty()?std::string("Données thermiques indisponibles"):thermal->operation.diagnostics.front().message));return;}for(const auto&value:thermal->references)thermalReferences[QString::fromStdString(value.reference).toUpper()]=&value;auto*legend=static_cast<ThermalLegendWidget*>(thermalLegend_);legend->setMaximum(thermal->maximumDensityWPerMm2);thermalLegend_->show();positionThermalLegend();}else thermalLegend_->hide();
-  double minX=0,maxX=0,minY=0;if(!board.profile.empty()){minX=maxX=board.profile.front().xMm;minY=board.profile.front().yMm;for(const auto&p:board.profile){minX=std::min(minX,p.xMm);maxX=std::max(maxX,p.xMm);minY=std::min(minY,p.yMm);}}
-  auto displayX=[&](double x){return bottom_?minX+maxX-x:x;};
-  auto displayPath=[&](const std::vector<BoardPoint>&points,bool closed){QPainterPath path;for(std::size_t i=0;i<points.size();++i){const auto&p=points[i];if(i)path.lineTo(displayX(p.xMm),-p.yMm);else path.moveTo(displayX(p.xMm),-p.yMm);}if(closed&&points.size()>2)path.closeSubpath();return path;};
-  auto cosmetic=[](QColor color,qreal width=1.5){QPen pen(color,width);pen.setCosmetic(true);return pen;};
-  QPainterPath profile;profile.setFillRule(Qt::OddEvenFill);const auto&contours=board.profileContours.empty()?std::vector<std::vector<BoardPoint>>{board.profile}:board.profileContours;for(const auto&contour:contours)profile.addPath(displayPath(contour,true));
-  const QColor boardFill=thermalView_?thermalColor(thermal->residualDensityWPerMm2,thermal->maximumDensityWPerMm2):QColor(49,92,70);const QColor boardStroke=thermalView_?boardFill.darker(180):QColor(24,90,55);auto*surface=scene_->addPath(profile,cosmetic(boardStroke,2),externalLayer?QBrush(boardFill):Qt::NoBrush);surface->setZValue(-10);surface->setData(1,"board");if(thermalView_)surface->setToolTip(QString("Pertes du bloc : %1 W\nPuissance associée : %2 W\nPuissance résiduelle : %3 W\nSurface : %4 mm²\nDensité résiduelle : %5 mW/mm²").arg(thermalNumber(thermal->blockLoss.value),thermalNumber(thermal->associatedLoss.value),thermalNumber(thermal->residualLoss.value),thermalNumber(thermal->boardAreaMm2),thermalNumber(thermal->residualDensityWPerMm2*1000.0)));
-  if(showCopperDensityAction_->isChecked()&&selectedLayer){const auto visual=layerVisuals_.find(selectedLayer->name);if(visual!=layerVisuals_.end()){QPainterPath copper=copperPath(*selectedLayer);QColor color=visual->second.color;color.setAlphaF(std::clamp(visual->second.opacity/100.0,0.0,1.0));auto*fill=scene_->addPath(copper,Qt::NoPen,QBrush(color));fill->setZValue(-1);fill->setData(1,"copper");fill->setToolTip(QString("%1 · cuivre %2 mm² · taux global %3 %4").arg(layerLabel(*selectedLayer)).arg(selectedLayer->copperAreaMm2,0,'f',2).arg(selectedLayer->globalCopperFill*100.0,0,'f',1).arg(selectedLayer->copperAreaComplete?QStringLiteral("%") : QStringLiteral("% · incomplet")));fill->setAcceptedMouseButtons(Qt::NoButton);}}
-  if(showTracksAction_->isChecked()&&selectedLayer)for(const auto&feature:board.renderFeatures)if(feature.kind==BoardRenderKind::CopperTrack&&(feature.layer==selectedLayer->name||(feature.layer.empty()&&externalLayer&&visibleBottom==(sideName(feature.side)=="Bottom")))){const auto visual=layerVisuals_.find(selectedLayer->name);QColor color=visual==layerVisuals_.end()?QColor(220,150,20):visual->second.color;color.setAlphaF(visual==layerVisuals_.end()?.85:std::clamp(visual->second.opacity/100.0,0.0,1.0));auto*track=scene_->addPath(displayPath(feature.points,feature.closed),Qt::NoPen,QBrush(color));track->setZValue(.5);track->setData(1,"copper-track");track->setData(4,QString::fromStdString(selectedLayer->name));track->setAcceptedMouseButtons(Qt::NoButton);}
-  std::map<QString,QPainterPath>outlines;
-  if(externalLayer)for(const auto&feature:board.renderFeatures)if(feature.kind==BoardRenderKind::PackageOutline&&visibleBottom==(sideName(feature.side)=="Bottom"))outlines[QString::fromStdString(feature.reference).toUpper()].addPath(displayPath(feature.points,feature.closed));
-  int shown=0,warnings=0;
-  for(const auto&component:board.components){
-    if(!externalLayer||!component.included||visibleBottom!=(sideName(component.side)=="Bottom"))continue;
-    const auto ref=QString::fromStdString(component.reference);const bool warning=!component.warnings.empty();
-    const auto thermalValue=thermalReferences.find(ref.toUpper());const bool associated=thermalValue!=thermalReferences.end();const QColor fill=thermalView_?(associated?thermalColor(thermalValue->second->densityWPerMm2,thermal->maximumDensityWPerMm2):QColor(135,140,145,100)):(warning?QColor(255,193,7,180):QColor(33,150,243,150));const QColor stroke=warning?QColor(180,110,0):(thermalView_?(associated?fill.darker(180):QColor(90,95,100)):QColor(20,90,150));
-    QAbstractGraphicsShapeItem*item=nullptr;const auto exact=outlines[ref.toUpper()];
-    if(!exact.isEmpty())item=scene_->addPath(exact,showOutlinesAction_->isChecked()?cosmetic(stroke,2):Qt::NoPen,QBrush(fill));
-    else{const double width=std::clamp(component.widthMm>0?component.widthMm:1.6,.6,20.0),height=std::clamp(component.heightMm>0?component.heightMm:1.0,.6,20.0);auto*rect=scene_->addRect(-width/2,-height/2,width,height,showOutlinesAction_->isChecked()?cosmetic(stroke,2):Qt::NoPen,QBrush(fill));rect->setPos(displayX(component.positionXmm),-component.positionYmm);rect->setRotation(bottom_?-component.rotationDeg:component.rotationDeg);item=rect;}
-    item->setFlag(QGraphicsItem::ItemIsSelectable);item->setData(0,ref);item->setData(1,"component-shape");item->setData(2,fill);item->setData(3,stroke);item->setZValue(1);
-    QString tooltip=QString("%1\nPackage : %2\nFace : %3\nX : %4 mm\nY : %5 mm\nRotation : %6°").arg(ref,QString::fromStdString(component.packageName),sideName(component.side)).arg(component.positionXmm,0,'f',3).arg(component.positionYmm,0,'f',3).arg(component.rotationDeg,0,'f',1);if(thermalView_){if(associated){const auto&value=*thermalValue->second;const auto info=service_.describeBoardAssociationTarget(value.target);tooltip+=QString("\nCible : %1\nPuissance : %2 W\nSurface : %3 mm²%4\nDensité : %5 mW/mm²").arg(info?QString::fromStdString(info->type+" · "+info->path):QStringLiteral("?"),thermalNumber(value.dissipation.value),thermalNumber(value.areaMm2),value.fallbackArea?QStringLiteral(" (secours)"):QString{},thermalNumber(value.densityWPerMm2*1000.0));}else tooltip+="\nNon associé\nLa dissipation logique éventuelle est incluse dans le résiduel homogène de la carte.";}if(warning){QStringList values;for(const auto&value:component.warnings)values<<QString::fromStdString(value);tooltip+="\nAvertissements : "+values.join(", ");++warnings;}item->setToolTip(tooltip);++shown;
+void BoardViewWindow::rebuild(){
+    QString boardHash;
+    if (activeBlock_)
+        boardHash = QString::fromStdString(service_.project().blocks.at(*activeBlock_).board->sourceSha256);
+    if (displayedBlock_ != activeBlock_ || displayedBoardHash_ != boardHash) {
+        displayedBlock_ = activeBlock_;
+        displayedBoardHash_ = boardHash;
+        activeLayerName_.clear();
+        fitOnNextRender_ = true;
+        thermalView_ = false;
+        physicalCopper_ = true;
+        thermalCopper_ = false;
+        physicalViewAction_->setChecked(true);
+        thermalViewAction_->setChecked(false);
+        analysisSelector_->setEnabled(false);
+        const QSignalBlocker blocker(showCopperDensityAction_);
+        showCopperDensityAction_->setChecked(physicalCopper_);
+    }
+    if(table_->horizontalHeaderItem(4))table_->horizontalHeaderItem(4)->setText("Cible power budget associée");rebuildLayerSelector();if(!activeLayer()){rebuildTable();renderBoard();}}
+void BoardViewWindow::rebuildTable(){const QScopedValueRollback guard(synchronizing_,true);table_->setRowCount(0);if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_))return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;const auto*layer=activeLayer();const auto position=layer&&layer->position!=BoardLayerPosition::NotApplicable?layer->position:(layerSelector_->currentIndex()==0?BoardLayerPosition::Top:(layerSelector_->currentIndex()+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool external=position==BoardLayerPosition::Top||position==BoardLayerPosition::Bottom,bottom=position==BoardLayerPosition::Bottom;for(const auto&component:board.components){if(!external||!component.included||bottom!=(sideName(component.side)=="Bottom"))continue;const int row=table_->rowCount();table_->insertRow(row);table_->setItem(row,0,new QTableWidgetItem(QString::fromStdString(component.reference)));table_->setItem(row,1,new QTableWidgetItem(sideName(component.side)));table_->setItem(row,2,new QTableWidgetItem(QString::fromStdString(component.packageName)));table_->setItem(row,3,new QTableWidgetItem(categoryName(component.category)));QString associated,path;if(const auto*association=associationForReference(board,QString::fromStdString(component.reference))){if(const auto info=service_.describeBoardAssociationTarget(association->target)){associated=QString::fromStdString(info->type+" · "+info->name);path=QString::fromStdString(info->path);}}table_->setItem(row,4,new QTableWidgetItem(associated));table_->setItem(row,5,new QTableWidgetItem(path));}}
+void BoardViewWindow::renderBoard(){
+  const QScopedValueRollback guard(synchronizing_, true);
+  sdkBoard_->setPlacementToolTipProvider({});
+  drillsAction_->setEnabled(false);
+  drillDiameter_->setEnabled(false);
+  exportAction_->setEnabled(false);
+  const bool fit = std::exchange(fitOnNextRender_, false);
+  if (!activeBlock_ || !service_.project().blocks.contains(*activeBlock_)
+      || !service_.project().blocks.at(*activeBlock_).board) {
+      showBoardMessage("Aucune géométrie de carte.");
+      return;
   }
-
-  auto*edge=scene_->addPath(profile,cosmetic(QColor(24,58,42),2),Qt::NoBrush);edge->setZValue(91);edge->setAcceptedMouseButtons(Qt::NoButton);
-  if(externalLayer&&showReferencesAction_->isChecked())for(const auto&component:board.components)if(component.included&&visibleBottom==(sideName(component.side)=="Bottom")){const auto ref=QString::fromStdString(component.reference);auto*label=scene_->addSimpleText(ref);label->setBrush(QColor(20,35,45));auto*halo=new QGraphicsDropShadowEffect;halo->setBlurRadius(4);halo->setOffset(0);halo->setColor(QColor(245,248,250,230));label->setGraphicsEffect(halo);label->setFlag(QGraphicsItem::ItemIgnoresTransformations);label->setPos(displayX(component.positionXmm),-component.positionYmm);label->setTransform(QTransform::fromTranslate(-label->boundingRect().width()/2,-label->boundingRect().height()/2),true);label->setZValue(100);label->setData(0,ref);label->setData(1,"reference");label->setAcceptedMouseButtons(Qt::NoButton);}
-  scene_->setSceneRect(profile.boundingRect().adjusted(-4,-4,4,4));if(thermalView_){const QString analysis=thermalMode_&&service_.project().modes.contains(*thermalMode_)?QString::fromStdString(service_.project().modes.at(*thermalMode_).name):QStringLiteral("Nominal");const QString incomplete=thermal->analysisStatus==AnalysisStatus::Incomplete?QStringLiteral(" — analyse incomplète"):QString{};const QString thermalWarning=!thermal->operation.diagnostics.empty()?QStringLiteral(" — avertissement thermique"):QString{};renderStatus_->setText(QString("Vue dissipative · %1 · résiduel %2 W · échelle 0 → %3 mW/mm²%4%5").arg(analysis,thermalNumber(thermal->residualLoss.value),thermalNumber(thermal->maximumDensityWPerMm2*1000.0),incomplete,thermalWarning));QStringList details;for(const auto&diagnostic:thermal->operation.diagnostics)details<<QString::fromStdString(diagnostic.message);for(const auto&diagnostic:thermal->analysisDiagnostics)details<<QString::fromStdString(diagnostic.message);renderStatus_->setToolTip(details.join("\n"));}else{renderStatus_->setToolTip(QString{});if(selectedLayer)renderStatus_->setText(QString("%1 · %2 · cuivre %3 % · %4 composant(s) · Molette : zoom, glisser : déplacement.").arg(layerLabel(*selectedLayer),layerPositionName(selectedPosition)).arg(selectedLayer->globalCopperFill*100.0,0,'f',1).arg(shown));else renderStatus_->setText("Aucune couche cuivre exploitable.");}
-  if(!selectedReference_.isEmpty())for(auto*item:scene_->items())if(item->data(1).toString()=="component-shape"&&item->data(0).toString().compare(selectedReference_,Qt::CaseInsensitive)==0)item->setSelected(true);updateSelectionAppearance();applySearch();
-  if(preserveViewport){view_->setTransform(previousTransform);view_->centerOn(previousCenter);}else view_->fitContent();
+  const auto& board = *service_.project().blocks.at(*activeBlock_).board;
+  const auto* selectedLayer = activeLayer();
+  const bool externalLayer = table_->rowCount() > 0;
+  std::optional<application::BoardThermalMap> thermal;
+  std::map<QString, const application::BoardThermalReference*> thermalReferences;
+  if (thermalView_) {
+      thermal = service_.computeBoardThermalMap(*activeBlock_, thermalMode_);
+      if (!thermal->operation.accepted) {
+          showBoardMessage(QString::fromStdString(thermal->operation.diagnostics.empty()
+              ? std::string("Données thermiques indisponibles") : thermal->operation.diagnostics.front().message));
+          return;
+      }
+      for (const auto& value : thermal->references)
+          thermalReferences[QString::fromStdString(value.reference).toUpper()] = &value;
+  }
+  for (int row = 0; row < table_->rowCount(); ++row) {
+      auto* reference = table_->item(row, 0);
+      if (!thermal) {
+          reference->setToolTip(QString{});
+          continue;
+      }
+      const auto result = thermalReferences.find(reference->text().toUpper());
+      reference->setToolTip(thermalComponentDetails(service_,
+          result == thermalReferences.end() ? nullptr : result->second));
+  }
+  if (!renderSdkBoard(board, selectedLayer, externalLayer, thermal ? &*thermal : nullptr, fit))
+      showBoardMessage(sdkError_);
 }
-void BoardViewWindow::applySearch(){const auto query=search_->text().trimmed();for(auto*item:scene_->items()){if(item->data(1).toString()!="component-shape")continue;const bool match=query.isEmpty()||item->data(0).toString().contains(query,Qt::CaseInsensitive);item->setOpacity(match?1.0:.18);}}
-void BoardViewWindow::updateSelectionAppearance(){for(auto*graphics:scene_->items()){if(graphics->data(1).toString()!="component-shape")continue;auto*item=dynamic_cast<QAbstractGraphicsShapeItem*>(graphics);if(!item)continue;const auto*component=activeBlock_?physical(*service_.project().blocks.at(*activeBlock_).board,graphics->data(0).toString()):nullptr;const bool warning=component&&!component->warnings.empty();if(thermalView_){const QColor fill=graphics->data(2).value<QColor>();const QColor stroke=graphics->data(3).value<QColor>();QPen pen(graphics->isSelected()?QColor(0,75,50):stroke,graphics->isSelected()?4:2);pen.setCosmetic(true);item->setPen(showOutlinesAction_->isChecked()||graphics->isSelected()?pen:Qt::NoPen);item->setBrush(fill);item->setZValue(graphics->isSelected()?3:1);}else if(graphics->isSelected()){item->setPen(QPen(QColor(0,90,55),0));item->setBrush(QColor(0,200,120,210));item->setZValue(3);}else{QPen pen(warning?QColor(180,110,0):QColor(20,90,150),2);pen.setCosmetic(true);item->setPen(showOutlinesAction_->isChecked()?pen:Qt::NoPen);item->setBrush(warning?QColor(255,193,7,180):QColor(33,150,243,150));item->setZValue(1);}}}
-void BoardViewWindow::selectReference(const QString&reference,bool fromTable){if(!activeBlock_)return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;const auto*component=physical(board,reference);if(!component)return;selectedReference_=reference;synchronizing_=true;if(fromTable){bottom_=sideName(component->side)=="Bottom";bottomAction_->setChecked(bottom_);topAction_->setChecked(!bottom_);renderBoard();}for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->text().compare(reference,Qt::CaseInsensitive)==0){table_->selectRow(row);table_->scrollToItem(table_->item(row,0));break;}for(auto*item:scene_->items())if(item->data(0).toString().compare(reference,Qt::CaseInsensitive)==0)item->setSelected(true);updateSelectionAppearance();synchronizing_=false;}
-void BoardViewWindow::showContextMenu(const QPoint&position,bool table){QString reference;if(table&&table_->currentRow()>=0)reference=table_->item(table_->currentRow(),0)->text();else if(!table){auto*item=view_->itemAt(position);while(item&&item->data(0).toString().isEmpty())item=item->parentItem();if(item)reference=item->data(0).toString();}if(reference.isEmpty()||!activeBlock_)return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;const auto*component=physical(board,reference);QMenu menu(this);auto*associate=menu.addAction("Associer à un élément du power budget…");associate->setEnabled(component&&component->included&&component->category==PhysicalComponentCategory::Electrical);connect(associate,&QAction::triggered,this,[this,reference]{hide();beginAssociation_(*activeBlock_,reference.toStdString());});auto*dissociateAction=menu.addAction("Dissocier");dissociateAction->setEnabled(associationForReference(board,reference)!=nullptr);connect(dissociateAction,&QAction::triggered,this,[this,reference]{dissociate(reference);});QWidget*origin=table?static_cast<QWidget*>(table_):static_cast<QWidget*>(view_);menu.exec(origin->mapToGlobal(position));}
+
+void BoardViewWindow::showBoardMessage(const QString& message)
+{
+    thermalLegend_->hide();
+    boardMessage_->setText(message);
+    boardViews_->setCurrentWidget(boardMessage_);
+    renderStatus_->setText(message);
+    renderStatus_->setToolTip(QString{});
+}
+
+void BoardViewWindow::showThermalStatus(const application::BoardThermalMap& thermal)
+{
+    static_cast<ThermalLegendWidget*>(thermalLegend_)->setMaximum(thermal.maximumDensityWPerMm2);
+    thermalLegend_->show();
+    positionThermalLegend();
+    const auto analysis = thermalMode_ && service_.project().modes.contains(*thermalMode_)
+        ? QString::fromStdString(service_.project().modes.at(*thermalMode_).name) : QStringLiteral("Nominal");
+    const auto incomplete = thermal.analysisStatus == AnalysisStatus::Incomplete
+        ? QStringLiteral(" — analyse incomplète") : QString{};
+    const auto warning = thermal.operation.diagnostics.empty() ? QString{} : QStringLiteral(" — avertissement thermique");
+    renderStatus_->setText(QString("Vue dissipative · %1 · résiduel %2 W · échelle 0 → %3 mW/mm²%4%5")
+        .arg(analysis, thermalNumber(thermal.residualLoss.value),
+             thermalNumber(thermal.maximumDensityWPerMm2 * 1000.0), incomplete, warning));
+    QStringList details;
+    for (const auto& diagnostic : thermal.operation.diagnostics)
+        details << QString::fromStdString(diagnostic.message);
+    for (const auto& diagnostic : thermal.analysisDiagnostics)
+        details << QString::fromStdString(diagnostic.message);
+    renderStatus_->setToolTip(details.join("\n"));
+}
+
+bool BoardViewWindow::renderSdkBoard(const BoardAttachment& board, const BoardLayer* layer, bool external,
+                                    const application::BoardThermalMap* thermal, bool fit)
+{
+    sdkError_.clear();
+    const auto hash = QString::fromStdString(board.sourceSha256);
+    const auto archive = archives_ ? archives_->path(hash) : QString{};
+    if (archive.isEmpty()) {
+        sdkError_ = "L’archive ODB++ du projet est indisponible.";
+        return false;
+    }
+    const bool newProduct = loadedArchiveHash_ != hash;
+    if (newProduct) {
+        if (!sdkBoard_->openProduct(std::filesystem::path(archive.toStdU16String()), &sdkError_))
+            return false;
+        loadedArchiveHash_ = hash;
+    }
+
+    const auto stepName = QString::fromStdString(board.stepName);
+    sdkBoard_->setStep(stepName);
+    const auto* step = sdkBoard_->currentStep();
+    if (!step || QString::fromStdString(step->name).compare(stepName, Qt::CaseInsensitive) != 0) {
+        sdkError_ = "Le step importé est introuvable dans l’archive.";
+        return false;
+    }
+
+    prepareCopperMeasurements(hash, *sdkBoard_->currentProduct(), step->name);
+    sdkBoard_->setMinimumDrillDiameterMm(drillDiameter_->value());
+    sdkBoard_->setDrillsVisible(drillsAction_->isChecked());
+    drillsAction_->setEnabled(true);
+    drillDiameter_->setEnabled(drillsAction_->isChecked());
+    exportAction_->setEnabled(true);
+
+    placements_.clear();
+    projectsByPlacement_.clear();
+    QMap<QString, int> placeholderCounters;
+    std::set<QString> ambiguous;
+    // Match the importer's Top-then-Bottom order even when the SDK indexes Bottom first.
+    for (const auto* componentLayer : {"comp_+_top", "comp_+_bot"}) {
+        const bool bottom = std::string_view(componentLayer) == "comp_+_bot";
+        for (const auto& placement : step->placements) {
+            if (placement.layer != componentLayer) continue;
+            const auto raw = QString::fromStdString(placement.reference);
+            const auto key = persistence::odbProjectReference(raw, placeholderCounters).toCaseFolded();
+            if (!external || bottom != bottom_) continue;
+            if (!placements_.emplace(key, odbdesign::PlacementId{QString::fromStdString(step->name),
+                    QString::fromStdString(placement.layer), raw, placement.source.line}).second)
+                ambiguous.insert(key);
+        }
+    }
+    for (const auto& key : ambiguous) placements_.erase(key);
+
+    std::map<QString, double> densities;
+    if (thermal)
+        for (const auto& value : thermal->references)
+            densities.emplace(QString::fromStdString(value.reference).toCaseFolded(), value.densityWPerMm2);
+
+    QList<odbdesign::PlacementId> visible;
+    QList<odbdesign::PlacementColor> overlay;
+    std::map<SourcePlacement, std::pair<odbdesign::PlacementId, QString>> tooltips;
+    for (int row = 0; row < table_->rowCount(); ++row) {
+        const auto* reference = table_->item(row, 0);
+        const auto key = reference->text().toCaseFolded();
+        const auto placement = placements_.find(key);
+        if (placement == placements_.end()) continue;
+        const auto& id = placement->second;
+        const SourcePlacement source{id.layer, id.sourceLine};
+        visible.append(id);
+        projectsByPlacement_.emplace(source, key);
+        auto color = physicalComponentColor;
+        if (thermal) {
+            const auto density = densities.find(key);
+            if (density != densities.end())
+                color = thermalColor(density->second, thermal->maximumDensityWPerMm2);
+            tooltips.emplace(source, std::pair{id, reference->text() + "\n" + reference->toolTip()});
+        }
+        overlay.append({id, color});
+    }
+    sdkBoard_->setBottomView(bottom_);
+    sdkBoard_->setComponentFaces(bottom_ ? odbdesign::BoardWidget::ComponentFaces::Bottom
+                                         : odbdesign::BoardWidget::ComponentFaces::Top);
+    sdkBoard_->setComponentFilter(visible);
+    sdkBoard_->setComponentReferencesVisible(showReferencesAction_->isChecked());
+    const auto copper = layer && showCopperDensityAction_->isChecked()
+        ? QString::fromStdString(layer->name).toLower() : QString{};
+    auto colors = boardColors_;
+    if (thermal)
+        colors.substrate = thermalColor(thermal->residualDensityWPerMm2, thermal->maximumDensityWPerMm2);
+    sdkBoard_->setCommonCopperOpacity(1.0);
+    sdkBoard_->setCopperOpacityLinked(true);
+    sdkBoard_->setBoardColors(colors);
+    sdkBoard_->setCopperLayer(copper);
+    sdkBoard_->setPlacementColors(overlay);
+    if (!tooltips.empty()) {
+        sdkBoard_->setPlacementToolTipProvider([tooltips = std::move(tooltips)](const odbdesign::PlacementId& identity) {
+            const auto tooltip = tooltips.find(SourcePlacement{identity.layer, identity.sourceLine});
+            if (tooltip == tooltips.end() || tooltip->second.first != identity) return QString{};
+            return tooltip->second.second;
+        });
+    }
+    boardViews_->setCurrentWidget(sdkBoard_);
+    if (newProduct || fit) sdkBoard_->fitBoard();
+    if (thermal) {
+        showThermalStatus(*thermal);
+    } else {
+        thermalLegend_->hide();
+        renderStatus_->setToolTip(QString{});
+        renderStatus_->setText(layer ? layerLabel(*layer) + " · ODBDesign" : QStringLiteral("ODBDesign"));
+    }
+    selectReference(selectedReference_);
+    return true;
+}
+
+void BoardViewWindow::prepareCopperMeasurements(const QString& hash, const odbdesign::Product& product,
+                                            const std::string& step)
+{
+    const auto key = std::pair{hash, step};
+    if (sdkCopperKey_ == key) return;
+    sdkCopperKey_ = key;
+    sdkMeasurements_.clear();
+    if (sdkCopperWatcher_) {
+        sdkCopperWatcher_->cancel();
+        sdkCopperWatcher_->deleteLater();
+    }
+    auto* watcher = new QFutureWatcher<CopperMeasurement>(this);
+    sdkCopperWatcher_ = watcher;
+    connect(watcher, &QFutureWatcher<CopperMeasurement>::resultReadyAt, this, [this, watcher](int index) {
+        if (sdkCopperWatcher_ != watcher) return;
+        const auto result = watcher->resultAt(index);
+        sdkMeasurements_.insert(result.layer.toCaseFolded(), result);
+    });
+    watcher->setFuture(QtConcurrent::run([archives = archives_, product, step, directory = sdkCopperDirectory_]
+                                       (QPromise<CopperMeasurement>& promise) {
+        if (!archives) return;
+        const odbdesign::CopperCache cache(directory);
+        for (const auto& layer : product.layers()) {
+            if (promise.isCanceled()) return;
+            if (!layer.isCopper()) continue;
+            try {
+                std::optional<odbdesign::CopperGeometry> geometry;
+                if (!directory.empty())
+                    geometry = cache.lookup(product.copperCacheKey(step, layer.name));
+                if (!geometry) {
+                    geometry = product.buildCopper(step, layer.name);
+                    if (!directory.empty()) cache.store(*geometry);
+                }
+                QStringList diagnostics;
+                for (const auto& diagnostic : geometry->diagnostics)
+                    diagnostics.append(QString::fromStdString(diagnostic));
+                promise.addResult(CopperMeasurement{QString::fromStdString(layer.name),
+                    geometry->boardAreaMm2, geometry->copperAreaMm2, geometry->copperFraction(),
+                    diagnostics.join("\n"), true});
+            } catch (const std::exception& error) {
+                CopperMeasurement failure;
+                failure.layer = QString::fromStdString(layer.name);
+                failure.diagnostic = QString::fromUtf8(error.what());
+                promise.addResult(std::move(failure));
+            }
+        }
+    }));
+}
+
+void BoardViewWindow::applySdkSelection(bool center)
+{
+    const auto placement = placements_.find(selectedReference_.toCaseFolded());
+    if (placement == placements_.end()) {
+        sdkBoard_->clearPlacementSelection();
+        return;
+    }
+    sdkBoard_->selectPlacement(placement->second);
+    if (center) sdkBoard_->centerOnSelectedComponent();
+}
+
+void BoardViewWindow::sdkSelectionChanged(const odbdesign::PlacementId& identity)
+{
+    if (synchronizing_ || boardViews_->currentWidget() != sdkBoard_) return;
+    const auto project = projectsByPlacement_.find({identity.layer, identity.sourceLine});
+    if (project != projectsByPlacement_.end()) {
+        const auto match = placements_.find(project->second);
+        if (match != placements_.end() && match->second == identity) {
+            selectReference(project->second);
+            return;
+        }
+    }
+    clearSelection();
+}
+
+void BoardViewWindow::clearSelection()
+{
+    const QScopedValueRollback guard(synchronizing_, true);
+    selectedReference_.clear();
+    table_->clearSelection();
+    sdkBoard_->clearPlacementSelection();
+}
+
+void BoardViewWindow::selectReference(const QString& reference, bool fromTable)
+{
+    const QScopedValueRollback guard(synchronizing_, true);
+    int matchedRow = -1;
+    for (int row = 0; !reference.isEmpty() && row < table_->rowCount(); ++row) {
+        if (table_->item(row, 0)->text().compare(reference, Qt::CaseInsensitive) == 0) {
+            matchedRow = row;
+            break;
+        }
+    }
+    if (matchedRow < 0) {
+        clearSelection();
+        return;
+    }
+    selectedReference_ = table_->item(matchedRow, 0)->text();
+    table_->selectRow(matchedRow);
+    table_->scrollToItem(table_->item(matchedRow, 0));
+    if (boardViews_->currentWidget() == sdkBoard_)
+        applySdkSelection(fromTable);
+}
+
+void BoardViewWindow::showAssociationMenu(const QString& reference, const QPoint& globalPosition)
+{
+    if (reference.isEmpty() || !activeBlock_) return;
+    const auto& board = *service_.project().blocks.at(*activeBlock_).board;
+    const auto* component = physical(board, reference);
+    QMenu menu(this);
+    auto* associate = menu.addAction("Associer à un élément du power budget…");
+    associate->setEnabled(component && component->included && component->category == PhysicalComponentCategory::Electrical);
+    connect(associate, &QAction::triggered, this, [this, reference] {
+        hide();
+        beginAssociation_(*activeBlock_, reference.toStdString());
+    });
+    auto* dissociateAction = menu.addAction("Dissocier");
+    dissociateAction->setEnabled(associationForReference(board, reference) != nullptr);
+    connect(dissociateAction, &QAction::triggered, this, [this, reference] { dissociate(reference); });
+    menu.exec(globalPosition);
+}
+
 void BoardViewWindow::dissociate(const QString&reference){const auto result=service_.dissociateBoardComponent(*activeBlock_,reference.toStdString());if(!result.operation.accepted)QMessageBox::warning(this,"Association",QString::fromStdString(result.operation.diagnostics.front().message));else{projectChanged_();refresh(activeBlock_,reference);}}
+void BoardViewWindow::openColors()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle("Couleurs de la carte");
+    dialog.setObjectName("odbBoardColorsDialog");
+    auto* layout = new QFormLayout(&dialog);
+    auto draft = boardColors_;
+    std::array<QPushButton*, paletteFields.size()> swatches{};
+    for (std::size_t i = 0; i < paletteFields.size(); ++i) {
+        const auto field = paletteFields[i];
+        auto* button = new QPushButton((draft.*(field.value)).name().toUpper(), &dialog);
+        button->setObjectName(QString::fromLatin1(field.key));
+        swatches[i] = button;
+        layout->addRow(QString::fromUtf8(field.label), button);
+        connect(button, &QPushButton::clicked, &dialog, [&, field, button] {
+            const auto color = QColorDialog::getColor(draft.*(field.value), &dialog, QString::fromUtf8(field.label));
+            if (!color.isValid()) return;
+            draft.*(field.value) = color;
+            button->setText(color.name().toUpper());
+        });
+    }
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    auto* reset = buttons->addButton("Rétablir les valeurs par défaut", QDialogButtonBox::ResetRole);
+    connect(reset, &QPushButton::clicked, &dialog, [&] {
+        draft = defaultPalette();
+        for (std::size_t i = 0; i < paletteFields.size(); ++i)
+            swatches[i]->setText((draft.*(paletteFields[i].value)).name().toUpper());
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addRow(buttons);
+    if (dialog.exec() != QDialog::Accepted) return;
+    boardColors_ = draft;
+    QSettings settings;
+    settings.beginGroup("odbBoardView/palette");
+    for (const auto& field : paletteFields)
+        settings.setValue(field.key, boardColors_.*(field.value));
+    renderBoard();
+}
+
 void BoardViewWindow::openLayers(){
  if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_)||!service_.project().blocks.at(*activeBlock_).board)return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;
  QDialog dialog(this);dialog.setObjectName("odbLayersDialog");dialog.setWindowTitle("Couches et stackup ODB++");dialog.resize(1250,600);auto*layout=new QVBoxLayout(&dialog);
  auto*header=new QHBoxLayout;header->addWidget(new QLabel("Variante :",&dialog));auto*variant=new QComboBox(&dialog);variant->setObjectName("odbStackupVariant");variant->addItem("Aucun stackup ODB++",QString{});for(const auto&value:board.stackupVariants)variant->addItem(QString::fromStdString(value.name),QString::fromStdString(value.id));variant->setCurrentIndex(std::max(0,variant->findData(QString::fromStdString(board.selectedStackupVariant))));header->addWidget(variant,1);auto*lock=new QPushButton(QStringLiteral("🔒 Verrouillé"),&dialog);lock->setObjectName("odbStackupLock");lock->setCheckable(true);header->addWidget(lock);layout->addLayout(header);
  auto*hint=new QLabel("Le taux cuivre est l'aire de l'union vectorielle du cuivre divisée par l'aire réelle du profil. Matériaux et épaisseurs proviennent uniquement du stackup ODB++ ou de corrections manuelles.",&dialog);hint->setWordWrap(true);layout->addWidget(hint);
  auto*table=new QTableWidget(int(board.layers.size()),11,&dialog);table->setObjectName("odbLayersTable");table->setHorizontalHeaderLabels({"N°","Nom ODB++","Position","Type","Matériau","Épaisseur (µm)","Poids (oz/ft²)","Carte (mm²)","Cuivre (mm²)","Taux","Origine"});table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table->horizontalHeader()->setStretchLastSection(true);table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);
- auto originName=[](BoardStackupOrigin origin){switch(origin){case BoardStackupOrigin::EdaData:return QStringLiteral("Valeur ODB++ CAO");case BoardStackupOrigin::SupplierData:return QStringLiteral("Valeur ODB++ fournisseur");case BoardStackupOrigin::Manual:return QStringLiteral("Valeur manuelle");case BoardStackupOrigin::LegacyEstimate:return QStringLiteral("Estimation héritée");case BoardStackupOrigin::Missing:return QStringLiteral("Information absente");}return QStringLiteral("Information absente");};
+ auto originName=[](BoardStackupOrigin origin){switch(origin){case BoardStackupOrigin::EdaData:return QStringLiteral("Valeur ODB++ CAO");case BoardStackupOrigin::SupplierData:return QStringLiteral("Valeur ODB++ fournisseur");case BoardStackupOrigin::Manual:return QStringLiteral("Valeur manuelle");case BoardStackupOrigin::Missing:return QStringLiteral("Information absente");}return QStringLiteral("Information absente");};
  auto baseline=[&](const BoardLayer&layer,const QString&id)->std::optional<BoardStackupLayerValue>{const auto selected=std::ranges::find_if(board.stackupVariants,[&](const auto&value){return QString::fromStdString(value.id)==id;});if(selected==board.stackupVariants.end())return std::nullopt;const auto found=std::ranges::find_if(selected->layers,[&](const auto&value){return QString::fromStdString(value.layerName).compare(QString::fromStdString(layer.name),Qt::CaseInsensitive)==0;});return found==selected->layers.end()?std::nullopt:std::optional<BoardStackupLayerValue>{*found};};
  auto setEditable=[&](bool unlocked){lock->setText(unlocked?QStringLiteral("🔓 Déverrouillé"):QStringLiteral("🔒 Verrouillé"));variant->setEnabled(unlocked);for(int row=0;row<table->rowCount();++row)for(int column:{4,5}){auto*item=table->item(row,column);item->setFlags(unlocked?item->flags()|Qt::ItemIsEditable:item->flags()&~Qt::ItemIsEditable);}};
- auto populate=[&](bool preserveManual){double total=0;for(int row=0;row<table->rowCount();++row){const auto&layer=board.layers[std::size_t(row)];const auto imported=baseline(layer,variant->currentData().toString());QString material=imported?QString::fromStdString(imported->material):QString{};std::optional<double>thickness=imported?imported->thicknessMm:std::nullopt;std::optional<double>weight=imported?imported->copperWeightOzFt2:std::nullopt;BoardStackupOrigin origin=imported?(std::ranges::find_if(board.stackupVariants,[&](const auto&v){return QString::fromStdString(v.id)==variant->currentData().toString();})->edaData?BoardStackupOrigin::EdaData:BoardStackupOrigin::SupplierData):BoardStackupOrigin::Missing;if(preserveManual&&layer.manualOverride.material){material=QString::fromStdString(*layer.manualOverride.material);origin=BoardStackupOrigin::Manual;}if(preserveManual&&layer.manualOverride.thicknessMm){thickness=layer.manualOverride.thicknessMm;origin=BoardStackupOrigin::Manual;}const QString thicknessText=thickness?QString::number(*thickness*1000.0,'g',8):QString{};for(const auto[col,text]:{std::pair{0,layer.copperIndex?QString("C%1").arg(layer.copperIndex):QStringLiteral("D")},{1,QString::fromStdString(layer.name)},{2,layerPositionName(layer.position)},{3,layerTypeName(layer.type)},{4,material},{5,thicknessText},{6,weight?QString::number(*weight,'g',5):QStringLiteral("—")},{7,layer.type==BoardLayerType::Dielectric?QStringLiteral("—"):QString::number(layer.boardAreaMm2,'f',2)},{8,layer.type==BoardLayerType::Dielectric?QStringLiteral("—"):QString::number(layer.copperAreaMm2,'f',2)},{9,layer.type==BoardLayerType::Dielectric?QStringLiteral("—"):QString::number(layer.globalCopperFill*100.0,'f',1)+" %"},{10,originName(origin)}}){auto*item=table->item(row,col);if(!item){item=new QTableWidgetItem;table->setItem(row,col,item);}item->setText(text);if(col!=4&&col!=5)item->setFlags(item->flags()&~Qt::ItemIsEditable);item->setBackground(layer.type==BoardLayerType::Dielectric?QColor("#f4ead7"):QColor(Qt::transparent));}if(thickness)total+=*thickness;}dialog.setProperty("totalThickness",total);};
- populate(true);setEditable(false);layout->addWidget(table,1);auto*summary=new QLabel(&dialog);auto updateSummary=[&]{double total=0;int missing=0;for(int row=0;row<table->rowCount();++row){bool ok=false;const double microns=table->item(row,5)->text().toDouble(&ok);if(ok&&microns>0)total+=microns/1000.0;else ++missing;}summary->setText(QString("Épaisseur totale connue : %1 mm · %2 couche(s) incomplète(s)").arg(total,0,'f',3).arg(missing));};updateSummary();layout->addWidget(summary);
- auto*tools=new QHBoxLayout;auto*resetRow=new QPushButton("Réinitialiser la ligne depuis l'ODB++",&dialog);auto*resetAll=new QPushButton("Réinitialiser toutes les corrections",&dialog);tools->addWidget(resetRow);tools->addWidget(resetAll);tools->addStretch();layout->addLayout(tools);connect(lock,&QPushButton::toggled,&dialog,[&](bool checked){setEditable(checked);});connect(variant,&QComboBox::currentIndexChanged,&dialog,[&]{table->blockSignals(true);populate(true);table->blockSignals(false);setEditable(lock->isChecked());updateSummary();});connect(resetRow,&QPushButton::clicked,&dialog,[&]{const int row=table->currentRow();if(row<0)return;const auto imported=baseline(board.layers[std::size_t(row)],variant->currentData().toString());table->item(row,4)->setText(imported?QString::fromStdString(imported->material):QString{});table->item(row,5)->setText(imported&&imported->thicknessMm?QString::number(*imported->thicknessMm*1000.0,'g',8):QString{});table->item(row,10)->setText(imported?QStringLiteral("Valeur ODB++"):QStringLiteral("Information absente"));updateSummary();});connect(resetAll,&QPushButton::clicked,&dialog,[&]{table->blockSignals(true);populate(false);table->blockSignals(false);setEditable(lock->isChecked());updateSummary();});connect(table,&QTableWidget::itemChanged,&dialog,[&](QTableWidgetItem*item){if(item&&(item->column()==4||item->column()==5)){table->item(item->row(),10)->setText("Valeur manuelle");updateSummary();}});
+ auto populate=[&](bool preserveManual){for(int row=0;row<table->rowCount();++row){const auto&layer=board.layers[std::size_t(row)];const auto imported=baseline(layer,variant->currentData().toString());QString material=imported?QString::fromStdString(imported->material):QString{};std::optional<double>thickness=imported?imported->thicknessMm:std::nullopt;std::optional<double>weight=imported?imported->copperWeightOzFt2:std::nullopt;BoardStackupOrigin origin=imported?(std::ranges::find_if(board.stackupVariants,[&](const auto&v){return QString::fromStdString(v.id)==variant->currentData().toString();})->edaData?BoardStackupOrigin::EdaData:BoardStackupOrigin::SupplierData):BoardStackupOrigin::Missing;if(preserveManual&&layer.manualOverride.material){material=QString::fromStdString(*layer.manualOverride.material);origin=BoardStackupOrigin::Manual;}if(preserveManual&&layer.manualOverride.thicknessMm){thickness=layer.manualOverride.thicknessMm;origin=BoardStackupOrigin::Manual;}const QString thicknessText=thickness?QString::number(*thickness*1000.0,'g',8):QString{};for(const auto[col,text]:{std::pair{0,layer.copperIndex?QString("C%1").arg(layer.copperIndex):QStringLiteral("D")},{1,QString::fromStdString(layer.name)},{2,layerPositionName(layer.position)},{3,layerTypeName(layer.type)},{4,material},{5,thicknessText},{6,weight?QString::number(*weight,'g',5):QStringLiteral("—")},{10,originName(origin)}}){auto*item=table->item(row,col);if(!item){item=new QTableWidgetItem;table->setItem(row,col,item);}item->setText(text);if(col!=4&&col!=5)item->setFlags(item->flags()&~Qt::ItemIsEditable);item->setBackground(layer.type==BoardLayerType::Dielectric?QColor("#f4ead7"):QColor(Qt::transparent));}}};
+ populate(true);setEditable(false);
+ auto* stackup = new odbdesign::StackupWidget(&dialog);
+ stackup->setObjectName("odbStackupPreview");
+ auto* scroll = new QScrollArea(&dialog);
+ scroll->setWidgetResizable(true);
+ scroll->setWidget(stackup);
+ auto* panes = new QSplitter(&dialog);
+ panes->addWidget(table);
+ panes->addWidget(scroll);
+ panes->setStretchFactor(0, 3);
+ panes->setStretchFactor(1, 2);
+ layout->addWidget(panes, 1);
+ if (loadedArchiveHash_ == QString::fromStdString(board.sourceSha256) && sdkBoard_->currentProduct()) {
+     try {
+         stackup->setDrillSpans(sdkBoard_->currentProduct()->readDrillSpans(board.stepName));
+     } catch (const std::exception& error) {
+         stackup->setToolTip(QString::fromUtf8(error.what()));
+     }
+ }
+ auto updatePreview = [&] {
+     odbdesign::Stackup snapshot;
+     for (int row = 0; row < table->rowCount(); ++row) {
+         const auto& layer = board.layers[std::size_t(row)];
+         const bool dielectric = layer.type == BoardLayerType::Dielectric;
+         bool ok = false;
+         const double microns = table->item(row, 5)->text().toDouble(&ok);
+         const auto thickness = ok && std::isfinite(microns) && microns > 0
+             ? std::optional<double>{microns / 1000.0} : std::nullopt;
+         const auto index = snapshot.layers().size();
+         snapshot.insertLayer(index, layer.name, dielectric ? odbdesign::StackupLayerKind::Dielectric
+                                                           : odbdesign::StackupLayerKind::Copper, thickness);
+         snapshot.setLayerMaterial(index, table->item(row, 4)->text().toStdString());
+     }
+     stackup->setStackup(snapshot);
+ };
+ const auto copperKey = std::pair{QString::fromStdString(board.sourceSha256), board.stepName};
+ auto updateCopper = [&] {
+     QMap<QString, double> fractions;
+     const QSignalBlocker blocker(table);
+     const bool hasSource = sdkCopperKey_ == copperKey && sdkCopperWatcher_;
+     for (int row = 0; row < table->rowCount(); ++row) {
+         const auto& layer = board.layers[std::size_t(row)];
+         const auto name = QString::fromStdString(layer.name);
+         const auto result = hasSource ? sdkMeasurements_.constFind(name.toCaseFolded()) : sdkMeasurements_.cend();
+         QString boardArea = "—", copperArea = "—", rate = "—", diagnostic;
+         if (layer.type != BoardLayerType::Dielectric && hasSource) {
+             if (result != sdkMeasurements_.cend()) {
+                 diagnostic = result->diagnostic;
+                 if (result->hasAreas) {
+                     if (result->boardArea > 0) boardArea = QString::number(result->boardArea, 'f', 2);
+                     copperArea = QString::number(result->copperArea, 'f', 2);
+                     if (result->fraction) {
+                         fractions.insert(name, *result->fraction);
+                         rate = QString::number(*result->fraction * 100.0, 'f', 1) + " %";
+                     } else {
+                         rate = "Incomplet";
+                     }
+                 } else {
+                     rate = "Indisponible";
+                 }
+             } else {
+                 rate = sdkCopperWatcher_->isFinished() ? "Indisponible" : "Calcul…";
+             }
+         }
+         const std::array values{boardArea, copperArea, rate};
+         for (int column = 7; column <= 9; ++column) {
+             auto* item = table->item(row, column);
+             if (!item) {
+                 item = new QTableWidgetItem;
+                 item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+                 table->setItem(row, column, item);
+             }
+             item->setText(values[std::size_t(column - 7)]);
+             item->setToolTip(diagnostic);
+         }
+     }
+     stackup->setCopperFractions(fractions);
+ };
+ if (sdkCopperWatcher_) {
+     connect(sdkCopperWatcher_, &QFutureWatcher<CopperMeasurement>::resultReadyAt, &dialog,
+             [updateCopper](int) { updateCopper(); });
+     connect(sdkCopperWatcher_, &QFutureWatcher<CopperMeasurement>::finished, &dialog, updateCopper);
+ }
+ updateCopper();
+ auto*summary=new QLabel(&dialog);auto updateSummary=[&]{double total=0;int missing=0;for(int row=0;row<table->rowCount();++row){bool ok=false;const double microns=table->item(row,5)->text().toDouble(&ok);if(ok&&microns>0)total+=microns/1000.0;else ++missing;}summary->setText(QString("Épaisseur totale connue : %1 mm · %2 couche(s) incomplète(s)").arg(total,0,'f',3).arg(missing));updatePreview();};updateSummary();layout->addWidget(summary);
+ auto*tools=new QHBoxLayout;auto*resetRow=new QPushButton("Réinitialiser la ligne depuis l'ODB++",&dialog);auto*resetAll=new QPushButton("Réinitialiser toutes les corrections",&dialog);tools->addWidget(resetRow);tools->addWidget(resetAll);
+ auto* exportStackup = new QPushButton("Exporter la coupe…", &dialog);
+ exportStackup->setObjectName("odbExportStackupButton");
+ tools->addWidget(exportStackup);
+ connect(exportStackup, &QPushButton::clicked, &dialog, [&dialog, stackup] {
+     exportOdbView(dialog, "Exporter la coupe du stackup", "Stackup", *stackup);
+ });
+ tools->addStretch();layout->addLayout(tools);connect(lock,&QPushButton::toggled,&dialog,[&](bool checked){setEditable(checked);});connect(variant,&QComboBox::currentIndexChanged,&dialog,[&]{table->blockSignals(true);populate(true);table->blockSignals(false);setEditable(lock->isChecked());updateSummary();});connect(resetRow,&QPushButton::clicked,&dialog,[&]{const int row=table->currentRow();if(row<0)return;const auto imported=baseline(board.layers[std::size_t(row)],variant->currentData().toString());table->item(row,4)->setText(imported?QString::fromStdString(imported->material):QString{});table->item(row,5)->setText(imported&&imported->thicknessMm?QString::number(*imported->thicknessMm*1000.0,'g',8):QString{});table->item(row,10)->setText(imported?QStringLiteral("Valeur ODB++"):QStringLiteral("Information absente"));updateSummary();});connect(resetAll,&QPushButton::clicked,&dialog,[&]{table->blockSignals(true);populate(false);table->blockSignals(false);setEditable(lock->isChecked());updateSummary();});connect(table,&QTableWidget::itemChanged,&dialog,[&](QTableWidgetItem*item){if(item&&(item->column()==4||item->column()==5)){table->item(item->row(),10)->setText("Valeur manuelle");updateSummary();}});
  auto*buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);if(dialog.exec()!=QDialog::Accepted)return;
  std::vector<application::BoardLayerStackupEdit>edits;for(int row=0;row<table->rowCount();++row){const auto&layer=board.layers[std::size_t(row)];const auto imported=baseline(layer,variant->currentData().toString());const auto material=table->item(row,4)->text().toStdString();bool ok=false;const double thicknessMicrons=table->item(row,5)->text().toDouble(&ok);std::optional<std::string>manualMaterial;if((imported&&material!=imported->material)||(!imported&&!material.empty()))manualMaterial=material;std::optional<double>manualThickness;if(ok&&thicknessMicrons>0&&(!imported||!imported->thicknessMm||std::abs(thicknessMicrons/1000.0-*imported->thicknessMm)>1e-12))manualThickness=thicknessMicrons/1000.0;if(manualMaterial||manualThickness)edits.push_back({layer.name,manualMaterial,manualThickness});}
  const auto result=service_.updateBoardStackup(*activeBlock_,variant->currentData().toString().toStdString(),edits);if(!result.accepted){QMessageBox::warning(this,"Stackup",QString::fromStdString(result.diagnostics.front().message));return;}projectChanged_();refresh(activeBlock_);if(table->currentRow()>=0){const int index=layerSelector_->findData(table->item(table->currentRow(),1)->text());if(index>=0)activateLayer(index);}

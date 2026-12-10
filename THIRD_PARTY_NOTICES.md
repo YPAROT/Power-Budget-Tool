@@ -22,9 +22,9 @@ copyright notices, GCC Runtime Library Exception, and MinGW-w64 runtime notices
 available with the toolchain used to create the package. Microsoft redistributable
 components remain governed by the applicable Microsoft software licence terms.
 
-## Clipper2
+## ODBDesign
 
-The ODB++ copper polygon engine embeds Clipper2 by Angus Johnson, obtained from
-<https://github.com/AngusJohnson/Clipper2>. Clipper2 is distributed under the
-Boost Software License 1.0. Its copyright headers are retained in the vendored
-sources and the complete licence text is installed as `licenses/BSL-1.0.txt`.
+Power Budget Tool uses the ODBDesign SDK for board rendering and copper
+geometry. ODBDesign includes Clipper2 by Angus Johnson under the Boost Software
+License 1.0. The SDK notices and Clipper2 licence are installed under
+`licenses/ODBDesign`.

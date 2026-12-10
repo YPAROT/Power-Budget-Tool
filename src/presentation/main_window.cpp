@@ -14,7 +14,7 @@
 #include "presentation/ui_state.h"
 
 #include "domain/display_labels.h"
-#include "persistence/json_project_store.h"
+#include "persistence/project_bundle.h"
 #include "persistence/odb_importer.h"
 
 #include <QCheckBox>
@@ -30,6 +30,8 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFutureWatcher>
+#include <QSaveFile>
+#include <utility>
 #include <QGraphicsItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsRectItem>
@@ -80,8 +82,8 @@ QString firstDiagnostic(const OperationResult &result) {
 
 QString projectNameFromFile(const QString &path) {
   QString name = QFileInfo(path).fileName();
-  if (name.endsWith(".pbt.json", Qt::CaseInsensitive))
-    name.chop(QStringLiteral(".pbt.json").size());
+  if (name.endsWith(".pbt", Qt::CaseInsensitive))
+    name.chop(QStringLiteral(".pbt").size());
   else
     name = QFileInfo(path).completeBaseName();
   return name.trimmed().isEmpty() ? QStringLiteral("Projet") : name.trimmed();
@@ -596,6 +598,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   clearInspector();
   refreshScene();
   autosaveTimer_ = new QTimer(this);
+  autosaveTimer_->setObjectName("projectAutosaveTimer");
   autosaveTimer_->setInterval(30000);
   connect(autosaveTimer_, &QTimer::timeout, this, [this] { autosave(); });
   autosaveTimer_->start();
@@ -1092,7 +1095,7 @@ void MainWindow::refreshScene() {
 
 void MainWindow::startRecalculation() {
   const auto generation = calculationGeneration_;
-  const auto project = service_.project();
+  auto project = makeCalculationSnapshot(service_.project());
   const auto mode = activeMode_;
   const auto profile = activeProfile_;
   auto *watcher = new QFutureWatcher<CalculationBundle>(this);
@@ -1104,7 +1107,7 @@ void MainWindow::startRecalculation() {
               return;
             renderScene(std::move(result));
           });
-  watcher->setFuture(QtConcurrent::run([project, mode, profile] {
+  watcher->setFuture(QtConcurrent::run([project = std::move(project), mode, profile] {
     Calculator calculator;
     return CalculationBundle{calculator.calculate(project, mode, profile)};
   }));
@@ -2596,6 +2599,12 @@ void MainWindow::importOdbForSelectedBlock(){
                            "Le bloc cible n'existe plus. La carte n'a pas été attachée.");
       return;
     }
+    const auto archiveHash=QString::fromStdString(imported.board->sourceSha256);
+    QString archiveError;
+    if (!projectArchives_->store(archiveHash, imported.archiveBytes, &archiveError)) {
+      QMessageBox::warning(this, "Import ODB++", archiveError);
+      return;
+    }
     const auto componentCount=imported.board->components.size();
     const auto layerCount=imported.board->layers.size();
     const auto result=service_.replaceBlockBoard(id,std::move(*imported.board));
@@ -2669,7 +2678,7 @@ void MainWindow::removeOdbFromSelectedBlock(){
   if(boardViewWindow_&&!boardViewWindow_->activeBlock())boardViewWindow_->hide();
 }
 
-void MainWindow::openBoardView(std::optional<BlockId>preferred){if(!preferred){if(inspectedBlock_)preferred=inspectedBlock_;else if(blockTree_&&blockTree_->currentItem()){const auto value=blockTree_->currentItem()->data(0,Qt::UserRole).toString();if(!value.isEmpty())preferred=BlockId{value.toStdString()};}}if(!boardViewWindow_)boardViewWindow_=new BoardViewWindow(service_,[this](BlockId block,std::string reference){beginBoardAssociation(block,std::move(reference));},[this]{notifyProjectChanged();},this);boardViewWindow_->refresh(preferred);if(!boardViewWindow_->activeBlock()){QMessageBox::information(this,"ODB++","Aucun bloc ne possède de carte ODB++.");return;}boardViewWindow_->show();boardViewWindow_->raise();boardViewWindow_->activateWindow();}
+void MainWindow::openBoardView(std::optional<BlockId>preferred){if(!preferred){if(inspectedBlock_)preferred=inspectedBlock_;else if(blockTree_&&blockTree_->currentItem()){const auto value=blockTree_->currentItem()->data(0,Qt::UserRole).toString();if(!value.isEmpty())preferred=BlockId{value.toStdString()};}}if(!boardViewWindow_)boardViewWindow_=new BoardViewWindow(service_,[this](BlockId block,std::string reference){beginBoardAssociation(block,std::move(reference));},[this]{notifyProjectChanged();},this,projectArchives_);boardViewWindow_->refresh(preferred);if(!boardViewWindow_->activeBlock()){QMessageBox::information(this,"ODB++","Aucun bloc ne possède de carte ODB++.");return;}boardViewWindow_->show();boardViewWindow_->raise();boardViewWindow_->activateWindow();}
 
 void MainWindow::beginBoardAssociation(BlockId block,std::string reference){associationBlock_=block;associationReference_=std::move(reference);associationCandidate_.reset();associationLabel_->setText(QString("Association de %1 — sélectionnez un composant, un conteneur ou un bloc enfant, puis validez.").arg(QString::fromStdString(associationReference_)));associationValidateButton_->setEnabled(false);associationBanner_->show();openBlockView(block);raise();activateWindow();}
 
@@ -2732,7 +2741,7 @@ void MainWindow::rebuildRecentFilesMenu() {
   QStringList existing;
   for (const auto &file : files) {
     const QString normalized = QFileInfo(file).absoluteFilePath();
-    if (QFileInfo::exists(normalized) && !existing.contains(normalized))
+    if (normalized.endsWith(".pbt", Qt::CaseInsensitive) && QFileInfo::exists(normalized) && !existing.contains(normalized))
       existing.push_back(normalized);
     if (existing.size() == 10)
       break;
@@ -2782,7 +2791,7 @@ bool MainWindow::confirmProjectReplacement() {
     return !service_.isModified();
   }
   if (!currentFile_.isEmpty())
-    persistence::JsonProjectStore::discardAutosave(currentFile_);
+    discardAutosave(currentFile_);
   return true;
 }
 
@@ -2790,8 +2799,10 @@ void MainWindow::newProject() {
   if (!confirmProjectReplacement())
     return;
 
+  ++projectLoadGeneration_;
   domain::Project project;
   project.name = "Nouveau projet";
+  if (boardViewWindow_) boardViewWindow_->close();
   service_.replaceProject(std::move(project), false);
   currentFile_.clear();
   lastAutosaveSerial_ = service_.changeSerial();
@@ -2816,26 +2827,33 @@ void MainWindow::newProject() {
 }
 
 void MainWindow::save() {
-  if (currentFile_.isEmpty()) {
-    currentFile_ = QFileDialog::getSaveFileName(this, "Sauvegarder", {},
-                                                "Power Budget (*.pbt.json)");
+  auto path = currentFile_;
+  if (path.isEmpty()) {
+    QFileDialog dialog(this, "Sauvegarder");
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilter("Power Budget (*.pbt)");
+    dialog.setDefaultSuffix("pbt");
+    if (dialog.exec() != QDialog::Accepted) return;
+    path = dialog.selectedFiles().value(0);
+    if (!path.endsWith(".pbt", Qt::CaseInsensitive)) {
+      QMessageBox::warning(this, "Sauvegarde", "Choisissez un nom de fichier avec l’extension .pbt.");
+      return;
+    }
   }
-  if (currentFile_.isEmpty())
-    return;
   if (isDefaultProjectName(service_.project().name)) {
-    const auto name = projectNameFromFile(currentFile_).toStdString();
+    const auto name = projectNameFromFile(path).toStdString();
     service_.mutate([&](Project &project) {
       project.name = name;
       return OperationResult{};
     });
   }
   QString error;
-  if (!persistence::JsonProjectStore::save(service_.project(), currentFile_,
-                                           &error)) {
+  if (!persistence::ProjectBundle::save(service_.project(), *projectArchives_, path, &error)) {
     QMessageBox::critical(this, "Sauvegarde", error);
     return;
   }
-  persistence::JsonProjectStore::discardAutosave(currentFile_);
+  currentFile_ = path;
+  discardAutosave(currentFile_);
   service_.markSaved();
   lastAutosaveSerial_ = service_.changeSerial();
   rememberRecentFile(currentFile_);
@@ -2847,7 +2865,7 @@ void MainWindow::save() {
 void MainWindow::open() {
   autosave();
   const auto file = QFileDialog::getOpenFileName(this, "Ouvrir", {},
-                                                 "Power Budget (*.pbt.json)");
+                                                 "Power Budget (*.pbt)");
   if (file.isEmpty())
     return;
   loadProjectFile(file, true);
@@ -2935,20 +2953,67 @@ void MainWindow::autosave() {
   if (currentFile_.isEmpty() || !service_.isModified() ||
       lastAutosaveSerial_ == service_.changeSerial())
     return;
-  QString error;
-  if (persistence::JsonProjectStore::saveAutosave(service_.project(),
-                                                  currentFile_, &error)) {
-    lastAutosaveSerial_ = service_.changeSerial();
-    statusBar()->showMessage("Sauvegarde automatique effectuée", 2000);
-  } else
-    statusBar()->showMessage("Échec de la sauvegarde automatique : " + error,
-                             5000);
+  const auto path = QFileInfo(currentFile_).absoluteFilePath();
+  const auto serial = service_.changeSerial();
+  if (const auto previous = autosaveJobs_.value(path)) {
+    if (previous->serial == serial) return;
+    const std::lock_guard lock(previous->commitMutex);
+    previous->canceled = true;
+  }
+
+  auto job = std::make_shared<AutosaveJob>();
+  job->serial = serial;
+  auto* watcher = new QFutureWatcher<QString>(this);
+  watcher->setObjectName("projectAutosaveWatcher");
+  job->watcher = watcher;
+  autosaveJobs_.insert(path, job);
+  connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, job, path] {
+    const auto error = watcher->result();
+    watcher->deleteLater();
+    if (autosaveJobs_.value(path) != job) return;
+    autosaveJobs_.remove(path);
+    if (QFileInfo(currentFile_).absoluteFilePath() == path) {
+      if (error.isEmpty()) {
+        lastAutosaveSerial_ = job->serial;
+        statusBar()->showMessage("Sauvegarde automatique effectuée", 2000);
+      } else {
+        closingAfterAutosave_ = false;
+        statusBar()->showMessage("Échec de la sauvegarde automatique : " + error, 5000);
+      }
+    }
+    if (closingAfterAutosave_ && autosaveJobs_.isEmpty()) close();
+  });
+  watcher->setFuture(QtConcurrent::run(
+      [project = service_.project(), archives = projectArchives_, path, job] {
+    QString error;
+    if (!persistence::ProjectBundle::save(project, *archives,
+            persistence::ProjectBundle::autosavePath(path), &error, [job](QSaveFile& file) {
+              const std::lock_guard lock(job->commitMutex);
+              return !job->canceled && file.commit();
+            }) && error.isEmpty())
+      error = "Le fichier de récupération n’a pas pu être publié.";
+    return error;
+  }));
+}
+
+void MainWindow::discardAutosave(const QString &path) {
+  if (const auto job = autosaveJobs_.take(QFileInfo(path).absoluteFilePath())) {
+    const std::lock_guard lock(job->commitMutex);
+    job->canceled = true;
+  }
+  persistence::ProjectBundle::discardAutosave(path);
 }
 
 bool MainWindow::loadProjectFile(const QString &file, bool offerRecovery) {
+  if (const auto pending = autosaveJobs_.value(QFileInfo(file).absoluteFilePath())) {
+    connect(pending->watcher, &QFutureWatcher<QString>::finished, this,
+            [this, file, offerRecovery] { loadProjectFile(file, offerRecovery); },
+            Qt::SingleShotConnection);
+    return false;
+  }
   QString path = file;
   bool recovered = false;
-  if (offerRecovery && persistence::JsonProjectStore::hasAutosave(file)) {
+  if (offerRecovery && persistence::ProjectBundle::hasAutosave(file)) {
     const auto choice = QMessageBox::question(
         this, "Récupération disponible",
         "Une sauvegarde automatique plus récente ou non validée existe. "
@@ -2958,19 +3023,49 @@ bool MainWindow::loadProjectFile(const QString &file, bool offerRecovery) {
     if (choice == QMessageBox::Cancel)
       return false;
     if (choice == QMessageBox::Yes) {
-      path = persistence::JsonProjectStore::autosavePath(file);
+      path = persistence::ProjectBundle::autosavePath(file);
       recovered = true;
     } else
-      persistence::JsonProjectStore::discardAutosave(file);
+      discardAutosave(file);
   }
-  auto result = persistence::JsonProjectStore::load(path);
+  const auto generation = ++projectLoadGeneration_;
+  const auto serial = service_.changeSerial();
+  auto archives = std::make_shared<persistence::ProjectArchives>();
+  auto* watcher = new QFutureWatcher<persistence::LoadResult>(this);
+  statusBar()->showMessage("Ouverture du projet…");
+  connect(watcher, &QFutureWatcher<persistence::LoadResult>::finished, this,
+          [this, watcher, generation, serial, file, recovered, archives] {
+    auto result = watcher->future().takeResult();
+    watcher->deleteLater();
+    if (generation != projectLoadGeneration_) return;
+    if (serial != service_.changeSerial()) {
+      statusBar()->showMessage("Ouverture annulée : le projet courant a été modifié.", 5000);
+      return;
+    }
+    finishProjectLoad(file, recovered, std::move(result), archives);
+  });
+  watcher->setFuture(QtConcurrent::run([path, archives] {
+    return persistence::ProjectBundle::load(path, *archives);
+  }));
+  return true;
+}
+
+void MainWindow::finishProjectLoad(const QString& file, bool recovered,
+                                   persistence::LoadResult result,
+                                   std::shared_ptr<persistence::ProjectArchives> archives) {
+  statusBar()->clearMessage();
   if (!result.project) {
     QMessageBox::critical(this, recovered ? "Récupération" : "Ouverture",
                           result.error);
-    return false;
+    return;
   }
   if (isDefaultProjectName(result.project->name))
     result.project->name = projectNameFromFile(file).toStdString();
+  if (boardViewWindow_) {
+    boardViewWindow_->close();
+    delete std::exchange(boardViewWindow_, nullptr);
+  }
+  projectArchives_ = std::move(archives);
   service_.replaceProject(std::move(*result.project), recovered);
   currentFile_ = file;
   lastAutosaveSerial_ = recovered ? 0 : service_.changeSerial();
@@ -2991,7 +3086,6 @@ bool MainWindow::loadProjectFile(const QString &file, bool offerRecovery) {
   if (recovered)
     statusBar()->showMessage(
         "Sauvegarde automatique récupérée — sauvegardez pour la valider", 8000);
-  return true;
 }
 
 void MainWindow::recoverAutosaveAtStartup() {
@@ -2999,12 +3093,19 @@ void MainWindow::recoverAutosaveAtStartup() {
   QString file = settings.value("recentProject").toString();
   if (file.isEmpty())
     file = settings.value("recentProjects").toStringList().value(0);
-  if (!file.isEmpty() && persistence::JsonProjectStore::hasAutosave(file))
+  if (!file.isEmpty() && persistence::ProjectBundle::hasAutosave(file))
     loadProjectFile(file, true);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
   autosave();
+  if (!autosaveJobs_.isEmpty()) {
+    closingAfterAutosave_ = true;
+    event->ignore();
+    return;
+  }
+  closingAfterAutosave_ = false;
+  ++projectLoadGeneration_;
   saveUiState();
   QMainWindow::closeEvent(event);
 }

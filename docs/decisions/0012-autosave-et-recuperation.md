@@ -12,7 +12,9 @@ La couche application expose un état modifié et un numéro de changement. Tout
 
 La fenêtre principale vérifie toutes les 30 secondes si un projet modifié possède un chemin et si sa révision diffère de la dernière révision autosauvegardée. Elle écrit alors le fichier distinct par remplacement atomique. Elle effectue également cette vérification avant une ouverture et à la fermeture.
 
-Le dernier projet ouvert est mémorisé dans les paramètres de l'application. Au démarrage et lors d'une ouverture, la présence de son autosave déclenche une proposition explicite de récupération. Une sauvegarde normale réussie supprime l'autosave.
+L’interface capture la révision du projet et confie la sérialisation et l’écriture à un thread de travail. Une sauvegarde normale réussie ou un abandon invalide les écritures automatiques en cours pour ce fichier avant de supprimer l’autosave. La fermeture attend la publication en laissant la boucle d’événements tourner.
+
+Le dernier projet ouvert est mémorisé dans les paramètres de l'application. Au démarrage et lors d'une ouverture, la présence de son autosave déclenche une proposition explicite de récupération.
 
 ## Conséquences
 

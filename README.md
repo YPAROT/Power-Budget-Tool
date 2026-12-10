@@ -35,6 +35,12 @@ La V1 reste une référence pour comprendre le besoin. Son architecture et son f
 
 Le modèle doit rester extensible sans imposer de dépendance de l'interface graphique au type concret de chaque composant.
 
+## SDK ODBDesign
+
+Les vues physique et dissipative ainsi que l’aperçu du stackup utilisent le SDK ODBDesign 0.2.3 pour Windows, Qt 6.10.1 et MinGW-w64 13.1. Le chemin CMake par défaut est le dossier `../ODBDesign/.build/ODBDesign-0.2.3-Qt6.10.1-MinGW64`. Le paramètre `PBT_ODBSDK_PREFIX` permet d’indiquer un autre emplacement du même SDK.
+
+Le fichier projet `.pbt` embarque le JSON du projet et les archives ODB++ d’origine. À la réouverture, PowerBudgetTool vérifie ces archives et les met à disposition de la vue ODBDesign. Un projet peut être déplacé ou partagé avec ce seul fichier.
+
 ## Architecture
 
 La V2 utilisera C++20, Qt 6 et CMake. Les dépendances vont de l'extérieur vers le domaine :
@@ -97,7 +103,7 @@ Les conteneurs regroupent explicitement des composants et peuvent former une hi�
 
 Un composant sélectionné peut être supprimé avec l'action « Supprimer ». La commande retire atomiquement ses ports, ses connexions, les rails devenus vides, ses états dans les modes, son appartenance aux conteneurs, ses seuils d'analyse et ses données graphiques. L'ensemble peut être annulé ou rétabli en une seule opération.
 
-La sauvegarde `.pbt.json` version 4.6 conserve séparément les rails, leurs labels automatiques ou manuels, les connexions identifiées, leur disposition graphique, les composants et leurs lois, les modes, les scénarios et leurs blocs répétés, les profils d'analyse, les réglages des courbes et les résultats détaillés des instantanés. La fenêtre d'analyse expose aussi les connexions complètes sous un libellé lisible `rail — producteur → consommateur` et exporte les séries visibles dans un classeur `.xlsx` généré directement au format OOXML, sans bibliothèque tierce. Les formats de développement antérieurs à la version majeure 4 ne sont pas compatibles.
+La sauvegarde `.pbt` conserve séparément les rails, leurs labels automatiques ou manuels, les connexions identifiées, leur disposition graphique, les composants et leurs lois, les modes, les scénarios et leurs blocs répétés, les profils d'analyse, les réglages des courbes et les résultats détaillés des instantanés. La fenêtre d'analyse expose aussi les connexions complètes sous un libellé lisible `rail — producteur → consommateur` et exporte les séries visibles dans un classeur `.xlsx` généré directement au format OOXML, sans bibliothèque tierce. Cette version ouvre les fichiers .pbt autonomes.
 
 Après une première sauvegarde normale, un projet modifié est également autosauvegardé toutes les 30 secondes dans un fichier distinct. L'application propose sa récupération au prochain démarrage ou à la prochaine ouverture. Le fichier principal n'est remplacé qu'après une sauvegarde normale réussie, qui supprime alors l'autosave.
 
