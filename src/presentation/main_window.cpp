@@ -2813,7 +2813,29 @@ void MainWindow::removeOdbFromSelectedBlock(){
   if(boardViewWindow_&&!boardViewWindow_->activeBlock())boardViewWindow_->hide();
 }
 
-void MainWindow::openBoardView(std::optional<BlockId>preferred){if(!preferred){if(inspectedBlock_)preferred=inspectedBlock_;else if(blockTree_&&blockTree_->currentItem()){const auto value=blockTree_->currentItem()->data(0,Qt::UserRole).toString();if(!value.isEmpty())preferred=BlockId{value.toStdString()};}}if(!boardViewWindow_)boardViewWindow_=new BoardViewWindow(service_,[this](BlockId block,std::string reference){beginBoardAssociation(block,std::move(reference));},[this]{notifyProjectChanged();},this,projectArchives_);boardViewWindow_->refresh(preferred);if(!boardViewWindow_->activeBlock()){QMessageBox::information(this,"ODB++","Aucun bloc ne possède de carte ODB++.");return;}boardViewWindow_->show();boardViewWindow_->raise();boardViewWindow_->activateWindow();}
+void MainWindow::openBoardView(std::optional<BlockId> preferred) {
+  if (!preferred) {
+    preferred = inspectedBlock_;
+    if (!preferred && blockTree_ && blockTree_->currentItem()) {
+      const auto value = blockTree_->currentItem()->data(0, Qt::UserRole).toString();
+      if (!value.isEmpty()) preferred = BlockId{value.toStdString()};
+    }
+  }
+  if (!boardViewWindow_)
+    boardViewWindow_ = new BoardViewWindow(
+        service_, [this](BlockId block, std::string reference) { beginBoardAssociation(block, std::move(reference)); },
+        [this] { notifyProjectChanged(); }, this, projectArchives_);
+  boardViewWindow_->refresh(preferred);
+  if (!boardViewWindow_->activeBlock()) {
+    QMessageBox::information(this, "ODB++", "Aucun bloc ne possède de carte ODB++.");
+    return;
+  }
+  boardViewWindow_->show();
+  boardViewWindow_->raise();
+  boardViewWindow_->activateWindow();
+  // Fit once the window and its splitter have their visible dimensions.
+  QTimer::singleShot(0, boardViewWindow_, &BoardViewWindow::fitBoard);
+}
 
 void MainWindow::beginBoardAssociation(BlockId block,std::string reference){associationBlock_=block;associationReference_=std::move(reference);associationCandidate_.reset();associationLabel_->setText(QString("Association de %1 — sélectionnez un composant, un conteneur ou un bloc enfant, puis validez.").arg(QString::fromStdString(associationReference_)));associationValidateButton_->setEnabled(false);associationBanner_->show();openBlockView(block);raise();activateWindow();}
 

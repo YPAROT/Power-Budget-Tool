@@ -25,6 +25,7 @@ public:
                     std::shared_ptr<const persistence::ProjectArchives> archives = {});
     void refresh(std::optional<domain::BlockId> preferred=std::nullopt,const QString&reference={});
     void openConfiguration();
+    void fitBoard();
     std::optional<domain::BlockId> activeBlock()const{return activeBlock_;}
 protected:void closeEvent(QCloseEvent*)override;void resizeEvent(QResizeEvent*)override;
 private:

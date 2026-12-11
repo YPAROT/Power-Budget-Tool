@@ -308,6 +308,11 @@ void BoardViewWindow::closeEvent(QCloseEvent*event){
     drillDiameter_->setValue(0.0);
     QSettings settings;settings.setValue("odbBoardView/geometry",saveGeometry());settings.setValue("odbBoardView/splitter",splitter_->saveState());QMainWindow::closeEvent(event);}
 void BoardViewWindow::resizeEvent(QResizeEvent*event){QMainWindow::resizeEvent(event);positionThermalLegend();}
+
+void BoardViewWindow::fitBoard() {
+    if (sdkBoard_->isVisible() && boardViews_->currentWidget() == sdkBoard_)
+        sdkBoard_->fitBoard();
+}
 void BoardViewWindow::positionThermalLegend(){if(!thermalLegend_)return;thermalLegend_->move(std::max(8,boardViews_->width()-thermalLegend_->width()-12),12);thermalLegend_->raise();}
 void BoardViewWindow::rebuildAnalysisSelector(){const auto previous=thermalMode_?QString::fromStdString(thermalMode_->value()):QString{};analysisSelector_->blockSignals(true);analysisSelector_->clear();analysisSelector_->addItem("Nominal",QString{});for(const auto&[id,mode]:service_.project().modes)analysisSelector_->addItem(QString::fromStdString(mode.name),QString::fromStdString(id.value()));int index=analysisSelector_->findData(previous);if(index<0)index=0;analysisSelector_->setCurrentIndex(index);analysisSelector_->blockSignals(false);const auto value=analysisSelector_->currentData().toString();thermalMode_=value.isEmpty()?std::nullopt:std::optional<ModeId>{ModeId{value.toStdString()}};}
 const BoardLayer* BoardViewWindow::activeLayer()const{if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_)||!service_.project().blocks.at(*activeBlock_).board)return nullptr;const auto&layers=service_.project().blocks.at(*activeBlock_).board->layers;const auto found=std::ranges::find_if(layers,[this](const auto&layer){return layer.name==activeLayerName_;});return found==layers.end()?nullptr:&*found;}
