@@ -3,6 +3,7 @@
 // Developed with generative AI assistance; see NOTICE.md.
 
 #include "presentation/power_analysis_window.h"
+#include <set>
 #include "domain/display_labels.h"
 #include "persistence/xlsx_exporter.h"
 #include "presentation/navigable_graphics_view.h"
@@ -142,7 +143,8 @@ QIcon colorIcon(RgbColor color) {
 } // namespace
 
 PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
-                                         QWidget *parent)
+                                         QWidget *parent,
+                                         std::function<void(std::string)> revealInSchematic)
     : QMainWindow(parent), service_(service) {
   setWindowFlag(Qt::Window, true);
   setObjectName("powerAnalysisWindow");
@@ -183,12 +185,16 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   expandButton->setObjectName("analysisExpandAllButton");
   auto *collapseButton = new QPushButton("Tout replier", choicesPanel);
   collapseButton->setObjectName("analysisCollapseAllButton");
-  auto *revealButton = new QPushButton("Révéler", choicesPanel);
+  auto *revealButton = new QPushButton("Développer jusqu’à la sélection", choicesPanel);
   revealButton->setObjectName("analysisRevealButton");
+  auto *schematicButton = new QPushButton("Révéler dans le schéma", choicesPanel);
+  schematicButton->setObjectName("analysisRevealInSchematicButton");
+  schematicButton->setEnabled(false);
   treeTools->addWidget(entitySearch_, 1);
   treeTools->addWidget(expandButton);
   treeTools->addWidget(collapseButton);
   treeTools->addWidget(revealButton);
+  treeTools->addWidget(schematicButton);
   choices->addLayout(treeTools);
   auto *entityFilters = new QHBoxLayout;
   showComponents_ = new QCheckBox("Composants", choicesPanel);
@@ -251,6 +257,16 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   splitter_->setSizes({330, 900});
   root->addWidget(splitter_, 1);
   violations_ = new QLabel(this);
+  violations_->setObjectName("analysisIssues");
+  violations_->setTextFormat(Qt::RichText);
+  violations_->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+  canRevealInSchematic_ = bool(revealInSchematic);
+  connect(violations_, &QLabel::linkActivated, this, [this, revealInSchematic](const QString& link) {
+    bool ok = false;
+    const auto index = link.toULongLong(&ok);
+    if (revealInSchematic && ok && index < issueTargets_.size())
+      revealInSchematic(issueTargets_[index]);
+  });
   violations_->setWordWrap(true);
   root->addWidget(violations_);
   trends_ = new QLabel(this);
@@ -331,6 +347,22 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   });
   connect(revealButton, &QPushButton::clicked, this,
           [this] { revealCurrentEntity(); });
+  const auto selectedComponent = [this]() -> std::optional<ComponentId> {
+    const auto item = itemKeys_.find(entityTree_->currentItem());
+    if (item == itemKeys_.end()) return std::nullopt;
+    const auto& key = item->second;
+    if (key.entity != PowerSeriesEntity::Component && key.entity != PowerSeriesEntity::Source)
+      return std::nullopt;
+    return ComponentId{key.entityId};
+  };
+  connect(entityTree_, &QTreeWidget::currentItemChanged, this,
+          [schematicButton, selectedComponent, available = bool(revealInSchematic)] {
+    schematicButton->setEnabled(available && selectedComponent().has_value());
+  });
+  connect(schematicButton, &QPushButton::clicked, this,
+          [selectedComponent, reveal = std::move(revealInSchematic)] {
+    if (const auto id = selectedComponent(); id && reveal) reveal(id->value());
+  });
   connect(inputMeasure_, &QCheckBox::toggled, this,
           [this](bool v) { changeMeasure(PowerSeriesMetric::Input, v); });
   connect(outputMeasure_, &QCheckBox::toggled, this,
@@ -786,6 +818,7 @@ void PowerAnalysisWindow::rebuildChart() {
   chartScene_->clear();
   legend_->clear();
   violations_->clear();
+  issueTargets_.clear();
   if (!scenario_) {
     addFixedText(chartScene_, "Aucun scénario", {10, 10});
     return;
@@ -899,22 +932,56 @@ void PowerAnalysisWindow::rebuildChart() {
       legendItem->setToolTip(
           QStringLiteral("Limite : %1 W").arg(*limit, 0, 'g', 8));
   }
-  QStringList warnings;
+  const auto& project = service_.project();
+  const auto hasSchematicTarget = [&](const std::string& id) {
+    if (id.empty() || !canRevealInSchematic_) return false;
+    if (project.schematic.components().contains(ComponentId{id}) ||
+        project.schematic.containers().contains(ContainerId{id}) ||
+        project.blocks.contains(BlockId{id}) || project.schematic.nets().contains(RailId{id}))
+      return true;
+    for (const auto& [blockId, block] : project.blocks)
+      if (std::ranges::any_of(block.ports, [&](const auto& port) { return port.id.value() == id; }))
+        return true;
+    for (const auto& [railId, rail] : project.schematic.nets())
+      if (std::ranges::any_of(rail.connections, [&](const auto& edge) { return edge.id.value() == id; }))
+        return true;
+    return false;
+  };
+  const auto addIssue = [&](QStringList& list, const QString& text, const std::string& id) {
+    list << text.toHtmlEscaped();
+    if (!hasSchematicTarget(id)) return;
+    list.back() = QString("<a href=\"%1\">%2</a>").arg(issueTargets_.size()).arg(list.back());
+    issueTargets_.push_back(id);
+  };
+  QStringList diagnostics, warnings;
+  std::set<std::pair<QString, std::string>> seenDiagnostics, seenWarnings;
+  for (const auto& segment : found->segments)
+    for (const auto& diagnostic : segment.analysis.diagnostics) {
+      auto message = QString::fromStdString(diagnostic.message);
+      if (const auto component = project.schematic.components().find(ComponentId{diagnostic.entityId});
+          component != project.schematic.components().end())
+        message = QString::fromStdString(component->second.name) + " — " + message;
+      if (seenDiagnostics.emplace(message, diagnostic.entityId).second)
+        addIssue(diagnostics, message, diagnostic.entityId);
+    }
   for (const auto &segment : found->segments)
     for (const auto &violation : segment.analysis.limitViolations) {
       const auto entity = QString::fromStdString(entityDisplayName(
           service_.project(), violation.entity, violation.entityId));
       const auto unit = limitUnit(violation.metric);
-      warnings << QString("%1 — %2 : %3 %4 > %5 %4")
+      const auto message = QString("%1 — %2 : %3 %4 > %5 %4")
                       .arg(entity, limitMetricName(violation.metric))
                       .arg(violation.actual, 0, 'g', 8)
                       .arg(unit)
                       .arg(violation.limit, 0, 'g', 8);
+      if (seenWarnings.emplace(message, violation.entityId).second)
+        addIssue(warnings, message, violation.entityId);
     }
-  warnings.removeDuplicates();
-  violations_->setText(warnings.isEmpty()
+  const auto thresholds = warnings.isEmpty()
                            ? "Aucun dépassement de seuil."
-                           : "Dépassements :\n• " + warnings.join("\n• "));
+                           : "Dépassements<br>• " + warnings.join("<br>• ");
+  violations_->setText(diagnostics.isEmpty() ? thresholds
+      : "Diagnostics<br>• " + diagnostics.join("<br>• ") + "<br>" + thresholds);
   if (fitOnNextChart_) {
     fitOnNextChart_ = false;
     chartView_->fitContent();

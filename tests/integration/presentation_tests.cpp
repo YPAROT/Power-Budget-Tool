@@ -74,6 +74,7 @@ private slots:
   void containerEditorLivesInPropertiesInspector();
   void analysisTreeUsesCompactResizableColorColumn();
   void analysisTreeMirrorsBlocksContainersAndSearches();
+  void analysisRevealsComponentInNestedBlock();
   void analysisTreeDeduplicatesRailsAcrossBlockPorts();
   void auxiliaryWindowsAreUniqueAndIndependent();
   void graphicsViewsUseTheExpectedZoomAxes();
@@ -90,7 +91,205 @@ private slots:
   void helpMenuOpensSearchableContextualManual();
   void odbDesignSynchronizesBoardAndTable();
   void odbDesignSynchronizesGenericPlacementsAfterReload();
+  void duplicatedNestedBoardRemainsIndependentAfterReload();
+  void duplicatedBlockRetainsPublishedRailAfterDeletion_data();
+  void duplicatedBlockRetainsPublishedRailAfterDeletion();
 };
+
+void PresentationTests::duplicatedBlockRetainsPublishedRailAfterDeletion_data() {
+  QTest::addColumn<bool>("deleteComponent");
+  QTest::newRow("composant interne") << true;
+  QTest::newRow("dernière liaison interne") << false;
+}
+
+void PresentationTests::duplicatedBlockRetainsPublishedRailAfterDeletion() {
+  using namespace pbt::persistence;
+  QFETCH(bool, deleteComponent);
+  ProjectService service;
+  const HierarchicalBlock original{newId<BlockTag>(), "Carte"};
+  QVERIFY(service.createBlock(original).accepted);
+  const auto source = makeSource("Source locale", {5});
+  const auto load = makeLoad("Charge externe", {2});
+  QVERIFY(service.addComponent(source, {0, 0}, original.id).accepted);
+  QVERIFY(service.addComponent(load, {100, 0}).accepted);
+  QVERIFY(service.dropConnection(*source.output, std::nullopt, {100, 0}).accepted);
+  const auto originalRail = service.project().schematic.nets().begin()->first;
+  QVERIFY(service.addBlockPort(original.id, originalRail, PortDirection::Output, "VOUT").accepted);
+
+  BlockId copy;
+  QVERIFY(service.duplicateBlock(original.id, &copy).accepted);
+  const auto& copiedBlock = service.project().blocks.at(copy);
+  const auto copiedSource = copiedBlock.components.front();
+  const auto copiedPort = copiedBlock.ports.front();
+  QVERIFY(copiedPort.internalRail != originalRail);
+  const auto& connections = service.project().schematic.nets().at(copiedPort.internalRail).connections;
+  QCOMPARE(connections.size(), size_t(1));
+  const auto copiedConnection = connections.front().id;
+  QVERIFY(service.connectToBlockPort(copy, copiedPort.id, *load.input).accepted);
+  QCOMPARE(service.analyze().totalSourcePower.value, 2.);
+  const auto deletion = deleteComponent ? service.deleteComponent(copiedSource)
+                                       : service.deleteConnection(copiedConnection);
+  QVERIFY(deletion.accepted);
+
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  ProjectArchives archives;
+  QString error;
+  const auto path = directory.filePath("port-apres-suppression.pbt");
+  QVERIFY2(ProjectBundle::save(service.project(), archives, path, &error), qPrintable(error));
+  ProjectArchives reopenedArchives;
+  auto reopened = ProjectBundle::load(path, reopenedArchives);
+  QVERIFY2(reopened.project, qPrintable(reopened.error));
+  const auto& project = *reopened.project;
+  const auto& rails = project.schematic.nets();
+  const auto& block = project.blocks.at(copy);
+  QCOMPARE(block.ports.size(), size_t(1));
+  QCOMPARE(block.ports.front().id, copiedPort.id);
+  QCOMPARE(block.ports.front().internalRail, copiedPort.internalRail);
+  QCOMPARE(project.presentation.blockPorts.at(copiedPort.id).position.x, 100.);
+  QCOMPARE(project.presentation.blockPorts.at(copiedPort.id).position.y, 0.);
+  QVERIFY(rails.contains(copiedPort.internalRail));
+  QCOMPARE(rails.at(copiedPort.internalRail).scope, std::optional<BlockId>{copy});
+  QVERIFY(rails.at(copiedPort.internalRail).connections.empty());
+  QCOMPARE(rails.at(originalRail).connections.size(), size_t(1));
+  QVERIFY(std::ranges::any_of(rails, [&](const auto& entry) {
+    return !entry.second.scope && std::ranges::any_of(entry.second.connections, [&](const auto& edge) {
+      return edge.blockEndpointA == copiedPort.id || edge.blockEndpointB == copiedPort.id;
+    });
+  }));
+  QCOMPARE(project.schematic.components().contains(copiedSource), !deleteComponent);
+  service.replaceProject(std::move(*reopened.project));
+  QCOMPARE(service.analyze().components.at(load.id).state, EntityState::Unpowered);
+}
+
+void PresentationTests::duplicatedNestedBoardRemainsIndependentAfterReload() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto odbPath = directory.filePath("board.zip");
+  QZipWriter writer(odbPath);
+  writer.addFile("job/misc/info", QByteArray("UNITS=MM\nODB_VERSION_MAJOR=8\nODB_VERSION_MINOR=1\n"));
+  writer.addFile("job/matrix/matrix", QByteArray(
+      "STEP {\nNAME=pcb\n}\nLAYER {\nROW=1\nNAME=top\nCONTEXT=BOARD\nTYPE=SIGNAL\n}\n"));
+  writer.addFile("job/steps/pcb/profile",
+      QByteArray("U MM\nS P 0\nOB 0 0 I\nOS 20 0\nOS 20 10\nOS 0 10\nOS 0 0\nOE\nSE\n"));
+  writer.addFile("job/steps/pcb/layers/comp_+_top/components",
+      QByteArray("CMP 0 5 5 0 N U1 IC ;\nCMP 0 10 5 0 N U2 IC ;\n"));
+  writer.addFile("job/steps/pcb/layers/top/features", QByteArray("U MM\n$0 r1000\nP 5 5 0 P 0 0\n"));
+  writer.close();
+  auto imported = OdbImporter::readArchive(odbPath);
+  QVERIFY2(imported.board, qPrintable(imported.error));
+  const auto hash = QString::fromStdString(imported.board->sourceSha256);
+
+  ProjectService service;
+  const HierarchicalBlock parent{newId<BlockTag>(), "Instrument"};
+  const HierarchicalBlock board{newId<BlockTag>(), "Carte", parent.id};
+  const HierarchicalBlock child{newId<BlockTag>(), "Module", board.id};
+  QVERIFY(service.createBlock(parent).accepted);
+  QVERIFY(service.createBlock(board).accepted);
+  QVERIFY(service.createBlock(child).accepted);
+  const auto source = makeSource("Source", {12});
+  const auto load = makeLoad("Charge interne", {3});
+  const auto outside = makeLoad("Charge externe", {2});
+  QVERIFY(service.addComponent(source, {0, 0}, board.id).accepted);
+  QVERIFY(service.addComponent(load, {200, 0}, child.id).accepted);
+  QVERIFY(service.addComponent(outside, {400, 0}, parent.id).accepted);
+  const Container inner{newId<ContainerTag>(), "Charge", {}, {load.id}};
+  const Container outer{newId<ContainerTag>(), "Ensemble"};
+  QVERIFY(service.createContainer(inner, {}, 10, child.id).accepted);
+  QVERIFY(service.createContainer(outer, {inner.id}, 20, child.id).accepted);
+  QVERIFY(service.dropConnection(*load.input, std::nullopt, {100, 0}).accepted);
+  const auto childRail = service.project().schematic.nets().begin()->first;
+  QVERIFY(service.addBlockPort(child.id, childRail, PortDirection::Input, "VIN").accepted);
+  const auto input = service.project().blocks.at(child.id).ports.front().id;
+  QVERIFY(service.connectToBlockPort(child.id, input, *source.output).accepted);
+  const auto& nets = service.project().schematic.nets();
+  const auto boardRailEntry = std::ranges::find_if(nets,
+      [&](const auto& entry) { return entry.second.scope == board.id; });
+  QVERIFY(boardRailEntry != nets.end());
+  const auto boardRail = boardRailEntry->first;
+  QVERIFY(service.addBlockPort(board.id, boardRail, PortDirection::Output, "VOUT").accepted);
+  const auto output = service.project().blocks.at(board.id).ports.front().id;
+  QVERIFY(service.connectToBlockPort(board.id, output, *outside.input).accepted);
+  QVERIFY(service.setBlockBoard(board.id, std::move(imported.board)).accepted);
+  QVERIFY(service.associateBoardTarget(board.id, "U1", child.id, false).operation.accepted);
+  QVERIFY(service.associateBoardTarget(board.id, "U2", source.id, false).operation.accepted);
+
+  BlockId copy;
+  const auto duplicated = service.duplicateBlock(board.id, &copy);
+  QVERIFY2(duplicated.accepted, duplicated.diagnostics.empty() ? "" : duplicated.diagnostics.front().message.c_str());
+  QVERIFY(service.undo());
+  QVERIFY(!service.project().blocks.contains(copy));
+  QVERIFY(service.redo());
+  const auto copiedChild = std::ranges::find_if(service.project().blocks,
+      [&](const auto& entry) { return entry.second.parent == copy; });
+  QVERIFY(copiedChild != service.project().blocks.end());
+  const auto childCopy = copiedChild->first;
+  QCOMPARE(copiedChild->second.containers.size(), size_t(1));
+  const auto outerCopy = copiedChild->second.containers.front();
+  QVERIFY(outerCopy != outer.id);
+  const auto& containers = service.project().schematic.containers();
+  const auto innerCopy = std::ranges::find_if(containers,
+      [&](const auto& entry) { return entry.second.parent == outerCopy; });
+  QVERIFY(innerCopy != containers.end() && innerCopy->first != inner.id);
+  const auto loadCopy = innerCopy->second.components.front();
+  const auto sourceCopy = service.project().blocks.at(copy).components.front();
+  const auto outputCopy = service.project().blocks.at(copy).ports.front();
+  QVERIFY(childCopy != child.id && loadCopy != load.id && sourceCopy != source.id);
+  QVERIFY(outputCopy.id != output && outputCopy.internalRail != boardRail);
+
+  ProjectArchives archives;
+  QString error;
+  QVERIFY2(archives.store(hash, imported.archiveBytes, &error), qPrintable(error));
+  const auto path = directory.filePath("duplication.pbt");
+  QVERIFY2(ProjectBundle::save(service.project(), archives, path, &error), qPrintable(error));
+  auto restoredArchives = std::make_shared<ProjectArchives>();
+  auto restored = ProjectBundle::load(path, *restoredArchives);
+  QVERIFY2(restored.project, qPrintable(restored.error));
+  QFile savedOdb(restoredArchives->path(hash));
+  QVERIFY(savedOdb.open(QIODevice::ReadOnly));
+  QCOMPARE(savedOdb.readAll(), imported.archiveBytes);
+
+  ProjectService reopened;
+  reopened.replaceProject(std::move(*restored.project));
+  const auto& project = reopened.project();
+  QCOMPARE(project.blocks.at(copy).parent, std::optional<BlockId>{parent.id});
+  QCOMPARE(project.blocks.at(childCopy).parent, std::optional<BlockId>{copy});
+  QCOMPARE(project.blocks.at(copy).board->sourceSha256, project.blocks.at(board.id).board->sourceSha256);
+  const auto& associations = project.blocks.at(copy).board->associations;
+  QCOMPARE(associations.size(), size_t(2));
+  QCOMPARE(associations[0].target, BoardAssociationTarget{childCopy});
+  QCOMPARE(associations[1].target, BoardAssociationTarget{sourceCopy});
+  for (const auto& [railId, rail] : project.schematic.nets()) {
+    if (rail.scope != parent.id) continue;
+    for (const auto& edge : rail.connections)
+      QVERIFY(edge.blockEndpointA != outputCopy.id && edge.blockEndpointB != outputCopy.id);
+  }
+  const auto analysis = reopened.analyze();
+  QCOMPARE(analysis.components.at(source.id).output.value, 5.);
+  QCOMPARE(analysis.components.at(sourceCopy).output.value, 3.);
+  QCOMPARE(analysis.components.at(loadCopy).state, EntityState::Powered);
+  QVERIFY(reopened.setComponentEnabled(loadCopy, false).accepted);
+  QVERIFY(reopened.dissociateBoardComponent(copy, "U1").operation.accepted);
+  QCOMPARE(reopened.project().blocks.at(board.id).board->associations.size(), size_t(2));
+  QCOMPARE(reopened.project().blocks.at(copy).board->associations.size(), size_t(1));
+  QCOMPARE(reopened.analyze().components.at(source.id).output.value, 5.);
+  QCOMPARE(reopened.analyze().components.at(sourceCopy).output.value, 0.);
+
+  BoardViewWindow view(reopened, [](BlockId, std::string) {}, [] {}, nullptr, restoredArchives);
+  auto* table = view.findChild<QTableWidget*>("odbComponentsTable");
+  auto* sdk = view.findChild<odbdesign::BoardWidget*>();
+  QVERIFY(table && sdk);
+  view.show();
+  view.refresh(copy);
+  QTRY_VERIFY(sdk->currentProduct());
+  QCOMPARE(table->rowCount(), 2);
+  QCOMPARE(table->item(0, 0)->text(), QStringLiteral("U1"));
+  QVERIFY(table->item(0, 4)->text().isEmpty());
+  view.refresh(board.id);
+  QCOMPARE(table->rowCount(), 2);
+  QCOMPARE(table->item(0, 4)->text(), QStringLiteral("Bloc · Module"));
+}
 
 void PresentationTests::odbDesignSynchronizesGenericPlacementsAfterReload()
 {
@@ -576,6 +775,93 @@ void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
   auto*blockItem=find("Carte FPGA");auto*parentItem=find("Alimentation");auto*childItem=find("Charges");auto*loadItem=find("Charge interne");QVERIFY(blockItem);QVERIFY(parentItem);QVERIFY(childItem);QVERIFY(loadItem);QCOMPARE(parentItem->parent(),blockItem);QCOMPARE(childItem->parent(),parentItem);QCOMPARE(loadItem->parent(),childItem);QVERIFY(!blockItem->isExpanded());
   auto*search=window.findChild<QLineEdit*>("analysisEntitySearch");QVERIFY(search);search->setText("Charge interne");QVERIFY(!loadItem->isHidden());QVERIFY(childItem->isExpanded());QCOMPARE(tree->findItems("Convertisseur",Qt::MatchExactly|Qt::MatchRecursive).size(),1);
   Q_UNUSED(sourceId);
+}
+
+void PresentationTests::analysisRevealsComponentInNestedBlock() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("navigation.pbt");
+  ProjectService service;
+  const auto target = makeLoad("Charge interne", {2});
+  const auto source = makeSource("Source interne", {12});
+  QVERIFY(service.addComponent(target, {0, 0}).accepted);
+  HierarchicalBlock parent{newId<BlockTag>(), "Instrument"};
+  QVERIFY(service.createBlock(parent).accepted);
+  HierarchicalBlock child{newId<BlockTag>(), "Carte", parent.id};
+  child.components = {target.id};
+  QVERIFY(service.createBlock(child).accepted);
+  QVERIFY(service.addComponent(source, {-250, 0}, child.id).accepted);
+  QVERIFY(service.dropConnection(*source.output, *target.input, {-100, 0}).accepted);
+  const auto rail = service.project().schematic.nets().begin()->first;
+  QVERIFY(service.addBlockPort(child.id, rail, PortDirection::Output, "Sortie").accepted);
+  const auto port = service.project().blocks.at(child.id).ports.front().id;
+  const auto profileId = newId<ProfileTag>();
+  QVERIFY(service.createProfile(profileId, "Limites").accepted);
+  auto profile = service.project().profiles.at(profileId);
+  profile.sourcePowerMax[source.id] = {1};
+  QVERIFY(service.updateProfile(profile).accepted);
+  const auto mode = newId<ModeTag>();
+  const auto scenario = newId<ScenarioTag>();
+  QVERIFY(service.createMode(mode, "Nominal").accepted);
+  QVERIFY(service.createScenario(scenario, "Mission").accepted);
+  QVERIFY(service.addScenarioSegment(scenario, mode, {1}).accepted);
+  ProjectArchives archives;
+  QString error;
+  QVERIFY2(ProjectBundle::save(service.project(), archives, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+
+  MainWindow window;
+  window.show();
+  auto* recent = window.findChild<QMenu*>("recentFilesMenu");
+  auto* tabs = window.findChild<QTabBar*>("schematicTabs");
+  auto* view = window.findChild<QGraphicsView*>("schematicView");
+  auto* analysis = window.findChild<QWidget*>("powerAnalysisWindow");
+  auto* showAnalysis = window.findChild<QAction*>("showPowerAnalysisAction");
+  QVERIFY(recent && !recent->actions().isEmpty() && tabs && view && analysis && showAnalysis);
+  recent->actions().front()->trigger();
+  QTRY_COMPARE(tabs->tabText(0), QStringLiteral("navigation"));
+  showAnalysis->trigger();
+  auto* tree = analysis->findChild<QTreeWidget*>("analysisEntityTree");
+  auto* expand = analysis->findChild<QPushButton*>("analysisRevealButton");
+  auto* reveal = analysis->findChild<QPushButton*>("analysisRevealInSchematicButton");
+  QVERIFY(tree && expand && reveal);
+  QCOMPARE(expand->text(), QStringLiteral("Développer jusqu’à la sélection"));
+  const auto matches = tree->findItems("Charge interne", Qt::MatchExactly | Qt::MatchRecursive);
+  QCOMPARE(matches.size(), 1);
+  tree->setCurrentItem(matches.front());
+  QVERIFY(reveal->isEnabled());
+  expand->click();
+  QVERIFY(matches.front()->parent()->isExpanded());
+  reveal->click();
+  QTRY_COMPARE(tabs->tabData(tabs->currentIndex()).toString(), QString::fromStdString(child.id.value()));
+  QTRY_COMPARE(view->scene()->selectedItems().size(), 1);
+  QCOMPARE(view->scene()->selectedItems().front()->data(0).toString(), QString::fromStdString(target.id.value()));
+
+  auto* issues = analysis->findChild<QLabel*>("analysisIssues");
+  auto* profiles = analysis->findChild<QComboBox*>("analysisProfileSelector");
+  QVERIFY(issues && profiles);
+  profiles->setCurrentIndex(profiles->findText("Limites"));
+  const auto assertIssueNavigation = [&](const QString& text, const std::string& id) {
+    const QRegularExpression link(QStringLiteral("<a href=\"([^\"]+)\">[^<]*%1[^<]*</a>")
+                                      .arg(QRegularExpression::escape(text)));
+    QTRY_VERIFY(link.match(issues->text()).hasMatch());
+    tabs->setCurrentIndex(0);
+    QVERIFY(QMetaObject::invokeMethod(issues, "linkActivated",
+                                      Q_ARG(QString, link.match(issues->text()).captured(1))));
+    QTRY_COMPARE(tabs->tabData(tabs->currentIndex()).toString(), QString::fromStdString(child.id.value()));
+    QTRY_VERIFY(view->scene()->selectedItems().size() == 1 &&
+                view->scene()->selectedItems().front()->data(0).toString() == QString::fromStdString(id));
+  };
+  assertIssueNavigation("Sortie de bloc non utilisée", port.value());
+  assertIssueNavigation("Source interne — Puissance source", source.id.value());
+
+  auto* duplicate = window.findChild<QAction*>("duplicateSchematicSelectionAction");
+  QVERIFY(duplicate);
+  duplicate->trigger();
+  QTRY_VERIFY(view->scene()->selectedItems().size() == 1 &&
+              view->scene()->selectedItems().front()->data(1).toString() == "component" &&
+              view->scene()->selectedItems().front()->data(0).toString() != QString::fromStdString(source.id.value()));
 }
 
 void PresentationTests::analysisTreeDeduplicatesRailsAcrossBlockPorts() {

@@ -203,6 +203,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   editMenu->addAction(style()->standardIcon(QStyle::SP_TrashIcon), "Supprimer",
                       QKeySequence::Delete, this,
                       [this] { deleteSelection(); });
+  auto* duplicateAction = editMenu->addAction("Dupliquer", this, &MainWindow::duplicateSelection);
+  duplicateAction->setObjectName("duplicateSchematicSelectionAction");
+  connect(editMenu, &QMenu::aboutToShow, this, [this, duplicateAction] {
+    const auto selected = scene_->selectedItems();
+    duplicateAction->setEnabled(selected.size() == 1 &&
+        (selected.front()->data(1) == "component" || selected.front()->data(1) == "block"));
+  });
 
   auto *schematicMenu = menuBar()->addMenu("Schéma");
   auto *sourceAction = schematicMenu->addAction("Ajouter une source", this,
@@ -575,7 +582,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
       },
       this);
   scenarioEditorWindow_->installEventFilter(this);
-  powerAnalysisWindow_ = new PowerAnalysisWindow(service_, this);
+  powerAnalysisWindow_ = new PowerAnalysisWindow(service_, this,
+      [this](const std::string& id) { revealEntityInSchematic(id); });
   powerAnalysisWindow_->installEventFilter(this);
   helpWindow_ = new HelpWindow(this);
   const auto addContextHelp = [this](QWidget *window, const QString &section) {
@@ -843,18 +851,29 @@ void MainWindow::deleteSelection() {
     const auto blockId = BlockId{selected.front()->data(0).toString().toStdString()};
     const auto found = service_.project().blocks.find(blockId);
     if (found == service_.project().blocks.end()) return;
-    const auto answer = QMessageBox::question(
-        this, "Supprimer le bloc",
-        "Supprimer ce bloc ? Son contenu sera conservé dans le bloc parent ou à la racine.");
-    if (answer != QMessageBox::Yes) return;
     const auto parent = found->second.parent;
-    const auto result = service_.deleteBlock(blockId);
+    QMessageBox dialog(QMessageBox::Question, "Supprimer le bloc",
+                       QString("Que faire du contenu de « %1 » ?")
+                           .arg(QString::fromStdString(found->second.name)),
+                       QMessageBox::Cancel, this);
+    dialog.setInformativeText(parent
+        ? "Le contenu peut remonter dans le bloc parent ou être supprimé avec le bloc."
+        : "Le contenu peut remonter à la racine du schéma ou être supprimé avec le bloc.");
+    auto* moveUp = dialog.addButton("Remonter le contenu", QMessageBox::AcceptRole);
+    auto* removeAll = dialog.addButton("Supprimer avec le contenu", QMessageBox::DestructiveRole);
+    dialog.setDefaultButton(QMessageBox::Cancel);
+    dialog.exec();
+    const auto* clicked = dialog.clickedButton();
+    if (clicked != moveUp && clicked != removeAll) return;
+    const auto deletion = clicked == moveUp ? application::ProjectService::BlockDeletion::MoveContentsUp
+                                            : application::ProjectService::BlockDeletion::DeleteContents;
+    const auto result = service_.deleteBlock(blockId, deletion);
     if (!result.accepted) {
       QMessageBox::warning(this, "Bloc", firstDiagnostic(result));
       return;
     }
-    for (int index = schematicTabs_->count() - 1; index >= 0; --index)
-      if (schematicTabs_->tabData(index).toString() == QString::fromStdString(blockId.value()))
+    for (int index = schematicTabs_->count() - 1; index > 0; --index)
+      if (!service_.project().blocks.contains(BlockId{schematicTabs_->tabData(index).toString().toStdString()}))
         schematicTabs_->removeTab(index);
     openBlockView(parent);
     notifyProjectChanged();
@@ -889,6 +908,79 @@ void MainWindow::openBlockView(std::optional<BlockId> blockId) {
   const auto index = schematicTabs_->addTab(QString::fromStdString(block.name));
   schematicTabs_->setTabData(index, value);
   schematicTabs_->setCurrentIndex(index);
+}
+
+void MainWindow::duplicateSelection() {
+  const auto selected = scene_->selectedItems();
+  if (selected.size() != 1) return;
+  const auto id = selected.front()->data(0).toString().toStdString();
+  const auto kind = selected.front()->data(1).toString();
+  OperationResult result;
+  QString copyId;
+  if (kind == "component") {
+    ComponentId copy;
+    result = service_.duplicateComponent(ComponentId{id}, &copy);
+    copyId = QString::fromStdString(copy.value());
+  } else if (kind == "block") {
+    BlockId copy;
+    result = service_.duplicateBlock(BlockId{id}, &copy);
+    copyId = QString::fromStdString(copy.value());
+  } else {
+    return;
+  }
+  if (!result.accepted) {
+    QMessageBox::warning(this, "Dupliquer", firstDiagnostic(result));
+    return;
+  }
+  entityToReveal_ = std::pair{copyId, kind};
+  notifyProjectChanged();
+}
+
+void MainWindow::revealEntityInSchematic(const std::string& id) {
+  const auto& project = service_.project();
+  std::optional<BlockId> scope;
+  QString kind;
+  if (project.schematic.components().contains(ComponentId{id})) {
+    scope = service_.schematicBlockForComponent(ComponentId{id});
+    kind = "component";
+  } else if (const auto block = project.blocks.find(BlockId{id}); block != project.blocks.end()) {
+    scope = block->second.parent;
+    kind = "block";
+  } else if (project.schematic.containers().contains(ContainerId{id})) {
+    for (auto current = std::optional<ContainerId>{ContainerId{id}}; current && !scope;
+         current = project.schematic.containers().at(*current).parent)
+      for (const auto& [blockId, block] : project.blocks)
+        if (std::ranges::find(block.containers, *current) != block.containers.end()) {
+          scope = blockId;
+          break;
+        }
+    kind = "container";
+  } else if (const auto rail = project.schematic.nets().find(RailId{id}); rail != project.schematic.nets().end()) {
+    scope = rail->second.scope;
+    kind = "rail-label";
+  } else {
+    for (const auto& [blockId, block] : project.blocks)
+      if (std::ranges::any_of(block.ports, [&](const auto& port) { return port.id.value() == id; })) {
+        scope = blockId;
+        kind = "hierarchical-port";
+        break;
+      }
+    if (kind.isEmpty())
+      for (const auto& [railId, rail] : project.schematic.nets())
+        if (std::ranges::any_of(rail.connections, [&](const auto& edge) { return edge.id.value() == id; })) {
+          scope = rail.scope;
+          kind = "connection";
+          break;
+        }
+  }
+  if (kind.isEmpty()) return;
+  entityToReveal_ = std::pair{QString::fromStdString(id), kind};
+  openBlockView(scope);
+  if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
+  show();
+  raise();
+  activateWindow();
+  view_->setFocus();
 }
 
 void MainWindow::closeBlockView(int index) {
@@ -985,7 +1077,8 @@ void MainWindow::dropBlockPort(const BlockId &blockId, const BlockPortId &blockP
       target = PortId{item->data(0).toString().toStdString()};
       break;
     }
-    if (item->data(1).toString() == "block-port") {
+    if (item->data(1).toString() == "block-port" ||
+        item->data(1).toString() == "hierarchical-port") {
       const auto candidate = BlockPortId{item->data(0).toString().toStdString()};
       if (candidate != blockPortId) {
         targetBlockPort = candidate;
@@ -995,18 +1088,36 @@ void MainWindow::dropBlockPort(const BlockId &blockId, const BlockPortId &blockP
     }
     if(item->data(1).toString()=="rail-label")targetRail=RailId{item->data(0).toString().toStdString()};
   }
-  if (!target && !targetRail && !(targetBlock && targetBlockPort)) return;
-  const auto result = targetBlock && targetBlockPort
-                          ? service_.connectBlockPorts(blockId, blockPortId, *targetBlock, *targetBlockPort)
-                          : target ? service_.connectToBlockPort(blockId, blockPortId, *target)
-                                   : service_.connectBlockPortToRail(blockId, blockPortId, *targetRail);
+  OperationResult result;
+  if (targetBlock && targetBlockPort)
+    result = service_.connectBlockPorts(blockId, blockPortId, *targetBlock, *targetBlockPort);
+  else if (target)
+    result = service_.connectToBlockPort(blockId, blockPortId, *target);
+  else if (targetRail)
+    result = service_.connectBlockPortToRail(blockId, blockPortId, *targetRail);
+  else
+    result = service_.dropBlockPortConnection(blockId, blockPortId, {position.x(), position.y()});
   if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
-  refreshScene();
+  else notifyProjectChanged();
 }
 
 void MainWindow::dropInternalBlockPort(const BlockId&blockId,const BlockPortId&blockPortId,const QPointF&position){
-  std::optional<PortId>target;for(auto*item:scene_->items(position))if(item->data(1).toString()=="port"){target=PortId{item->data(0).toString().toStdString()};break;}
-  if(!target)return;const auto result=service_.connectInternalBlockPort(blockId,blockPortId,*target);if(!result.accepted)QMessageBox::warning(this,"Connexion",firstDiagnostic(result));refreshScene();
+  for (auto* item : scene_->items(position)) {
+    const auto kind = item->data(1).toString();
+    const auto id = item->data(0).toString().toStdString();
+    OperationResult result;
+    if (kind == "port") {
+      result = service_.connectInternalBlockPort(blockId, blockPortId, PortId{id});
+    } else if (kind == "block-port") {
+      const auto child = BlockId{item->data(2).toString().toStdString()};
+      result = service_.connectBlockPorts(blockId, blockPortId, child, BlockPortId{id});
+    } else {
+      continue;
+    }
+    if (!result.accepted) QMessageBox::warning(this, "Connexion", firstDiagnostic(result));
+    refreshScene();
+    return;
+  }
 }
 
 void MainWindow::dropEndpoint(const ConnectionId &id, int endpoint,
@@ -1541,6 +1652,30 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     showRailInInspector(*selectedRail_);
   } else {
     clearInspector();
+  }
+  if (const auto pending = std::exchange(entityToReveal_, std::nullopt)) {
+    const auto& [id, kind] = *pending;
+    const auto sceneItems = scene_->items();
+    auto target = std::ranges::find_if(sceneItems, [&](auto* item) {
+      return item->data(0).toString() == id && item->data(1).toString() == kind
+          && item->flags().testFlag(QGraphicsItem::ItemIsSelectable);
+    });
+    if (target == sceneItems.end() && kind == "rail-label")
+      target = std::ranges::find_if(sceneItems, [&](auto* item) {
+        return item->data(1).toString() == "connection" && item->data(3).toString() == id;
+      });
+    if (target != sceneItems.end()) {
+      scene_->clearSelection();
+      (*target)->setSelected(true);
+      view_->ensureVisible(*target);
+      if (kind == "rail-label") {
+        selectedRail_ = RailId{id.toStdString()};
+        selectedConnection_.reset();
+        showRailInInspector(*selectedRail_);
+      } else {
+        updateInspectorFromSelection();
+      }
+    }
   }
   const auto status = result.status == AnalysisStatus::Incomplete ? "Incomplet"
                       : result.status == AnalysisStatus::Warning  ? "Warning"

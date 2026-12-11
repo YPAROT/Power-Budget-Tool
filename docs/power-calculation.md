@@ -13,6 +13,8 @@ Les dépassements de profil sont retournés sous forme structurée : type et ide
 
 Chaque connexion complète transporte la puissance d'entrée de son composant consommateur. Son courant vaut `P / |V_rail|`. La puissance agrégée d'un rail est la somme des puissances de ses connexions, ce qui permet de vérifier directement la cohérence entre résultats détaillés et globaux. Une connexion pendante produit un résultat nul en erreur et un diagnostic `Incomplete`.
 
+Le calcul des flux d’un bloc suit les rails reliés par les ports hiérarchiques. Sa puissance d’entrée compte les consommateurs internes alimentés depuis l’extérieur. Sa puissance de sortie compte les consommateurs externes alimentés depuis l’intérieur. Sur une alimentation partagée, chaque bloc compte ainsi ses propres consommateurs.
+
 ## Calcul par composant
 
 ### Charge constante

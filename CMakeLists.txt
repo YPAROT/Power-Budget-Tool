@@ -38,6 +38,10 @@ add_library(pbt_application
   src/application/project_service_block_ports.cpp)
 target_include_directories(pbt_application PUBLIC src)
 target_link_libraries(pbt_application PUBLIC pbt_domain)
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # Debug information can push project_service.cpp past the COFF section limit.
+  target_compile_options(pbt_application PRIVATE -Wa,-mbig-obj)
+endif()
 add_library(pbt_persistence src/persistence/json_project_store.cpp src/persistence/project_bundle.cpp src/persistence/odb_importer.cpp src/persistence/xlsx_exporter.cpp)
 target_include_directories(pbt_persistence PUBLIC src)
 target_link_libraries(pbt_persistence PUBLIC pbt_domain Qt6::Core PRIVATE Qt6::CorePrivate)

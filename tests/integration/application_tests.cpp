@@ -15,6 +15,9 @@ class ApplicationTests : public QObject {
 
 private slots:
     void editsComponentAndSupportsUndoRedo();
+    void duplicatesComponentWithDisconnectedPorts();
+    void connectsDuplicatedBlockToParentInput();
+    void publishesDanglingRailsFromChildPorts();
     void rejectsInvalidComponentEditAtomically();
     void createsModeFromDisplayedStateAndAddsNewComponentsOn();
     void editsModeStateWithUndoRedo();
@@ -34,6 +37,8 @@ private slots:
     void editsRepeatBlockAtomically();
     void editsCustomLawAtomically();
     void addsComponentsToAndDissolvesBlocks();
+    void deletesBlockWithOrWithoutItsContents();
+    void deletesComponentsAndContainersFromDuplicatedBlock();
     void promotesContainerToBlockWithAutomaticPorts();
     void persistsAndCleansBlockPortPosition();
     void togglesNestedBlockMembersAtomically();
@@ -47,6 +52,245 @@ private slots:
     void createsContainerInCurrentBlockScope();
     void computesBoardThermalMapAndResidualDensity();
 };
+
+void ApplicationTests::deletesComponentsAndContainersFromDuplicatedBlock() {
+    ProjectService service;
+    const HierarchicalBlock block{newId<BlockTag>(), "Carte"};
+    QVERIFY(service.createBlock(block).accepted);
+    const auto source = makeSource("Source", {5});
+    const auto load = makeLoad("Charge", {2});
+    QVERIFY(service.addComponent(source, {0, 0}, block.id).accepted);
+    QVERIFY(service.addComponent(load, {100, 0}, block.id).accepted);
+    const Container container{newId<ContainerTag>(), "Alimentation", {}, {source.id, load.id}};
+    QVERIFY(service.createContainer(container, {}, 10, block.id).accepted);
+    QVERIFY(service.dropConnection(*source.output, std::nullopt, {200, 0}).accepted);
+    const auto sourceRail = service.project().schematic.nets().begin()->first;
+    QVERIFY(service.addBlockPort(block.id, sourceRail, PortDirection::Output, "VOUT").accepted);
+
+    BlockId copy;
+    QVERIFY(service.duplicateBlock(block.id, &copy).accepted);
+    const auto copyContainer = service.project().blocks.at(copy).containers.front();
+    const auto copyPort = service.project().blocks.at(copy).ports.front();
+    const auto copiedMembers = service.project().schematic.containers().at(copyContainer).components;
+    const auto copySource = copiedMembers.at(0);
+    const auto copyLoad = copiedMembers.at(1);
+    QVERIFY(copyContainer != container.id);
+    QCOMPARE(service.project().blocks.at(block.id).containers, std::vector<ContainerId>{container.id});
+    const auto copyEdge = service.project().schematic.nets().at(copyPort.internalRail).connections.front().id;
+    QVERIFY(!service.deleteNet(copyPort.internalRail).accepted);
+    QVERIFY(service.deleteConnection(copyEdge).accepted);
+    QVERIFY(service.project().schematic.nets().at(copyPort.internalRail).connections.empty());
+    QVERIFY(service.undo());
+    QVERIFY(service.deleteComponent(copySource).accepted);
+    QVERIFY(service.project().schematic.nets().at(copyPort.internalRail).connections.empty());
+    QCOMPARE(service.project().schematic.nets().at(sourceRail).connections.size(), size_t(1));
+    QVERIFY(service.project().schematic.components().contains(source.id));
+    QVERIFY(service.deleteContainer(copyContainer).accepted);
+    QVERIFY(!service.project().schematic.containers().contains(copyContainer));
+    QCOMPARE(service.project().blocks.at(copy).components, std::vector<ComponentId>{copyLoad});
+    QCOMPARE(service.project().blocks.at(block.id).containers, std::vector<ContainerId>{container.id});
+    QVERIFY(validateBlocks(service.project()).accepted);
+    QVERIFY(service.undo());
+    QCOMPARE(service.project().blocks.at(copy).containers, std::vector<ContainerId>{copyContainer});
+    QVERIFY(service.undo());
+    QCOMPARE(service.project().schematic.nets().at(copyPort.internalRail).connections.size(), size_t(1));
+}
+
+void ApplicationTests::deletesBlockWithOrWithoutItsContents() {
+    ProjectService service;
+    const HierarchicalBlock parent{newId<BlockTag>(), "Parent"};
+    const HierarchicalBlock block{newId<BlockTag>(), "Bloc", parent.id};
+    const HierarchicalBlock child{newId<BlockTag>(), "Sous-bloc", block.id};
+    QVERIFY(service.createBlock(parent).accepted);
+    QVERIFY(service.createBlock(block).accepted);
+    QVERIFY(service.createBlock(child).accepted);
+    const auto source = makeSource("Source", {12});
+    const auto direct = makeLoad("Charge directe", {3});
+    const auto nested = makeLoad("Charge imbriquée", {5});
+    QVERIFY(service.addComponent(source, {0, 0}, parent.id).accepted);
+    QVERIFY(service.addComponent(direct, {200, 0}, block.id).accepted);
+    QVERIFY(service.addComponent(nested, {200, 0}, child.id).accepted);
+    const Container container{newId<ContainerTag>(), "Composants", {}, {nested.id}};
+    QVERIFY(service.createContainer(container, {}, 10, child.id).accepted);
+    QVERIFY(service.dropConnection(*direct.input, std::nullopt, {100, 0}).accepted);
+    const auto internalRail = service.project().schematic.nets().begin()->first;
+    QVERIFY(service.addBlockPort(block.id, internalRail, PortDirection::Input, "VIN").accepted);
+    const auto blockPort = service.project().blocks.at(block.id).ports.front().id;
+    QVERIFY(service.connectToBlockPort(block.id, blockPort, *source.output).accepted);
+    BoardAttachment board;
+    board.components.resize(1);
+    board.components.front().reference = "U1";
+    QVERIFY(service.setBlockBoard(parent.id, board).accepted);
+    QVERIFY(service.associateBoardTarget(parent.id, "U1", nested.id, false).operation.accepted);
+    const auto mode = newId<ModeTag>();
+    QVERIFY(service.createMode(mode, "Nominal").accepted);
+
+    QVERIFY(service.deleteBlock(block.id, ProjectService::BlockDeletion::MoveContentsUp).accepted);
+    const auto& moved = service.project();
+    QVERIFY(!moved.blocks.contains(block.id));
+    QCOMPARE(moved.blocks.at(child.id).parent, std::optional<BlockId>{parent.id});
+    QVERIFY(moved.schematic.containers().contains(container.id));
+    QCOMPARE(moved.schematic.nets().at(internalRail).scope, std::optional<BlockId>{parent.id});
+    QCOMPARE(moved.blocks.at(parent.id).components.size(), size_t(2));
+    QCOMPARE(moved.blocks.at(parent.id).board->associations.size(), size_t(1));
+    for (const auto& [railId, rail] : moved.schematic.nets())
+        for (const auto& edge : rail.connections)
+            QVERIFY(edge.blockEndpointA != blockPort && edge.blockEndpointB != blockPort);
+    QVERIFY(service.undo());
+    QCOMPARE(service.analyze().totalSourcePower.value, 3.);
+
+    QVERIFY(service.deleteBlock(block.id, ProjectService::BlockDeletion::DeleteContents).accepted);
+    const auto& deleted = service.project();
+    QCOMPARE(deleted.blocks.size(), size_t(1));
+    QCOMPARE(deleted.schematic.components().size(), size_t(1));
+    QVERIFY(deleted.schematic.components().contains(source.id));
+    QVERIFY(deleted.schematic.containers().empty());
+    QVERIFY(deleted.schematic.nets().empty());
+    QVERIFY(deleted.presentation.connections.empty());
+    QVERIFY(deleted.blocks.at(parent.id).board->associations.empty());
+    QCOMPARE(deleted.modes.at(mode).states.size(), size_t(1));
+    QVERIFY(service.undo());
+    QVERIFY(service.project().blocks.contains(child.id));
+    QVERIFY(service.project().schematic.containers().contains(container.id));
+    QCOMPARE(service.project().blocks.at(parent.id).board->associations.size(), size_t(1));
+    QCOMPARE(service.analyze().totalSourcePower.value, 3.);
+    QVERIFY(service.redo());
+    QVERIFY(!service.project().blocks.contains(child.id));
+}
+
+void ApplicationTests::publishesDanglingRailsFromChildPorts() {
+    ProjectService service;
+    const HierarchicalBlock parent{newId<BlockTag>(), "Parent"};
+    const HierarchicalBlock child{newId<BlockTag>(), "Carte", parent.id};
+    QVERIFY(service.createBlock(parent).accepted);
+    QVERIFY(service.createBlock(child).accepted);
+    const auto source = makeSource("Source locale", {5});
+    const auto load = makeLoad("Charge locale", {3});
+    QVERIFY(service.addComponent(source, {0, 0}, child.id).accepted);
+    QVERIFY(service.addComponent(load, {100, 0}, child.id).accepted);
+
+    for (const auto direction : {PortDirection::Input, PortDirection::Output}) {
+        const auto componentPort = direction == PortDirection::Input ? *load.input : *source.output;
+        const auto childName = direction == PortDirection::Input ? "VIN" : "VOUT";
+        const auto parentName = direction == PortDirection::Input ? "Alimentation" : "Distribution";
+        QVERIFY(service.dropConnection(componentPort, std::nullopt, {200, 0}).accepted);
+        const auto& nets = service.project().schematic.nets();
+        const auto localRail = std::ranges::find_if(nets, [&](const auto& entry) {
+            return entry.second.scope == child.id && std::ranges::any_of(entry.second.connections,
+                [&](const auto& edge) { return edge.endpointA == componentPort; });
+        });
+        QVERIFY(localRail != nets.end());
+        QVERIFY(service.addBlockPort(child.id, localRail->first, direction, childName).accepted);
+        const auto childPort = service.project().blocks.at(child.id).ports.back().id;
+        QVERIFY(service.dropBlockPortConnection(child.id, childPort, {350, 50}).accepted);
+        const auto& rails = service.project().schematic.nets();
+        const auto branch = std::ranges::find_if(rails, [&](const auto& entry) {
+            return entry.second.scope == parent.id && std::ranges::any_of(entry.second.connections,
+                [&](const auto& edge) { return edge.blockEndpointA == childPort; });
+        });
+        QVERIFY(branch != rails.end());
+        const auto railId = branch->first;
+        const auto edge = branch->second.connections.front();
+        QVERIFY(!edge.endpointB && !edge.blockEndpointB);
+        QCOMPARE(service.project().presentation.connections.at(edge.id).danglingB->x, 350.);
+
+        QVERIFY(service.renameRail(railId, parentName).accepted);
+        QVERIFY(service.addBlockPort(parent.id, railId, direction, "").accepted);
+        const auto& published = service.project().blocks.at(parent.id).ports.back();
+        QCOMPARE(published.name, std::string(parentName));
+        QCOMPARE(published.internalRail, railId);
+        QCOMPARE(service.project().presentation.blockPorts.at(published.id).position.x, 350.);
+        QCOMPARE(service.project().presentation.blockPorts.at(published.id).position.y, 50.);
+        const auto& connection = service.project().schematic.nets().at(railId).connections.front();
+        QCOMPARE(connection.blockEndpointA, std::optional<BlockPortId>{childPort});
+        QCOMPARE(connection.blockEndpointB, std::optional<BlockPortId>{published.id});
+        QVERIFY(!service.project().presentation.connections.at(edge.id).danglingB);
+    }
+
+    const auto outsideSource = makeSource("Source externe", {12});
+    const auto outsideLoad = makeLoad("Charge externe", {2});
+    QVERIFY(service.addComponent(outsideSource, {0, 0}).accepted);
+    QVERIFY(service.addComponent(outsideLoad, {100, 0}).accepted);
+    const auto parentPorts = service.project().blocks.at(parent.id).ports;
+    QVERIFY(service.connectToBlockPort(parent.id, parentPorts.front().id, *outsideSource.output).accepted);
+    QVERIFY(service.connectToBlockPort(parent.id, parentPorts.back().id, *outsideLoad.input).accepted);
+    QCOMPARE(service.analyze().components.at(outsideSource.id).output.value, 3.);
+    QCOMPARE(service.analyze().components.at(source.id).output.value, 2.);
+}
+
+void ApplicationTests::connectsDuplicatedBlockToParentInput() {
+    ProjectService service;
+    const HierarchicalBlock parent{newId<BlockTag>(), "Parent"};
+    const HierarchicalBlock child{newId<BlockTag>(), "Module", parent.id};
+    QVERIFY(service.createBlock(parent).accepted);
+    QVERIFY(service.createBlock(child).accepted);
+    const auto source = makeSource("Source", {12});
+    const auto parentLoad = makeLoad("Charge parent", {2});
+    const auto childLoad = makeLoad("Charge enfant", {3});
+    QVERIFY(service.addComponent(source, {0, 0}).accepted);
+    QVERIFY(service.addComponent(parentLoad, {0, 0}, parent.id).accepted);
+    QVERIFY(service.addComponent(childLoad, {0, 0}, child.id).accepted);
+    const auto publishInput = [&](BlockId block, PortId loadPort) {
+        QVERIFY(service.dropConnection(loadPort, std::nullopt, {100, 0}).accepted);
+        const auto& nets = service.project().schematic.nets();
+        const auto local = std::ranges::find_if(nets, [&](const auto& entry) {
+            return entry.second.scope == block;
+        });
+        QVERIFY(local != nets.end());
+        QVERIFY(service.addBlockPort(block, local->first, PortDirection::Input, "VIN").accepted);
+    };
+    publishInput(parent.id, *parentLoad.input);
+    publishInput(child.id, *childLoad.input);
+    const auto parentInput = service.project().blocks.at(parent.id).ports.front().id;
+    const auto childInput = service.project().blocks.at(child.id).ports.front().id;
+    QVERIFY(service.connectToBlockPort(parent.id, parentInput, *source.output).accepted);
+    QVERIFY(service.connectBlockPorts(parent.id, parentInput, child.id, childInput).accepted);
+
+    BlockId copy;
+    QVERIFY(service.duplicateBlock(child.id, &copy).accepted);
+    const auto copyInput = service.project().blocks.at(copy).ports.front().id;
+    const auto copyLoad = service.project().blocks.at(copy).components.front();
+    QCOMPARE(service.analyze().components.at(copyLoad).state, EntityState::Unpowered);
+    QCOMPARE(service.analyze().blocks.at(copy).input.value, 0.);
+    QVERIFY(service.connectBlockPorts(copy, copyInput, parent.id, parentInput).accepted);
+    QCOMPARE(service.analyze().totalSourcePower.value, 8.);
+    QCOMPARE(service.analyze().components.at(childLoad.id).state, EntityState::Powered);
+    QCOMPARE(service.analyze().components.at(copyLoad).state, EntityState::Powered);
+    QCOMPARE(service.analyze().blocks.at(child.id).input.value, 3.);
+    QCOMPARE(service.analyze().blocks.at(copy).input.value, 3.);
+    QCOMPARE(service.analyze().blocks.at(parent.id).input.value, 8.);
+    QVERIFY(!service.connectBlockPorts(parent.id, parentInput, copy, copyInput).accepted);
+    QVERIFY(service.undo());
+    QCOMPARE(service.analyze().totalSourcePower.value, 5.);
+    QVERIFY(service.connectBlockPorts(parent.id, parentInput, copy, copyInput).accepted);
+    QCOMPARE(service.analyze().totalSourcePower.value, 8.);
+}
+
+void ApplicationTests::duplicatesComponentWithDisconnectedPorts() {
+    ProjectService service;
+    const auto source = makeSource("Source", {12});
+    const auto load = makeLoad("Charge", {5});
+    QVERIFY(service.addComponent(source, {0, 0}).accepted);
+    QVERIFY(service.addComponent(load, {200, 0}).accepted);
+    QVERIFY(service.dropConnection(*source.output, *load.input, {100, 0}).accepted);
+    const auto mode = newId<ModeTag>();
+    QVERIFY(service.createMode(mode, "Veille").accepted);
+    QVERIFY(service.setComponentEnabled(load.id, false, mode).accepted);
+
+    ComponentId copy;
+    QVERIFY(service.duplicateComponent(load.id, &copy).accepted);
+    QVERIFY(copy != load.id);
+    const auto& copied = service.project().schematic.components().at(copy);
+    QVERIFY(copied.input && copied.input != load.input);
+    QCOMPARE(std::get<ConstantPowerLoadSpec>(copied.spec).requestedPower.value, 5.);
+    QCOMPARE(service.analyze().components.at(copy).state, EntityState::Unpowered);
+    QCOMPARE(service.analyze().totalSourcePower.value, 5.);
+    QCOMPARE(service.project().modes.at(mode).states.at(copy), false);
+    QVERIFY(service.undo());
+    QVERIFY(!service.project().schematic.components().contains(copy));
+    QVERIFY(service.redo());
+    QVERIFY(service.project().schematic.components().contains(copy));
+}
 
 void ApplicationTests::configuresAssociatesAndReimportsBoardAtomically(){ProjectService service;auto direct=makeLoad("Direct",{1}),descendant=makeLoad("Descendant",{2}),outside=makeLoad("Outside",{3});QVERIFY(service.addComponent(direct,{0,0}).accepted);QVERIFY(service.addComponent(descendant,{0,0}).accepted);QVERIFY(service.addComponent(outside,{0,0}).accepted);HierarchicalBlock parent{newId<BlockTag>(),"Carte"};parent.components={direct.id};QVERIFY(service.createBlock(parent).accepted);HierarchicalBlock child{newId<BlockTag>(),"Enfant",parent.id};child.components={descendant.id};QVERIFY(service.createBlock(child).accepted);BoardAttachment board;PhysicalComponent u1;u1.reference="U1";PhysicalComponent u2;u2.reference="U2";board.components={u1,u2};QVERIFY(service.setBlockBoard(parent.id,board).accepted);QVERIFY(service.isBoardAssociationCandidate(parent.id,direct.id));QVERIFY(service.isBoardAssociationCandidate(parent.id,child.id));QVERIFY(!service.isBoardAssociationCandidate(parent.id,parent.id));QVERIFY(!service.isBoardAssociationCandidate(parent.id,outside.id));QVERIFY(service.associateBoardTarget(parent.id,"u1",child.id,false).operation.accepted);QCOMPARE(service.project().blocks.at(parent.id).board->associations.front().reference,std::string("U1"));QVERIFY(!service.previewBoardAssociation(parent.id,"U2",outside.id).operation.accepted);auto conflict=service.associateBoardTarget(parent.id,"U2",descendant.id,false);QVERIFY(!conflict.operation.accepted);QCOMPARE(conflict.replacedAssociations.size(),size_t(1));QVERIFY(service.associateBoardTarget(parent.id,"U2",descendant.id,true).operation.accepted);QCOMPARE(service.project().blocks.at(parent.id).board->associations.front().reference,std::string("U2"));AnalysisResult analysis;analysis.components[descendant.id].loss={2.5};QCOMPARE(service.boardAssociationLoss(descendant.id,analysis).value,2.5);auto configured=service.configureBlockBoard(parent.id,{{"U1",true,PhysicalComponentCategory::Electrical},{"U2",false,PhysicalComponentCategory::Electrical}});QVERIFY(configured.operation.accepted);QCOMPARE(configured.removedAssociations.size(),size_t(1));QVERIFY(service.project().blocks.at(parent.id).board->associations.empty());QVERIFY(service.undo());QVERIFY(service.project().blocks.at(parent.id).board->components[1].included);BoardAttachment replacement;PhysicalComponent kept;kept.reference="U2";kept.packageName="NEW";PhysicalComponent added;added.reference="U3";replacement.components={kept,added};auto reimport=service.replaceBlockBoard(parent.id,replacement);QVERIFY(reimport.operation.accepted);QCOMPARE(reimport.addedReferences,std::vector<std::string>{"U3"});QCOMPARE(reimport.removedReferences,std::vector<std::string>{"U1"});QCOMPARE(service.project().blocks.at(parent.id).board->associations.front().reference,std::string("U2"));QVERIFY(service.setBlockBoard(parent.id,std::nullopt).accepted);QVERIFY(!service.project().blocks.at(parent.id).board);QVERIFY(service.project().schematic.components().contains(direct.id));QVERIFY(service.project().schematic.components().contains(descendant.id));}
 
@@ -376,6 +620,33 @@ void ApplicationTests::connectsSiblingBlockPortsInBothDirections() {
     QVERIFY(service.undo());
     QVERIFY(service.undo());
     QVERIFY(service.connectBlockPorts(consumerBlock.id, input, producerBlock.id, output).accepted);
+    QVERIFY(service.undo());
+
+    QVERIFY(service.dropBlockPortConnection(consumerBlock.id, input, {300, 30}).accepted);
+    const auto& nets = service.project().schematic.nets();
+    const auto dangling = std::ranges::find_if(nets, [](const auto& entry) { return !entry.second.scope; });
+    QVERIFY(dangling != nets.end());
+    const auto pendingRail = dangling->first;
+    const auto pendingEdge = dangling->second.connections.front().id;
+    QVERIFY(service.renameRail(pendingRail, "Nom conservé").accepted);
+    QVERIFY(service.connectBlockPorts(producerBlock.id, output, consumerBlock.id, input).accepted);
+    const auto& connected = service.project().schematic.nets().at(pendingRail);
+    QCOMPARE(connected.name, std::string("Nom conservé"));
+    QCOMPARE(connected.connections.size(), size_t(1));
+    QCOMPARE(connected.connections.front().id, pendingEdge);
+    QVERIFY(!service.project().presentation.connections.at(pendingEdge).danglingB);
+    QVERIFY(!service.connectBlockPorts(producerBlock.id, output, consumerBlock.id, input).accepted);
+    QVERIFY(service.undo());
+    QVERIFY(service.project().presentation.connections.at(pendingEdge).danglingB);
+
+    QVERIFY(service.dropBlockPortConnection(producerBlock.id, output, {320, 30}).accepted);
+    QVERIFY(service.connectBlockPorts(consumerBlock.id, input, producerBlock.id, output).accepted);
+    QVERIFY(!service.project().schematic.nets().contains(pendingRail));
+    const auto& joinedNets = service.project().schematic.nets();
+    const auto joined = std::ranges::find_if(joinedNets, [](const auto& entry) { return !entry.second.scope; });
+    QVERIFY(joined != joinedNets.end());
+    QCOMPARE(joined->second.connections.size(), size_t(1));
+    QCOMPARE(joined->second.connections.front().id, pendingEdge);
 }
 
 QTEST_APPLESS_MAIN(ApplicationTests)

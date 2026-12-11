@@ -8,6 +8,7 @@
 
 #include <QMainWindow>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -31,7 +32,8 @@ class NavigableGraphicsView;
 class PowerAnalysisWindow final : public QMainWindow {
 public:
   explicit PowerAnalysisWindow(application::ProjectService &,
-                               QWidget *parent = nullptr);
+                               QWidget *parent = nullptr,
+                               std::function<void(std::string)> revealInSchematic = {});
   void refresh(std::optional<domain::ScenarioId> initialScenario = std::nullopt,
                std::optional<domain::ProfileId> initialProfile = std::nullopt);
   void restoreUiState();
@@ -83,6 +85,8 @@ private:
   QCheckBox *showRails_{};
   QCheckBox *showConnections_{};
   QLabel *violations_{};
+  std::vector<std::string> issueTargets_;
+  bool canRevealInSchematic_{};
   QLabel *trends_{};
   std::map<QTreeWidgetItem *, domain::PowerEntityKey> itemKeys_;
   std::optional<domain::ScenarioId> scenario_;

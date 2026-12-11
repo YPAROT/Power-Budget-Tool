@@ -87,7 +87,10 @@ public:
 
 class ProjectService {
 public:
+    domain::OperationResult duplicateComponent(const domain::ComponentId&, domain::ComponentId* copy = nullptr);
+    domain::OperationResult duplicateBlock(const domain::BlockId&, domain::BlockId* copy = nullptr);
     const domain::Project& project() const { return project_; }
+    std::optional<domain::BlockId> schematicBlockForComponent(domain::ComponentId) const;
     domain::Project& bootstrapProject() { return project_; }
 
     void replaceProject(domain::Project, bool modified = false);
@@ -163,7 +166,9 @@ public:
         std::vector<domain::ContainerId> containers,
         std::vector<domain::BlockId> childBlocks);
     domain::OperationResult updateBlock(domain::HierarchicalBlock);
-    domain::OperationResult deleteBlock(const domain::BlockId&);
+    enum class BlockDeletion { MoveContentsUp, DeleteContents };
+    domain::OperationResult deleteBlock(const domain::BlockId&,
+                                        BlockDeletion = BlockDeletion::MoveContentsUp);
     domain::OperationResult setBlockBoard(const domain::BlockId&, std::optional<domain::BoardAttachment>);
     BoardChangeResult replaceBlockBoard(const domain::BlockId&, domain::BoardAttachment);
     BoardChangeResult configureBlockBoard(const domain::BlockId&,
@@ -201,6 +206,9 @@ public:
     domain::OperationResult connectBlockPortToRail(const domain::BlockId&,
                                                     const domain::BlockPortId&,
                                                     const domain::RailId&);
+    domain::OperationResult dropBlockPortConnection(const domain::BlockId&,
+                                                     const domain::BlockPortId&,
+                                                     domain::Point position);
     domain::OperationResult connectBlockPorts(const domain::BlockId&,
                                                const domain::BlockPortId&,
                                                const domain::BlockId&,

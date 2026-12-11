@@ -65,6 +65,7 @@ private:
   void removeEfficiencyPoint();
   void connectSelection();
   void deleteSelection();
+  void duplicateSelection();
   void addWaypoint(const domain::ConnectionId &, double, double);
   void moveWaypoint(const domain::ConnectionId &, int index, double, double);
   void deleteWaypoint(const domain::ConnectionId &, int index);
@@ -152,6 +153,7 @@ private:
   void renameSelectedRailBlockPort();
   void synchronizeActiveBlockPorts();
   void openBlockView(std::optional<domain::BlockId>);
+  void revealEntityInSchematic(const std::string&);
   void closeBlockView(int);
 
   application::ProjectService service_;
@@ -217,6 +219,7 @@ private:
   std::optional<domain::BoardAssociationTarget> associationCandidate_;
   std::string associationReference_;
   std::optional<domain::ComponentId> inspectedComponent_;
+  std::optional<std::pair<QString, QString>> entityToReveal_;
   std::optional<domain::ContainerId> inspectedContainer_;
   std::optional<domain::BlockId> inspectedBlock_;
   bool rebuildingBlockInspector_{};

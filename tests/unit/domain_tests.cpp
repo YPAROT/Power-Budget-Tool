@@ -35,7 +35,42 @@ private slots:
     void repeatBlockExpandsDeterministically();
     void customLawIsSafeAndDeterministic();
     void hierarchicalPortsPropagateAcrossSeveralLevels();
+    void sharedSupplyKeepsBlockInputsSeparate();
 };
+
+void DomainTests::sharedSupplyKeepsBlockInputsSeparate() {
+    Project project;
+    const auto source = makeSource("Source", {12});
+    QVERIFY(project.schematic.addComponent(source).accepted);
+    auto shared = makeNet("Alimentation");
+    QVERIFY(project.schematic.addNet(shared).accepted);
+    std::vector<BlockId> consumers;
+    for (const double demand : {3., 7.}) {
+        const auto load = makeLoad("Charge", {demand});
+        QVERIFY(project.schematic.addComponent(load).accepted);
+        HierarchicalBlock block{newId<BlockTag>(), "Bloc"};
+        auto local = makeNet("Entrée");
+        local.scope = block.id;
+        QVERIFY(project.schematic.addNet(local).accepted);
+        const BlockPort port{newId<BlockPortTag>(), "VIN", PortDirection::Input, local.id};
+        block.components.push_back(load.id);
+        block.ports.push_back(port);
+        consumers.push_back(block.id);
+        project.blocks.emplace(block.id, block);
+        Connection feed{newId<ConnectionTag>()};
+        feed.endpointA = source.output;
+        feed.blockEndpointB = port.id;
+        QVERIFY(project.schematic.addConnection(shared.id, feed).accepted);
+        Connection branch{newId<ConnectionTag>()};
+        branch.blockEndpointA = port.id;
+        branch.endpointB = load.input;
+        QVERIFY(project.schematic.addConnection(local.id, branch).accepted);
+    }
+    const auto result = Calculator{}.calculate(project);
+    QCOMPARE(result.totalSourcePower.value, 10.);
+    QCOMPARE(result.blocks.at(consumers.at(0)).input.value, 3.);
+    QCOMPARE(result.blocks.at(consumers.at(1)).input.value, 7.);
+}
 static void join(Project& p,const NetId& rail,const PortId& a,const PortId& b){QVERIFY(p.schematic.addConnection(rail,{newId<ConnectionTag>(),a,b}).accepted);}
 static Project chain(Component converter,VoltageV sourceVoltage,PowerW loadPower){Project p;p.name="test";auto source=makeSource("source",sourceVoltage);auto load=makeLoad("load",loadPower);auto n1=makeNet("input"),n2=makeNet("output");auto so=*source.output,ci=*converter.input,co=*converter.output,li=*load.input;p.schematic.addComponent(source);p.schematic.addComponent(converter);p.schematic.addComponent(load);p.schematic.addNet(n1);p.schematic.addNet(n2);join(p,n1.id,so,ci);join(p,n2.id,li,co);return p;}
 void DomainTests::directLoad(){Project p;auto s=makeSource("S",{28}),l=makeLoad("L",{10});auto n=makeNet("28V");auto sid=s.id;auto lid=l.id;auto so=*s.output;auto li=*l.input;p.schematic.addComponent(s);p.schematic.addComponent(l);p.schematic.addNet(n);join(p,n.id,li,so);auto r=Calculator{}.calculate(p);QCOMPARE(r.status,AnalysisStatus::Valid);QCOMPARE(r.totalSourcePower.value,10.0);QCOMPARE(r.components[lid].input.value,10.0);QCOMPARE(r.components[sid].current.value,10.0/28.0);}

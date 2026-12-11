@@ -30,6 +30,7 @@ table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bf
 <p>La fenêtre principale contient le schéma au centre, les modes à gauche et les propriétés et profils à droite. Le schéma est indépendant de sa disposition graphique : déplacer une carte ou une étiquette ne change pas le calcul.</p>
 <div class="figure"><img src="manual-main.png" alt="Fenêtre principale"><div class="caption">Fenêtre principale : modes, schéma et inspecteurs.</div></div>
 <p>Sélectionnez une carte pour modifier son nom et ses paramètres. Toutes les modifications métier passent par l’historique <b>Annuler/Rétablir</b>.</p>
+<p>Pour copier un composant ou un bloc, sélectionnez-le dans le schéma et choisissez <b>Édition → Dupliquer</b>. Les ports du composant ou les ports externes du bloc sont déconnectés. Un bloc conserve ses connexions internes, y compris celles de ses sous-blocs. Sa carte ODB++ et ses associations sont reprises sur la copie et restent éditables séparément.</p>
 
 <h2 id="components">Composants</h2>
 <table><tr><th>Type</th><th>Rôle</th><th>Paramètres principaux</th></tr>
@@ -42,6 +43,7 @@ table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bf
 
 <h2 id="connections">Connexions et rails</h2>
 <p>Maintenez le bouton gauche sur un port, déplacez la souris puis relâchez-la sur un port compatible. Une sortie peut alimenter plusieurs connexions ; une entrée ne peut recevoir qu’une connexion.</p>
+<p>Pour publier un signal issu d’un sous-bloc, tirez une liaison depuis son port vers un espace libre dans le schéma parent. Sélectionnez le rail avec <kbd>Ctrl</kbd> + clic pour le renommer dans les propriétés, puis utilisez le menu contextuel pour le promouvoir en entrée ou en sortie du bloc parent.</p>
 <ul><li>Un clic sélectionne une connexion et affiche ses poignées.</li><li><kbd>Ctrl</kbd> + clic sélectionne le rail entier.</li><li>Un double-clic sur le câble ajoute un point de passage ; un double-clic sur le losange le supprime.</li><li>Une extrémité déposée dans le vide devient pendante et porte une croix rouge. Glissez cette croix vers un port pour la raccorder.</li></ul>
 <p>Chaque rail possède un label unique, automatique ou manuel. Son infobulle présente la tension et la puissance agrégée ; son UUID reste réservé à l’inspecteur technique.</p>
 

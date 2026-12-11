@@ -35,10 +35,75 @@ AnalysisResult Calculator::calculate(const Project&p,std::optional<ModeId>mid,st
  for(const auto&[railId,rail]:s.nets())for(const auto&connection:rail.connections){auto result=o.connections.find(connection.id);if(result==o.connections.end())continue;bool hasComponentConsumer=false;for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint&&s.ports().at(*endpoint).direction==PortDirection::Input)hasComponentConsumer=true;if(hasComponentConsumer)continue;for(auto endpoint:{connection.blockEndpointA,connection.blockEndpointB})if(endpoint){const auto[block,port]=blockPortOwner(*endpoint);if(!block||!port)continue;const bool externalFace=rail.scope==block->parent;const bool internalFace=rail.scope==std::optional<BlockId>{block->id};const bool consumes=externalFace?port->direction==PortDirection::Input:internalFace&&port->direction==PortDirection::Output;if(!consumes)continue;const auto downstream=externalFace?std::optional<RailId>{port->internalRail}:railForExternalFace(*block,*port);if(!downstream||!o.rails.contains(*downstream))continue;auto&value=result->second;value.power.value=demandBeyondPort(*downstream,port->id);value.state=o.rails.at(*downstream).state;if(!value.voltage)value.voltage=o.rails.at(*downstream).voltage;if(value.voltage&&std::abs(value.voltage->value)>0)value.current.value=value.power.value/std::abs(value.voltage->value);break;}}
  std::function<std::set<ComponentId>(ContainerId)> members=[&](ContainerId cid){std::set<ComponentId> all;auto it=s.containers().find(cid);if(it==s.containers().end())return all;all.insert(it->second.components.begin(),it->second.components.end());for(auto&[childId,child]:s.containers())if(child.parent==cid){auto nested=members(childId);all.insert(nested.begin(),nested.end());}return all;};
  auto connectedRails=[&](RailId start){std::set<RailId>group;std::function<void(RailId)>collect=[&](RailId current){if(!group.insert(current).second||!s.nets().contains(current))return;for(const auto&connection:s.nets().at(current).connections)for(auto endpoint:{connection.blockEndpointA,connection.blockEndpointB})if(endpoint)for(const auto&[otherId,other]:s.nets())if(otherId!=current&&std::ranges::any_of(other.connections,[&](const auto&candidate){return candidate.blockEndpointA==*endpoint||candidate.blockEndpointB==*endpoint;}))collect(otherId);};collect(start);return group;};
- for(auto&[cid,container]:s.containers()){auto inside=members(cid);ContainerResult cr;for(auto id:inside)cr.loss.value+=o.components[id].loss.value;std::set<RailId>processed;for(const auto&[railId,rail]:s.nets()){(void)rail;if(processed.contains(railId))continue;const auto group=connectedRails(railId);processed.insert(group.begin(),group.end());std::set<ComponentId>producers,consumers;for(const auto member:group)for(const auto&connection:s.nets().at(member).connections)for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint){const auto&port=s.ports().at(*endpoint);if(port.direction==PortDirection::Output)producers.insert(port.owner);else consumers.insert(port.owner);}const bool producerInside=std::ranges::any_of(producers,[&](ComponentId id){return inside.contains(id);});if(producerInside){for(const auto consumer:consumers)if(!inside.contains(consumer))cr.output.value+=o.components[consumer].input.value;}else{for(const auto consumer:consumers)if(inside.contains(consumer))cr.input.value+=o.components[consumer].input.value;}}o.containers[cid]=cr;}
- auto boundary=[&](const std::set<ComponentId>&inside){BlockResult result;result.totalComponents=inside.size();bool hasError=false,hasOff=false;for(auto id:inside){const auto&component=o.components.at(id);result.loss.value+=component.loss.value;result.poweredComponents+=component.state==EntityState::Powered;hasError|=component.state==EntityState::Error;hasOff|=component.state==EntityState::Off;}if(hasError)result.state=EntityState::Error;else if(result.totalComponents==0||result.poweredComponents==0)result.state=hasOff?EntityState::Off:EntityState::Unpowered;else if(result.poweredComponents==result.totalComponents)result.state=EntityState::Powered;else result.state=EntityState::Unpowered;for(const auto&[nid,n]:s.nets()){(void)nid;for(const auto&connection:n.connections){if(!connection.endpointA||!connection.endpointB)continue;std::optional<ComponentId>producer,consumer;for(auto endpoint:{connection.endpointA,connection.endpointB}){const auto&port=s.ports().at(*endpoint);if(port.direction==PortDirection::Output)producer=port.owner;else consumer=port.owner;}if(!producer||!consumer)continue;const bool producerInside=inside.contains(*producer),consumerInside=inside.contains(*consumer);if(consumerInside&&!producerInside)result.input.value+=o.components[*consumer].input.value;if(producerInside&&!consumerInside)result.output.value+=o.components[*consumer].input.value;}}return result;};
+ struct RailConsumers {
+   std::set<ComponentId> producers;
+   std::set<ComponentId> consumers;
+ };
+ std::vector<RailConsumers> networks;
+ std::set<RailId> processed;
+ for (const auto& [railId, rail] : s.nets()) {
+   if (processed.contains(railId)) continue;
+   const auto group = connectedRails(railId);
+   processed.insert(group.begin(), group.end());
+   auto& network = networks.emplace_back();
+   for (const auto member : group)
+     for (const auto& connection : s.nets().at(member).connections)
+       for (const auto& endpoint : {connection.endpointA, connection.endpointB}) {
+         if (!endpoint) continue;
+         const auto& port = s.ports().at(*endpoint);
+         auto& owners = port.direction == PortDirection::Output ? network.producers : network.consumers;
+         owners.insert(port.owner);
+       }
+ }
+ const auto boundaryFlows = [&](const std::set<ComponentId>& inside, auto& result) {
+   for (const auto& network : networks) {
+     const bool producerInside = std::ranges::any_of(network.producers,
+         [&](const ComponentId& producer) { return inside.contains(producer); });
+     for (const auto& consumer : network.consumers) {
+       const bool consumerInside = inside.contains(consumer);
+       if (producerInside == consumerInside) continue;
+       auto& power = producerInside ? result.output : result.input;
+       power.value += o.components.at(consumer).input.value;
+     }
+   }
+ };
+ for (const auto& [id, container] : s.containers()) {
+   const auto inside = members(id);
+   auto& result = o.containers[id];
+   for (const auto& component : inside) result.loss.value += o.components.at(component).loss.value;
+   boundaryFlows(inside, result);
+ }
  std::function<std::set<ComponentId>(BlockId)>blockMembers=[&](BlockId id){std::set<ComponentId>all;const auto found=p.blocks.find(id);if(found==p.blocks.end())return all;all.insert(found->second.components.begin(),found->second.components.end());for(const auto container:found->second.containers){auto nested=members(container);all.insert(nested.begin(),nested.end());}for(const auto&[childId,child]:p.blocks)if(child.parent==id){auto nested=blockMembers(childId);all.insert(nested.begin(),nested.end());}return all;};
- for(const auto&[id,block]:p.blocks){auto value=boundary(blockMembers(id));for(const auto&port:block.ports){std::optional<RailId>parentRail;for(const auto&[railId,rail]:s.nets())if(rail.scope==block.parent)for(const auto&connection:rail.connections)if(connection.blockEndpointA==port.id||connection.blockEndpointB==port.id)parentRail=railId;if(port.direction==PortDirection::Input){if(parentRail)value.input.value+=o.rails.at(port.internalRail).power.value;else{value.state=EntityState::Error;o.status=AnalysisStatus::Incomplete;o.diagnostics.push_back({"block.port.input.unconnected",Severity::Error,"Port d’entrée non connecté",port.id.value()});}}else if(parentRail)value.output.value+=o.rails.at(*parentRail).power.value;else{o.diagnostics.push_back({"block.port.output.unused",Severity::Warning,"Sortie de bloc non utilisée",port.id.value()});if(o.status==AnalysisStatus::Valid)o.status=AnalysisStatus::Warning;}}o.blocks[id]=value;}
+ for (const auto& [id, block] : p.blocks) {
+   const auto inside = blockMembers(id);
+   auto& result = o.blocks[id];
+   result.totalComponents = inside.size();
+   bool hasError = false, hasOff = false;
+   for (const auto& componentId : inside) {
+     const auto& component = o.components.at(componentId);
+     result.loss.value += component.loss.value;
+     result.poweredComponents += component.state == EntityState::Powered;
+     hasError |= component.state == EntityState::Error;
+     hasOff |= component.state == EntityState::Off;
+   }
+   if (hasError) result.state = EntityState::Error;
+   else if (result.poweredComponents == 0) result.state = hasOff ? EntityState::Off : EntityState::Unpowered;
+   else if (result.poweredComponents == result.totalComponents) result.state = EntityState::Powered;
+   boundaryFlows(inside, result);
+   for (const auto& port : block.ports) {
+     if (railForExternalFace(block, port)) continue;
+     if (port.direction == PortDirection::Input) {
+       result.state = EntityState::Error;
+       o.status = AnalysisStatus::Incomplete;
+       o.diagnostics.push_back({"block.port.input.unconnected", Severity::Error,
+                                "Port d’entrée non connecté", port.id.value()});
+     } else {
+       o.diagnostics.push_back({"block.port.output.unused", Severity::Warning,
+                                "Sortie de bloc non utilisée", port.id.value()});
+       if (o.status == AnalysisStatus::Valid) o.status = AnalysisStatus::Warning;
+     }
+   }
+ }
  for(const auto&[railId,rail]:s.nets())if(rail.scope){const auto block=p.blocks.find(*rail.scope);if(block==p.blocks.end())continue;const bool published=std::ranges::any_of(block->second.ports,[&](const auto&port){return port.internalRail==railId;});if(published)continue;const bool reachesBoundary=std::ranges::any_of(rail.connections,[](const auto&connection){return(!connection.endpointA&&!connection.blockEndpointA)||(!connection.endpointB&&!connection.blockEndpointB);});if(reachesBoundary){o.diagnostics.push_back({"block.port.missing",Severity::Warning,"Rail traversant sans port publié",railId.value()});if(o.status==AnalysisStatus::Valid)o.status=AnalysisStatus::Warning;}}
  if(pid){auto pfi=p.profiles.find(*pid);if(pfi==p.profiles.end()){o.status=AnalysisStatus::Incomplete;o.diagnostics.push_back({"profile.missing",Severity::Error,"Profil absent",pid->value()});}else if(!validateProfiles(p).accepted){o.status=AnalysisStatus::Incomplete;o.diagnostics.push_back({"profile.invalid",Severity::Error,"Profil invalide",pid->value()});}else{auto warn=[&](std::string c,LimitEntity entity,std::string id,LimitMetric metric,double actual,double limit){o.diagnostics.push_back({std::move(c),Severity::Warning,"Seuil dépassé",id});o.limitViolations.push_back({entity,metric,std::move(id),actual,limit});if(o.status==AnalysisStatus::Valid)o.status=AnalysisStatus::Warning;};for(auto&[id,m]:pfi->second.sourcePowerMax)if(o.components[id].output.value>m.value)warn("source.power",LimitEntity::Component,id.value(),LimitMetric::SourcePower,o.components[id].output.value,m.value);for(auto&[id,m]:pfi->second.sourceCurrentMax)if(o.components[id].current.value>m.value)warn("source.current",LimitEntity::Component,id.value(),LimitMetric::SourceCurrent,o.components[id].current.value,m.value);for(auto&[id,m]:pfi->second.componentLossMax)if(o.components[id].loss.value>m.value)warn("component.loss",LimitEntity::Component,id.value(),LimitMetric::ComponentLoss,o.components[id].loss.value,m.value);for(auto&[id,m]:pfi->second.containerLossMax)if(o.containers[id].loss.value>m.value)warn("container.loss",LimitEntity::Container,id.value(),LimitMetric::ContainerLoss,o.containers[id].loss.value,m.value);for(auto&[id,m]:pfi->second.blockLossMax)if(o.blocks[id].loss.value>m.value)warn("block.loss",LimitEntity::Block,id.value(),LimitMetric::BlockLoss,o.blocks[id].loss.value,m.value);if(pfi->second.globalLossMax&&o.totalSourcePower.value>pfi->second.globalLossMax->value)warn("global.loss",LimitEntity::System,"",LimitMetric::SystemPower,o.totalSourcePower.value,pfi->second.globalLossMax->value);}}
  return o;}
