@@ -213,7 +213,7 @@ private:
 }
 
 BoardViewWindow::BoardViewWindow(application::ProjectService&service,std::function<void(BlockId,std::string)>beginAssociation,std::function<void()>projectChanged,QWidget*parent,std::shared_ptr<const persistence::ProjectArchives> archives):QMainWindow(parent),archives_(std::move(archives)),service_(service),beginAssociation_(std::move(beginAssociation)),projectChanged_(std::move(projectChanged)){
- setWindowTitle("Vue de carte ODB++");setAttribute(Qt::WA_DeleteOnClose,false);resize(1100,700);auto*toolbar=addToolBar("Carte");blockSelector_=new QComboBox(this);blockSelector_->setMinimumWidth(220);toolbar->addWidget(blockSelector_);previousLayerAction_=toolbar->addAction("‹");previousLayerAction_->setObjectName("odbPreviousLayerAction");layerSelector_=new QComboBox(this);layerSelector_->setObjectName("odbLayerSelector");layerSelector_->setMinimumWidth(190);toolbar->addWidget(layerSelector_);nextLayerAction_=toolbar->addAction("›");nextLayerAction_->setObjectName("odbNextLayerAction");auto*fit=toolbar->addAction("Ajuster");toolbar->addSeparator();auto*viewGroup=new QActionGroup(this);viewGroup->setExclusive(true);physicalViewAction_=toolbar->addAction("Vue physique");thermalViewAction_=toolbar->addAction("Vue dissipative");for(auto*action:{physicalViewAction_,thermalViewAction_}){action->setCheckable(true);viewGroup->addAction(action);}physicalViewAction_->setChecked(true);toolbar->addWidget(new QLabel("Analyse :",this));analysisSelector_=new QComboBox(this);analysisSelector_->setObjectName("odbThermalAnalysisSelector");analysisSelector_->setMinimumWidth(150);toolbar->addWidget(analysisSelector_);toolbar->addSeparator();showReferencesAction_=toolbar->addAction("Repères");showReferencesAction_->setObjectName("odbReferencesAction");showCopperDensityAction_=toolbar->addAction("Cuivre");showCopperDensityAction_->setObjectName("odbCopperAction");for(auto*action:{showReferencesAction_,showCopperDensityAction_})action->setCheckable(true);showReferencesAction_->setChecked(true);showCopperDensityAction_->setChecked(true);auto*layers=toolbar->addAction("Couches…");layers->setObjectName("odbLayersAction");search_=new QLineEdit(this);search_->setPlaceholderText("Rechercher un repère");search_->setMaximumWidth(220);toolbar->addWidget(search_);auto*configure=toolbar->addAction("Configuration de la carte…");table_=new QTableWidget(this);table_->setObjectName("odbComponentsTable");table_->setColumnCount(6);table_->setHorizontalHeaderLabels({"Référence","Face","Package","Catégorie","Composant power budget associé","Chemin hiérarchique"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setStretchLastSection(true);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setContextMenuPolicy(Qt::CustomContextMenu);splitter_=new QSplitter(this);boardViews_=new QStackedWidget(splitter_);
+ setWindowTitle("Vue de carte ODB++");setAttribute(Qt::WA_DeleteOnClose,false);resize(1100,700);auto*toolbar=addToolBar("Carte");blockSelector_=new QComboBox(this);blockSelector_->setMinimumWidth(220);toolbar->addWidget(blockSelector_);previousLayerAction_=toolbar->addAction("‹");previousLayerAction_->setObjectName("odbPreviousLayerAction");layerSelector_=new QComboBox(this);layerSelector_->setObjectName("odbLayerSelector");layerSelector_->setMinimumWidth(190);toolbar->addWidget(layerSelector_);nextLayerAction_=toolbar->addAction("›");nextLayerAction_->setObjectName("odbNextLayerAction");auto*fit=toolbar->addAction("Ajuster");toolbar->addSeparator();auto*viewGroup=new QActionGroup(this);viewGroup->setExclusive(true);physicalViewAction_=toolbar->addAction("Vue physique");thermalViewAction_=toolbar->addAction("Vue dissipative");for(auto*action:{physicalViewAction_,thermalViewAction_}){action->setCheckable(true);viewGroup->addAction(action);}physicalViewAction_->setChecked(true);toolbar->addWidget(new QLabel("Analyse :",this));analysisSelector_=new QComboBox(this);analysisSelector_->setObjectName("odbThermalAnalysisSelector");analysisSelector_->setMinimumWidth(150);toolbar->addWidget(analysisSelector_);toolbar->addSeparator();showReferencesAction_=toolbar->addAction("Repères");showReferencesAction_->setObjectName("odbReferencesAction");showCopperDensityAction_=toolbar->addAction("Cuivre");showCopperDensityAction_->setObjectName("odbCopperAction");for(auto*action:{showReferencesAction_,showCopperDensityAction_})action->setCheckable(true);showReferencesAction_->setChecked(true);showCopperDensityAction_->setChecked(true);auto*layers=toolbar->addAction("Couches…");layers->setObjectName("odbLayersAction");auto*configure=toolbar->addAction("Configuration de la carte…");table_=new QTableWidget(this);table_->setObjectName("odbComponentsTable");table_->setColumnCount(6);table_->setHorizontalHeaderLabels({"Référence","Face","Package","Catégorie","Composant power budget associé","Chemin hiérarchique"});table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);table_->horizontalHeader()->setStretchLastSection(true);table_->setSelectionBehavior(QAbstractItemView::SelectRows);table_->setSelectionMode(QAbstractItemView::SingleSelection);table_->setEditTriggers(QAbstractItemView::NoEditTriggers);table_->setContextMenuPolicy(Qt::CustomContextMenu);splitter_=new QSplitter(this);boardViews_=new QStackedWidget(splitter_);
     boardColors_ = defaultPalette();
     QSettings paletteSettings;
     paletteSettings.beginGroup("odbBoardView/palette");
@@ -281,15 +281,53 @@ BoardViewWindow::BoardViewWindow(application::ProjectService&service,std::functi
     }
     boardViews_->addWidget(sdkBoard_);
     splitter_->addWidget(boardViews_);
-    connect(sdkBoard_,&odbdesign::BoardWidget::placementSelectionChanged,this,&BoardViewWindow::sdkSelectionChanged);splitter_->addWidget(table_);splitter_->setStretchFactor(0,3);splitter_->setStretchFactor(1,2);setCentralWidget(splitter_);renderStatus_=new QLabel(this);statusBar()->addWidget(renderStatus_,1);
+    connect(sdkBoard_,&odbdesign::BoardWidget::placementSelectionChanged,this,&BoardViewWindow::sdkSelectionChanged);
+    auto *tablePanel = new QWidget(splitter_);
+    auto *tableLayout = new QVBoxLayout(tablePanel);
+    tableLayout->setContentsMargins(0, 0, 0, 0);
+    search_ = new QLineEdit(tablePanel);
+    search_->setObjectName("odbComponentsFilter");
+    search_->setAccessibleName("Filtrer les composants");
+    search_->setPlaceholderText("Filtrer le tableau…");
+    search_->setClearButtonEnabled(true);
+    tableLayout->addWidget(search_);
+    tableLayout->addWidget(table_, 1);
+    table_->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
+    table_->setSortingEnabled(true);
+    connect(table_->model(), &QAbstractItemModel::layoutChanged, this, [this] {
+        if (!synchronizing_)
+            applyComponentFilter();
+    });
+    splitter_->addWidget(tablePanel);splitter_->setStretchFactor(0,3);splitter_->setStretchFactor(1,2);setCentralWidget(splitter_);renderStatus_=new QLabel(this);statusBar()->addWidget(renderStatus_,1);
  connect(blockSelector_,&QComboBox::currentIndexChanged,this,[this](int index){if(index<0)return;activeBlock_=BlockId{blockSelector_->itemData(index).toString().toStdString()};selectedReference_.clear();rebuild();});connect(layerSelector_,&QComboBox::currentIndexChanged,this,[this](int index){activateLayer(index);});connect(previousLayerAction_,&QAction::triggered,this,[this]{activateLayer(layerSelector_->currentIndex()-1);});connect(nextLayerAction_,&QAction::triggered,this,[this]{activateLayer(layerSelector_->currentIndex()+1);});connect(physicalViewAction_,&QAction::triggered,this,[this]{thermalView_=false;{const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(physicalCopper_);}analysisSelector_->setEnabled(false);renderBoard();});connect(thermalViewAction_,&QAction::triggered,this,[this]{thermalView_=true;{const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(thermalCopper_);}analysisSelector_->setEnabled(true);renderBoard();});connect(analysisSelector_,&QComboBox::currentIndexChanged,this,[this](int index){if(index<0)return;const auto value=analysisSelector_->itemData(index).toString();thermalMode_=value.isEmpty()?std::nullopt:std::optional<ModeId>{ModeId{value.toStdString()}};if(thermalView_)renderBoard();});connect(fit,&QAction::triggered,this,[this]{if(boardViews_->currentWidget()==sdkBoard_)sdkBoard_->fitBoard();});for(auto*action:{showReferencesAction_,showCopperDensityAction_})connect(action,&QAction::toggled,this,[this]{renderBoard();});connect(showCopperDensityAction_, &QAction::toggled, this, [this](bool visible) {
         (thermalView_ ? thermalCopper_ : physicalCopper_) = visible;
     });
-    connect(layers,&QAction::triggered,this,[this]{openLayers();});connect(search_,&QLineEdit::returnPressed,this,[this]{const auto query=search_->text().trimmed();if(query.isEmpty())return;for(int row=0;row<table_->rowCount();++row)if(table_->item(row,0)->text().contains(query,Qt::CaseInsensitive)){selectReference(table_->item(row,0)->text(),true);break;}});connect(configure,&QAction::triggered,this,[this]{openConfiguration();});connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
+    connect(layers,&QAction::triggered,this,[this]{openLayers();});
+    connect(search_, &QLineEdit::textChanged, this, [this] {
+        applyComponentFilter();
+        if (!selectedReference_.isEmpty())
+            selectReference(selectedReference_);
+    });
+    connect(search_, &QLineEdit::returnPressed, this, [this] {
+        if (search_->text().trimmed().isEmpty())
+            return;
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            if (!table_->isRowHidden(row)) {
+                selectReference(table_->item(row, 0)->text(), true);
+                break;
+            }
+        }
+    });connect(configure,&QAction::triggered,this,[this]{openConfiguration();});connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
         if (synchronizing_) return;
         const auto rows = table_->selectionModel()->selectedRows();
         if (rows.isEmpty()) clearSelection();
         else selectReference(table_->item(rows.front().row(), 0)->text(), true);
+    });
+    connect(table_, &QTableWidget::itemClicked, this, [this](const QTableWidgetItem *item) {
+        const auto side = table_->item(item->row(), 1)->text() == "Bottom"
+            ? BoardLayerPosition::Bottom : BoardLayerPosition::Top;
+        if (layerPosition(layerSelector_->currentIndex()) != side)
+            selectReference(table_->item(item->row(), 0)->text(), true);
     });
     connect(table_, &QWidget::customContextMenuRequested, this, [this](const QPoint& position) {
         if (const auto* item = table_->itemAt(position))
@@ -318,7 +356,22 @@ void BoardViewWindow::rebuildAnalysisSelector(){const auto previous=thermalMode_
 const BoardLayer* BoardViewWindow::activeLayer()const{if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_)||!service_.project().blocks.at(*activeBlock_).board)return nullptr;const auto&layers=service_.project().blocks.at(*activeBlock_).board->layers;const auto found=std::ranges::find_if(layers,[this](const auto&layer){return layer.name==activeLayerName_;});return found==layers.end()?nullptr:&*found;}
 
 void BoardViewWindow::rebuildLayerSelector(){const auto previous=activeLayerName_;layerSelector_->blockSignals(true);layerSelector_->clear();if(activeBlock_&&service_.project().blocks.contains(*activeBlock_)&&service_.project().blocks.at(*activeBlock_).board){int fallbackIndex=0;for(const auto&layer:service_.project().blocks.at(*activeBlock_).board->layers)if(layer.type!=BoardLayerType::Dielectric){++fallbackIndex;const auto label=layer.copperIndex>0?layerLabel(layer):QString("Couche %1 — %2").arg(fallbackIndex).arg(QString::fromStdString(layer.name));layerSelector_->addItem(label,QString::fromStdString(layer.name));}}int index=layerSelector_->findData(QString::fromStdString(previous));if(index<0&&layerSelector_->count())index=0;layerSelector_->setCurrentIndex(index);layerSelector_->blockSignals(false);activateLayer(index);}
-void BoardViewWindow::activateLayer(int index){if(index<0||index>=layerSelector_->count()){previousLayerAction_->setEnabled(false);nextLayerAction_->setEnabled(false);activeLayerName_.clear();return;}layerSelector_->blockSignals(true);layerSelector_->setCurrentIndex(index);layerSelector_->blockSignals(false);activeLayerName_=layerSelector_->itemData(index).toString().toStdString();previousLayerAction_->setEnabled(index>0);nextLayerAction_->setEnabled(index+1<layerSelector_->count());const auto*layer=activeLayer();const auto position=layer&&layer->position!=BoardLayerPosition::NotApplicable?layer->position:(index==0?BoardLayerPosition::Top:(index+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool internal=position==BoardLayerPosition::Internal;bottom_=position==BoardLayerPosition::Bottom;thermalViewAction_->setEnabled(!internal);if(internal&&thermalView_){thermalView_=false;physicalViewAction_->setChecked(true);thermalViewAction_->setChecked(false);analysisSelector_->setEnabled(false);const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(physicalCopper_);}rebuildTable();renderBoard();}
+BoardLayerPosition BoardViewWindow::layerPosition(int index) const
+{
+    if (activeBlock_ && index >= 0 && index < layerSelector_->count()) {
+        const auto& board = *service_.project().blocks.at(*activeBlock_).board;
+        const auto name = layerSelector_->itemData(index).toString().toStdString();
+        const auto layer = std::ranges::find(board.layers, name, &BoardLayer::name);
+        if (layer != board.layers.end() && layer->position != BoardLayerPosition::NotApplicable)
+            return layer->position;
+    }
+    if (index <= 0)
+        return BoardLayerPosition::Top;
+    return index == layerSelector_->count() - 1
+        ? BoardLayerPosition::Bottom : BoardLayerPosition::Internal;
+}
+
+void BoardViewWindow::activateLayer(int index){if(index<0||index>=layerSelector_->count()){previousLayerAction_->setEnabled(false);nextLayerAction_->setEnabled(false);activeLayerName_.clear();return;}layerSelector_->blockSignals(true);layerSelector_->setCurrentIndex(index);layerSelector_->blockSignals(false);activeLayerName_=layerSelector_->itemData(index).toString().toStdString();previousLayerAction_->setEnabled(index>0);nextLayerAction_->setEnabled(index+1<layerSelector_->count());const auto position=layerPosition(index);const bool internal=position==BoardLayerPosition::Internal;bottom_=position==BoardLayerPosition::Bottom;thermalViewAction_->setEnabled(!internal);if(internal&&thermalView_){thermalView_=false;physicalViewAction_->setChecked(true);thermalViewAction_->setChecked(false);analysisSelector_->setEnabled(false);const QSignalBlocker blocker(showCopperDensityAction_);showCopperDensityAction_->setChecked(physicalCopper_);}renderBoard();}
 void BoardViewWindow::refresh(std::optional<BlockId>preferred,const QString&reference){const auto previous=preferred?QString::fromStdString(preferred->value()):(activeBlock_?QString::fromStdString(activeBlock_->value()):QString{});blockSelector_->blockSignals(true);blockSelector_->clear();for(const auto&[id,block]:service_.project().blocks)if(block.board)blockSelector_->addItem(QString::fromStdString(block.name),QString::fromStdString(id.value()));int index=blockSelector_->findData(previous);if(index<0&&blockSelector_->count())index=0;blockSelector_->setCurrentIndex(index);blockSelector_->blockSignals(false);activeBlock_=index>=0?std::optional<BlockId>{BlockId{blockSelector_->itemData(index).toString().toStdString()}}:std::nullopt;rebuildAnalysisSelector();selectedReference_=reference;rebuild();}
 void BoardViewWindow::rebuild(){
     QString boardHash;
@@ -338,8 +391,23 @@ void BoardViewWindow::rebuild(){
         const QSignalBlocker blocker(showCopperDensityAction_);
         showCopperDensityAction_->setChecked(physicalCopper_);
     }
-    if(table_->horizontalHeaderItem(4))table_->horizontalHeaderItem(4)->setText("Cible power budget associée");rebuildLayerSelector();if(!activeLayer()){rebuildTable();renderBoard();}}
-void BoardViewWindow::rebuildTable(){const QScopedValueRollback guard(synchronizing_,true);table_->setRowCount(0);if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_))return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;const auto*layer=activeLayer();const auto position=layer&&layer->position!=BoardLayerPosition::NotApplicable?layer->position:(layerSelector_->currentIndex()==0?BoardLayerPosition::Top:(layerSelector_->currentIndex()+1==layerSelector_->count()?BoardLayerPosition::Bottom:BoardLayerPosition::Internal));const bool external=position==BoardLayerPosition::Top||position==BoardLayerPosition::Bottom,bottom=position==BoardLayerPosition::Bottom;for(const auto&component:board.components){if(!external||!component.included||bottom!=(sideName(component.side)=="Bottom"))continue;const int row=table_->rowCount();table_->insertRow(row);table_->setItem(row,0,new QTableWidgetItem(QString::fromStdString(component.reference)));table_->setItem(row,1,new QTableWidgetItem(sideName(component.side)));table_->setItem(row,2,new QTableWidgetItem(QString::fromStdString(component.packageName)));table_->setItem(row,3,new QTableWidgetItem(categoryName(component.category)));QString associated,path;if(const auto*association=associationForReference(board,QString::fromStdString(component.reference))){if(const auto info=service_.describeBoardAssociationTarget(association->target)){associated=QString::fromStdString(info->type+" · "+info->name);path=QString::fromStdString(info->path);}}table_->setItem(row,4,new QTableWidgetItem(associated));table_->setItem(row,5,new QTableWidgetItem(path));}}
+    if(table_->horizontalHeaderItem(4))table_->horizontalHeaderItem(4)->setText("Cible power budget associée");rebuildTable();rebuildLayerSelector();if(!activeLayer())renderBoard();}
+void BoardViewWindow::rebuildTable(){const QScopedValueRollback guard(synchronizing_,true);table_->setRowCount(0);if(!activeBlock_||!service_.project().blocks.contains(*activeBlock_))return;const auto&board=*service_.project().blocks.at(*activeBlock_).board;table_->setSortingEnabled(false);for(const auto&component:board.components){if(!component.included)continue;const int row=table_->rowCount();table_->insertRow(row);table_->setItem(row,0,new QTableWidgetItem(QString::fromStdString(component.reference)));table_->setItem(row,1,new QTableWidgetItem(sideName(component.side)));table_->setItem(row,2,new QTableWidgetItem(QString::fromStdString(component.packageName)));table_->setItem(row,3,new QTableWidgetItem(categoryName(component.category)));QString associated,path;if(const auto*association=associationForReference(board,QString::fromStdString(component.reference))){if(const auto info=service_.describeBoardAssociationTarget(association->target)){associated=QString::fromStdString(info->type+" · "+info->name);path=QString::fromStdString(info->path);}}table_->setItem(row,4,new QTableWidgetItem(associated));table_->setItem(row,5,new QTableWidgetItem(path));}
+    table_->setSortingEnabled(true);
+    applyComponentFilter();
+}
+
+void BoardViewWindow::applyComponentFilter()
+{
+    const QScopedValueRollback guard(synchronizing_, true);
+    const auto query = search_->text().trimmed();
+    for (int row = 0; row < table_->rowCount(); ++row) {
+        bool matches = query.isEmpty();
+        for (int column = 0; !matches && column < table_->columnCount(); ++column)
+            matches = table_->item(row, column)->text().contains(query, Qt::CaseInsensitive);
+        table_->setRowHidden(row, !matches);
+    }
+}
 void BoardViewWindow::renderBoard(){
   const QScopedValueRollback guard(synchronizing_, true);
   sdkBoard_->setPlacementToolTipProvider({});
@@ -354,7 +422,9 @@ void BoardViewWindow::renderBoard(){
   }
   const auto& board = *service_.project().blocks.at(*activeBlock_).board;
   const auto* selectedLayer = activeLayer();
-  const bool externalLayer = table_->rowCount() > 0;
+  const auto position = layerPosition(layerSelector_->currentIndex());
+  const bool externalLayer = position == BoardLayerPosition::Top ||
+                             position == BoardLayerPosition::Bottom;
   std::optional<application::BoardThermalMap> thermal;
   std::map<QString, const application::BoardThermalReference*> thermalReferences;
   if (thermalView_) {
@@ -620,8 +690,24 @@ void BoardViewWindow::selectReference(const QString& reference, bool fromTable)
         return;
     }
     selectedReference_ = table_->item(matchedRow, 0)->text();
-    table_->selectRow(matchedRow);
-    table_->scrollToItem(table_->item(matchedRow, 0));
+    if (table_->isRowHidden(matchedRow)) {
+        table_->clearSelection();
+    } else {
+        table_->selectRow(matchedRow);
+        table_->scrollToItem(table_->item(matchedRow, 0));
+    }
+    if (fromTable) {
+        const auto side = table_->item(matchedRow, 1)->text() == "Bottom"
+            ? BoardLayerPosition::Bottom : BoardLayerPosition::Top;
+        if (layerPosition(layerSelector_->currentIndex()) != side) {
+            for (int index = 0; index < layerSelector_->count(); ++index) {
+                if (layerPosition(index) == side) {
+                    activateLayer(index);
+                    break;
+                }
+            }
+        }
+    }
     if (boardViews_->currentWidget() == sdkBoard_)
         applySdkSelection(fromTable);
 }

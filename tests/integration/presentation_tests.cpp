@@ -362,15 +362,33 @@ void PresentationTests::odbDesignSynchronizesGenericPlacementsAfterReload()
     QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
     QCOMPARE(table->selectionModel()->selectedRows().front().row(), row);
   };
-  QCOMPARE(table->rowCount(), 2);
+  QCOMPARE(table->rowCount(), 3);
   QCOMPARE(table->item(0, 0)->text(), QStringLiteral("G_UNASSIGNED_1"));
   QCOMPARE(table->item(1, 0)->text(), QStringLiteral("G_UNASSIGNED_2"));
   verifySelection(0, "comp_+_top", 1, 5);
   verifySelection(1, "comp_+_top", 3, 15);
-  layers->setCurrentIndex(1);
-  QCOMPARE(table->rowCount(), 1);
+
+  auto* filter = window.findChild<QLineEdit*>("odbComponentsFilter");
+  QVERIFY(filter);
+  filter->setText("G_UNASSIGNED_2");
+  QVERIFY(table->isRowHidden(0));
+  table->horizontalHeader()->setSortIndicator(0, Qt::DescendingOrder);
+  QCOMPARE(table->item(1, 0)->text(), QStringLiteral("G_UNASSIGNED_2"));
+  QVERIFY(table->isRowHidden(0));
+  QVERIFY(!table->isRowHidden(1));
+  QTest::keyClick(filter, Qt::Key_Return);
+  QCOMPARE(selected.sourceLine, quint64(3));
+  filter->clear();
+  verifySelection(2, "comp_+_top", 1, 5);
+  QCOMPARE(layers->currentIndex(), 0);
+  QCOMPARE(table->rowCount(), 3);
   QCOMPARE(table->item(0, 0)->text(), QStringLiteral("G_UNASSIGNED_3"));
   verifySelection(0, "comp_+_bot", 1, 10);
+  QCOMPARE(layers->currentIndex(), 1);
+  layers->setCurrentIndex(0);
+  QCOMPARE(table->horizontalHeader()->sortIndicatorSection(), 0);
+  QCOMPARE(table->horizontalHeader()->sortIndicatorOrder(), Qt::DescendingOrder);
+  QCOMPARE(table->item(1, 0)->text(), QStringLiteral("G_UNASSIGNED_2"));
 }
 
 void PresentationTests::odbDesignSynchronizesBoardAndTable()
@@ -452,12 +470,34 @@ void PresentationTests::odbDesignSynchronizesBoardAndTable()
   odbdesign::PlacementId selection;
   connect(board, &odbdesign::BoardWidget::placementSelectionChanged, &window,
           [&](const auto& identity) { selection = identity; });
+  auto* filter = window.findChild<QLineEdit*>("odbComponentsFilter");
+  QVERIFY(filter);
+  filter->setText("  u1 ");
+  QVERIFY(!table->isRowHidden(0));
+  QTest::keyClick(filter, Qt::Key_Return);
+  QCOMPARE(selection.reference, QStringLiteral("U1"));
+  filter->setText("charge");
+  QVERIFY(!table->isRowHidden(0));
+  filter->setText("absent");
+  QVERIFY(table->isRowHidden(0));
+  QVERIFY(table->selectedItems().isEmpty());
+  QCOMPARE(selection.reference, QStringLiteral("U1"));
+  selector->setCurrentIndex(selector->count() - 1);
+  QVERIFY(table->isRowHidden(0));
+  filter->setText("u2");
+  QVERIFY(table->isRowHidden(0));
+  QVERIFY(!table->isRowHidden(1));
+  filter->clear();
+
   for (int face = 0; face < 2; ++face) {
-    selector->setCurrentIndex(face == 0 ? 0 : selector->count() - 1);
-    QCOMPARE(board->isBottomView(), face == 1);
-    QCOMPARE(table->rowCount(), 1);
+    selector->setCurrentIndex(face == 0 ? selector->count() - 1 : 0);
+    QCOMPARE(table->rowCount(), 2);
     const auto reference = face == 0 ? QStringLiteral("U1") : QStringLiteral("U2");
-    table->selectRow(0);
+    table->scrollToItem(table->item(face, 0));
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      table->visualItemRect(table->item(face, 0)).center());
+    QCOMPARE(selector->currentIndex(), face == 0 ? 0 : selector->count() - 1);
+    QCOMPARE(board->isBottomView(), face == 1);
     QCOMPARE(selection.reference, reference);
     QVERIFY(selection.sourceLine > 0);
     table->clearSelection();
@@ -484,7 +524,7 @@ void PresentationTests::odbDesignSynchronizesBoardAndTable()
   QVERIFY(legend);
   QCOMPARE(selector->count(), 3);
   selector->setCurrentIndex(1);
-  QCOMPARE(table->rowCount(), 0);
+  QCOMPARE(table->rowCount(), 2);
   QVERIFY(!thermal->isEnabled());
   QCOMPARE(board->currentCopperLayer(), QStringLiteral("inner"));
   selector->setCurrentIndex(0);

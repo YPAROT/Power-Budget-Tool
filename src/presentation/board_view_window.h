@@ -38,6 +38,8 @@ private:
     void applySdkSelection(bool center);
     void sdkSelectionChanged(const odbdesign::PlacementId&);
     void clearSelection();
+    void applyComponentFilter();
+    domain::BoardLayerPosition layerPosition(int index) const;
     void showAssociationMenu(const QString&, const QPoint& globalPosition);
 
     void showBoardMessage(const QString& message);
