@@ -22,6 +22,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QDialog>
@@ -69,6 +70,7 @@ private slots:
   void init();
   void mainWindowCompletesBackgroundCalculation();
   void fileMenuExposesNewProjectAction();
+  void schematicSelectionAndRailLabelVisibility();
   void projectNameIsSharedByRootTabAndBlockTree();
   void profileEditorExposesBlockLossLimits();
   void containerEditorLivesInPropertiesInspector();
@@ -94,7 +96,78 @@ private slots:
   void duplicatedNestedBoardRemainsIndependentAfterReload();
   void duplicatedBlockRetainsPublishedRailAfterDeletion_data();
   void duplicatedBlockRetainsPublishedRailAfterDeletion();
+  void reordersPublishedPortsAndSavesTheirOrder();
 };
+
+void PresentationTests::reordersPublishedPortsAndSavesTheirOrder() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  ProjectService service;
+  const HierarchicalBlock block{newId<BlockTag>(), "Carte"};
+  QVERIFY(service.createBlock(block).accepted);
+  const auto publish = [&](Component component, PortDirection direction, const char* name) {
+    const auto port = direction == PortDirection::Input ? component.input : component.output;
+    QVERIFY(service.addComponent(component, {0, 0}, block.id).accepted);
+    QVERIFY(service.dropConnection(*port, std::nullopt, {100, 0}).accepted);
+    const auto& nets = service.project().schematic.nets();
+    const auto rail = std::ranges::find_if(nets, [&](const auto& entry) {
+      return entry.second.connections.front().endpointA == port;
+    });
+    QVERIFY(rail != nets.end());
+    QVERIFY(service.addBlockPort(block.id, rail->first, direction, name).accepted);
+  };
+  publish(makeLoad("Charge A", {1}), PortDirection::Input, "VIN_A");
+  publish(makeSource("Source locale", {5}), PortDirection::Output, "VOUT");
+  publish(makeLoad("Charge B", {2}), PortDirection::Input, "VIN_B");
+  const auto ports = service.project().blocks.at(block.id).ports;
+  QCOMPARE(ports.size(), size_t(3));
+  ProjectArchives archives;
+  QString error;
+  const auto path = directory.filePath("ordre-des-ports.pbt");
+  QVERIFY2(ProjectBundle::save(service.project(), archives, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+  MainWindow window;
+  window.show();
+  auto* recent = window.findChild<QMenu*>("recentFilesMenu");
+  auto* view = window.findChild<QGraphicsView*>("schematicView");
+  auto* table = window.findChild<QTableWidget*>("blockPortsTable");
+  auto* up = window.findChild<QPushButton*>("moveBlockPortUp");
+  auto* down = window.findChild<QPushButton*>("moveBlockPortDown");
+  QVERIFY(recent && !recent->actions().isEmpty() && view && table && up && down);
+  recent->actions().front()->trigger();
+  const auto card = [&]() -> BlockCardItem* {
+    for (auto* item : view->scene()->items())
+      if (auto* blockCard = dynamic_cast<BlockCardItem*>(item)) return blockCard;
+    return nullptr;
+  };
+  QTRY_VERIFY(card());
+  QVERIFY(card()->portAnchor(ports[0].id).y() < card()->portAnchor(ports[2].id).y());
+  card()->setSelected(true);
+  QTRY_COMPARE(table->rowCount(), 3);
+  table->setCurrentCell(2, 0);
+  up->click();
+  QTRY_COMPARE(table->item(0, 0)->text(), QStringLiteral("VIN_B"));
+  QCOMPARE(table->item(1, 0)->text(), QStringLiteral("VOUT"));
+  QCOMPARE(table->currentRow(), 0);
+  QVERIFY(card()->portAnchor(ports[2].id).y() < card()->portAnchor(ports[0].id).y());
+  down->click();
+  QTRY_COMPARE(table->item(0, 0)->text(), QStringLiteral("VIN_A"));
+  up->click();
+  QTRY_COMPARE(table->item(0, 0)->text(), QStringLiteral("VIN_B"));
+  QAction* save = nullptr;
+  for (auto* action : window.findChildren<QAction*>())
+    if (action->text() == "Sauvegarder") { save = action; break; }
+  QVERIFY(save);
+  save->trigger();
+  const auto reopened = ProjectBundle::load(path, archives);
+  QVERIFY2(reopened.project, qPrintable(reopened.error));
+  const auto& saved = reopened.project->blocks.at(block.id).ports;
+  QCOMPARE(saved[0].id, ports[2].id);
+  QCOMPARE(saved[0].internalRail, ports[2].internalRail);
+  QCOMPARE(saved[1].id, ports[1].id);
+  QCOMPARE(saved[2].id, ports[0].id);
+}
 
 void PresentationTests::duplicatedBlockRetainsPublishedRailAfterDeletion_data() {
   QTest::addColumn<bool>("deleteComponent");
@@ -817,6 +890,101 @@ void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
   Q_UNUSED(sourceId);
 }
 
+void PresentationTests::schematicSelectionAndRailLabelVisibility() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("visibility.pbt");
+  ProjectService service;
+  const auto source = makeSource("Source", {12});
+  const auto load = makeLoad("Charge", {2});
+  QVERIFY(service.addComponent(source, {-250, 0}).accepted);
+  QVERIFY(service.addComponent(load, {250, 0}).accepted);
+  QVERIFY(service.dropConnection(*source.output, *load.input, {0, 0}).accepted);
+  QString error;
+  QVERIFY2(ProjectBundle::save(service.project(), {}, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+
+  MainWindow window;
+  window.show();
+  auto *recent = window.findChild<QMenu *>("recentFilesMenu");
+  auto *view = window.findChild<QGraphicsView *>("schematicView");
+  auto *global = window.findChild<QAction *>("showRailLabelsAction");
+  auto *individual = window.findChild<QCheckBox *>("railLabelVisibleEdit");
+  QVERIFY(recent && !recent->actions().isEmpty() && view && global && individual);
+  recent->actions().front()->trigger();
+  const auto label = [view]() -> QGraphicsItem * {
+    for (auto *item : view->scene()->items())
+      if (item->data(1).toString() == "rail-label")
+        return item;
+    return nullptr;
+  };
+  QTRY_VERIFY(label() && label()->isVisible());
+  label()->setSelected(true);
+  QVERIFY(!individual->isHidden());
+  individual->click();
+  QVERIFY(!label()->isVisible());
+  global->trigger();
+  global->trigger();
+  QVERIFY(!label()->isVisible());
+  individual->click();
+  QVERIFY(label()->isVisible());
+  global->trigger();
+  QVERIFY(!label()->isVisible());
+  global->trigger();
+  QVERIFY(label()->isVisible());
+
+  QTest::keyClick(view, Qt::Key_Escape);
+  QVERIFY(view->scene()->selectedItems().isEmpty());
+  QVERIFY(individual->isHidden());
+  QTRY_VERIFY(label() && label()->isVisible());
+  label()->setSelected(true);
+  const QPoint blank(2, 2);
+  QVERIFY(!view->itemAt(blank));
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, blank);
+  QVERIFY(view->scene()->selectedItems().isEmpty());
+  QVERIFY(individual->isHidden());
+
+  QTest::qWait(150);
+  QTRY_VERIFY(label() && label()->isVisible());
+  view->centerOn(label());
+  const auto railPoint = view->mapFromScene(label()->sceneBoundingRect().center());
+  bool actionTriggered = false;
+  QTimer::singleShot(0, &window, [&] {
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    if (!menu)
+      return;
+    for (auto *action : menu->actions()) {
+      if (action->text() == "Reprendre ce rail par renvoi…") {
+        action->trigger();
+        actionTriggered = true;
+        break;
+      }
+    }
+    menu->close();
+  });
+  view->customContextMenuRequested(railPoint);
+  QVERIFY(actionTriggered);
+  const auto targetPort = QString::fromStdString(load.input->value());
+  QGraphicsItem *target = nullptr;
+  for (auto *item : view->scene()->items())
+    if (item->data(0).toString() == targetPort && item->data(1).toString() == "port")
+      target = item;
+  QVERIFY(target);
+  view->centerOn(target);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                    view->mapFromScene(target->scenePos()));
+  const auto reference = [view]() -> QGraphicsItem * {
+    for (auto *item : view->scene()->items())
+      if (item->data(1).toString() == "rail-reference")
+        return item;
+    return nullptr;
+  };
+  QTRY_VERIFY(reference());
+  global->trigger();
+  QVERIFY(reference()->isVisible());
+}
+
 void PresentationTests::analysisRevealsComponentInNestedBlock() {
   using namespace pbt::persistence;
   QTemporaryDir directory;
@@ -1356,7 +1524,9 @@ void PresentationTests::schematicItemsSeparateStateSelectionAndInteraction() {
   RailLabelGraphicsItem rail(QStringLiteral("5V"),
                              QStringLiteral("5V\nTension : 5 V\nPuissance : 2 W"),
                              true, [](QPointF) {});
-  QVERIFY(rail.flags().testFlag(QGraphicsItem::ItemIgnoresTransformations));
+  const auto zoomedOut = rail.deviceTransform(QTransform::fromScale(0.25, 0.25))
+                             .mapRect(rail.rect());
+  QCOMPARE(zoomedOut.size(), rail.rect().size() * 0.25);
   QCOMPARE(rail.toolTip(),
            QStringLiteral("5V\nTension : 5 V\nPuissance : 2 W"));
 }

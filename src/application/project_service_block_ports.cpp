@@ -100,6 +100,29 @@ domain::OperationResult connectBlockInput(domain::Project& project, std::optiona
 
 } // namespace
 
+domain::OperationResult ProjectService::moveBlockPort(
+    const domain::BlockId& blockId, const domain::BlockPortId& portId, bool up) {
+    const auto block = project_.blocks.find(blockId);
+    if (block == project_.blocks.end())
+        return failure("block.missing", "Bloc absent");
+    const auto& ports = block->second.ports;
+    const auto selected = std::ranges::find(ports, portId, &domain::BlockPort::id);
+    if (selected == ports.end())
+        return failure("block.port.missing", "Port de bloc absent");
+
+    const auto index = std::distance(ports.begin(), selected);
+    const int step = up ? -1 : 1;
+    for (auto next = index + step; next >= 0 && next < std::ssize(ports); next += step) {
+        if (ports[next].direction != selected->direction) continue;
+        return mutate([&](domain::Project& project) {
+            auto& reordered = project.blocks.at(blockId).ports;
+            std::swap(reordered[index], reordered[next]);
+            return domain::OperationResult{};
+        });
+    }
+    return {};
+}
+
 domain::OperationResult ProjectService::dropBlockPortConnection(
     const domain::BlockId& blockId, const domain::BlockPortId& portId, domain::Point position) {
     return mutate([&](domain::Project& project) -> domain::OperationResult {

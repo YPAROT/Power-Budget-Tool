@@ -105,7 +105,11 @@ public:
                                           const domain::PortId& consumer);
     domain::OperationResult deleteNet(const domain::NetId&);
     domain::OperationResult renameRail(const domain::RailId&, std::string label);
+    domain::OperationResult setRailLabelVisible(const domain::RailId&, bool);
     domain::OperationResult setRailLabelPosition(const domain::RailId&, domain::Point);
+    domain::OperationResult connectViaRailReference(const domain::RailId&, const domain::PortId&, domain::Point);
+    domain::OperationResult setRailReferencePosition(const domain::ConnectionId&, int endpoint,
+                                                   std::optional<domain::Point>);
     domain::OperationResult setConnectionWaypoints(const domain::ConnectionId&, std::vector<domain::Point>);
     domain::OperationResult dropConnection(const domain::PortId& start,
                                            std::optional<domain::PortId> target,
@@ -194,6 +198,7 @@ public:
     domain::OperationResult addBlockPort(const domain::BlockId&, const domain::RailId&,
                                          domain::PortDirection, std::string name);
     domain::OperationResult updateBlockPort(const domain::BlockId&, domain::BlockPort);
+    domain::OperationResult moveBlockPort(const domain::BlockId&, const domain::BlockPortId&, bool up);
     domain::OperationResult setBlockPortPosition(const domain::BlockId&, const domain::BlockPortId&, domain::Point);
     domain::OperationResult deleteBlockPort(const domain::BlockId&, const domain::BlockPortId&);
     domain::OperationResult synchronizeBlockPorts(const domain::BlockId&, bool removeUnused);

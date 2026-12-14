@@ -79,7 +79,9 @@ static Project sample(){
     p.presentation.components[source.id]={Point{12.5,42}};
     p.presentation.components[load.id]={Point{220,42}};
     p.presentation.connections[connectionId].waypoints={{100,20},{150,20}};
+    p.presentation.connections[connectionId].referenceA=Point{175,20};
     p.presentation.rails[n.id].labelPosition=Point{125,12};
+    p.presentation.rails[n.id].labelVisible=false;
     p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::System,""}]={true,{17,34,51}};p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::Connection,connectionId.value()}]={true,{80,90,100}};p.presentation.scenarioCharts[scenarioId].showInput=true;
     Container container{newId<ContainerTag>(),"Payload box",{}, {load.id}};p.schematic.addContainer(container);p.presentation.containers[container.id]={{0,0},12};
     HierarchicalBlock block{newId<BlockTag>(),"Payload board"};block.components={load.id};block.containers={container.id};BoardAttachment board;board.sourceFileName="payload.zip";board.sourceSha256="abc";board.odbVersion="8.1";board.profile={{0,0},{100,0},{100,50},{0,50}};PhysicalComponent physical;physical.reference="U1";physical.packageName="QFN";physical.included=true;board.components.push_back(physical);BoardLayer layer;layer.name="L1";layer.order=1;layer.type=BoardLayerType::Signal;layer.thicknessMm=0.035;layer.material="Copper";board.layers.push_back(layer);board.associations.push_back({load.id,"U1"});block.board=board;p.blocks[block.id]=block;
@@ -132,9 +134,11 @@ void PersistenceTests::roundTrip(){
     QVERIFY(hasSourcePosition);
     QVERIFY(hasLoadPosition);
     QCOMPARE(loaded.presentation.connections.begin()->second.waypoints.size(),size_t(2));
+    QCOMPARE(loaded.presentation.connections.begin()->second.referenceA->x,175.0);
     QCOMPARE(loaded.schematic.nets().begin()->second.name,std::string("28V"));
     QVERIFY(loaded.schematic.nets().begin()->second.automaticName);
     QCOMPARE(loaded.presentation.rails.begin()->second.labelPosition->x,125.0);
+    QVERIFY(!loaded.presentation.rails.begin()->second.labelVisible);
     const auto& layout=loaded.presentation.scenarioCharts.at(loaded.scenarios.begin()->first);QCOMPARE(layout.entities.size(),size_t(2));QVERIFY(layout.entities.at({PowerSeriesEntity::System,""}).visible);QCOMPARE(layout.entities.at({PowerSeriesEntity::System,""}).color.green,34);QCOMPARE(layout.entities.at({PowerSeriesEntity::Connection,loaded.schematic.nets().begin()->second.connections.front().id.value()}).color.blue,100);QVERIFY(layout.showInput);QVERIFY(layout.showLoss);
     bool foundDcDc=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<DcDcConverterSpec>(&component.spec)){foundDcDc=true;QCOMPARE(spec->curve.size(),size_t(2));QCOMPARE(spec->curve.back().efficiency.value,0.9);}}QVERIFY(foundDcDc);
     bool foundCustom=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<CustomLawComponentSpec>(&component.spec)){foundCustom=true;QCOMPARE(spec->outputVoltage.value,-5.0);QCOMPARE(spec->expression,std::string("Pout / 0.75 + 0.1"));}}QVERIFY(foundCustom);

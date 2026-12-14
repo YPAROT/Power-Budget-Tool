@@ -67,13 +67,14 @@ public:
   HierarchicalPortItem(domain::PortDirection, QString name, QString rail,
                        std::function<void(QPointF)> moved, bool warning=false,
                        bool error=false);
+  void setRailHighlighted(bool highlighted) { railHighlighted_ = highlighted; update(); }
   QRectF boundingRect() const override;
 protected:
   void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget *) override;
   void mousePressEvent(QGraphicsSceneMouseEvent *) override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent *) override;
 private:
-  domain::PortDirection direction_; QString name_,rail_; std::function<void(QPointF)> moved_; QPointF start_; bool warning_{},error_{};
+  domain::PortDirection direction_; QString name_,rail_; std::function<void(QPointF)> moved_; QPointF start_; bool warning_{},error_{},railHighlighted_{};
 };
 
 class EndpointGraphicsItem final : public QGraphicsItem {
@@ -119,7 +120,9 @@ private:
 class RailLabelGraphicsItem final : public QGraphicsRectItem {
 public:
   RailLabelGraphicsItem(QString label, QString tooltip, bool railSelected,
-                        std::function<void(QPointF)> moved);
+                        std::function<void(QPointF)> moved,
+                        std::optional<bool> referenceOnLeft = {});
+  void setRailHighlighted(bool highlighted) { railSelected_ = highlighted; update(); }
 
 protected:
   void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget *) override;
@@ -129,6 +132,7 @@ protected:
 private:
   QString label_;
   bool railSelected_{};
+  std::optional<bool> referenceOnLeft_;
   std::function<void(QPointF)> moved_;
   QPointF start_;
 };

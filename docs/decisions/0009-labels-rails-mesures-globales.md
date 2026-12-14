@@ -18,3 +18,7 @@ Les UUID de rails ne sont pas adaptés à l'affichage fonctionnel. Dans la fenê
 ## Conséquences
 
 Le format passe en version mineure 4.2. Les anciens rails sans label reçoivent un label automatique à l'ouverture. Les composants et conteneurs visibles produisent zéro à trois courbes selon les mesures globales ; système, sources et rails gardent une mesure unique.
+
+## Visibilité dans le schéma
+
+L’option générale du menu Affichage est une préférence de poste. La visibilité de chaque étiquette est une propriété de présentation du rail, enregistrée dans le projet par le champ facultatif `labelVisible`. En l’absence du champ, l’étiquette est affichée lorsque l’option générale est active.

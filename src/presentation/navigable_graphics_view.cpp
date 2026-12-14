@@ -5,6 +5,7 @@
 #include "presentation/navigable_graphics_view.h"
 
 #include <QApplication>
+#include <QGraphicsScene>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -167,6 +168,9 @@ void NavigableGraphicsView::mousePressEvent(QMouseEvent *event) {
     event->accept();
     return;
   }
+  if (mode_ == Mode::Diagram && event->button() == Qt::LeftButton &&
+      !itemAt(event->position().toPoint()))
+    emit selectionClearRequested();
   QGraphicsView::mousePressEvent(event);
 }
 
@@ -202,6 +206,12 @@ void NavigableGraphicsView::keyPressEvent(QKeyEvent *event) {
   if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
     spacePressed_ = true;
     viewport()->setCursor(Qt::OpenHandCursor);
+    event->accept();
+    return;
+  }
+  if (mode_ == Mode::Diagram && event->key() == Qt::Key_Escape && scene() &&
+      !scene()->mouseGrabberItem()) {
+    emit selectionClearRequested();
     event->accept();
     return;
   }

@@ -47,6 +47,7 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainterPath>
 #include <QProgressDialog>
 #include <QPushButton>
@@ -106,11 +107,15 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   view_ = new NavigableGraphicsView(
       scene_, NavigableGraphicsView::Mode::Diagram, this);
   view_->setObjectName("schematicView");
+  view_->viewport()->installEventFilter(this);
+  connect(view_, &NavigableGraphicsView::selectionClearRequested, this,
+          &MainWindow::clearSchematicSelection);
   view_->setRenderHint(QPainter::Antialiasing);
   view_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(view_, &QWidget::customContextMenuRequested, this,
           [this](const QPoint &position) {
             QMenu menu(this);
+            addRailReferenceActions(menu, view_->itemAt(position));
             auto *clicked=view_->itemAt(position);while(clicked&&clicked->data(1).toString()!="block")clicked=clicked->parentItem();
             if(clicked&&clicked->data(1).toString()=="block"){
               const BlockId blockId{clicked->data(0).toString().toStdString()};clicked->setSelected(true);
@@ -156,6 +161,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(schematicTabs_, &QTabBar::currentChanged, this, [this](int index) {
     if (index < 0) return;
     const auto id = schematicTabs_->tabData(index).toString();
+    if (std::exchange(pendingRailReference_, std::nullopt))
+      statusBar()->clearMessage();
     activeBlock_ = id.isEmpty() ? std::nullopt
                                 : std::optional<BlockId>{BlockId{id.toStdString()}};
     refreshScene();
@@ -253,6 +260,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
                            [this] { calculate(); });
 
   auto *viewMenu = menuBar()->addMenu("Affichage");
+  railLabelsVisible_ = QSettings().value("schematic/showRailLabels", true).toBool();
+  auto *showRailLabels = viewMenu->addAction("Afficher les étiquettes de rail");
+  showRailLabels->setObjectName("showRailLabelsAction");
+  showRailLabels->setCheckable(true);
+  showRailLabels->setChecked(railLabelsVisible_);
+  connect(showRailLabels, &QAction::toggled, this, [this](bool visible) {
+    railLabelsVisible_ = visible;
+    QSettings().setValue("schematic/showRailLabels", visible);
+    updateRailLabelVisibility();
+  });
   scenarioWindowAction_ = viewMenu->addAction("Éditeur de scénarios");
   scenarioWindowAction_->setObjectName("showScenarioEditorAction");
   scenarioWindowAction_->setCheckable(true);
@@ -355,6 +372,21 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   form->addRow(inspectorTitle_);
   form->addRow("Nom", nameEdit_);
   form->addRow(enabledEdit_);
+  railLabelVisibleEdit_ = new QCheckBox("Afficher l’étiquette du rail", inspector);
+  railLabelVisibleEdit_->setObjectName("railLabelVisibleEdit");
+  railLabelVisibleEdit_->hide();
+  form->addRow(railLabelVisibleEdit_);
+  connect(railLabelVisibleEdit_, &QCheckBox::clicked, this, [this](bool visible) {
+    if (!inspectedRail_)
+      return;
+    const auto result = service_.setRailLabelVisible(*inspectedRail_, visible);
+    if (!result.accepted) {
+      QMessageBox::warning(this, "Rail", firstDiagnostic(result));
+      return;
+    }
+    updateRailLabelVisibility();
+    setWindowTitle("Power Budget Tool V2 *");
+  });
   form->addRow(primaryLabel_, primaryEdit_);
   form->addRow(secondaryLabel_, secondaryEdit_);
   form->addRow(inspectorHint_);
@@ -362,6 +394,20 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto*parentRow=new QHBoxLayout;parentRow->addWidget(new QLabel("Bloc parent",blockInspectorPanel_));blockParentEdit_=new QComboBox(blockInspectorPanel_);parentRow->addWidget(blockParentEdit_,1);blockInspectorLayout->addLayout(parentRow);
   blockInspectorLayout->addWidget(new QLabel("Membres directs",blockInspectorPanel_));blockMembersTable_=new QTableWidget(0,2,blockInspectorPanel_);blockMembersTable_->setHorizontalHeaderLabels({"Élément","Dans le bloc"});blockMembersTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);blockMembersTable_->setMaximumHeight(180);blockInspectorLayout->addWidget(blockMembersTable_);
   blockInspectorLayout->addWidget(new QLabel("Ports publiés",blockInspectorPanel_));blockPortsTable_=new QTableWidget(0,4,blockInspectorPanel_);blockPortsTable_->setHorizontalHeaderLabels({"Nom","Direction","Rail","État"});blockPortsTable_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);blockPortsTable_->setMaximumHeight(190);blockInspectorLayout->addWidget(blockPortsTable_);
+  blockPortsTable_->setObjectName("blockPortsTable");
+  auto* portOrder = new QHBoxLayout;
+  auto* movePortUp = new QPushButton("Monter", blockInspectorPanel_);
+  auto* movePortDown = new QPushButton("Descendre", blockInspectorPanel_);
+  movePortUp->setObjectName("moveBlockPortUp");
+  movePortDown->setObjectName("moveBlockPortDown");
+  movePortUp->setToolTip("Monter le port parmi les ports du même côté");
+  movePortDown->setToolTip("Descendre le port parmi les ports du même côté");
+  portOrder->addWidget(movePortUp);
+  portOrder->addWidget(movePortDown);
+  portOrder->addStretch();
+  blockInspectorLayout->addLayout(portOrder);
+  connect(movePortUp, &QPushButton::clicked, this, [this] { moveInspectorBlockPort(true); });
+  connect(movePortDown, &QPushButton::clicked, this, [this] { moveInspectorBlockPort(false); });
   auto*portButtons=new QHBoxLayout;auto*addInput=new QPushButton("+ Entrée",blockInspectorPanel_);auto*addOutput=new QPushButton("+ Sortie",blockInspectorPanel_);blockRemovePortButton_=new QPushButton("Retirer",blockInspectorPanel_);auto*openRail=new QPushButton("Ouvrir rail",blockInspectorPanel_);auto*syncPorts=new QPushButton("Synchroniser",blockInspectorPanel_);portButtons->addWidget(addInput);portButtons->addWidget(addOutput);portButtons->addWidget(blockRemovePortButton_);portButtons->addWidget(openRail);portButtons->addWidget(syncPorts);blockInspectorLayout->addLayout(portButtons);
   auto*odbButtons=new QHBoxLayout;auto*importBoard=new QPushButton("Importer ODB++…",blockInspectorPanel_);auto*cleanBoard=new QPushButton("Configurer…",blockInspectorPanel_);auto*viewBoard=new QPushButton("Voir la carte…",blockInspectorPanel_);auto*removeBoard=new QPushButton("Détacher…",blockInspectorPanel_);odbButtons->addWidget(importBoard);odbButtons->addWidget(cleanBoard);odbButtons->addWidget(viewBoard);odbButtons->addWidget(removeBoard);blockInspectorLayout->addLayout(odbButtons);blockInspectorPanel_->hide();form->addRow(blockInspectorPanel_);
   containerInspectorPanel_ = new QWidget(inspector);
@@ -1334,6 +1380,8 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       const auto saved=service_.project().presentation.blockPorts.find(model.id);
       if(saved!=service_.project().presentation.blockPorts.end())symbol->setPos(saved->second.position.x,saved->second.position.y);
       else {const int index=model.direction==PortDirection::Input?in++:out++;symbol->setPos(model.direction==PortDirection::Input?-180.0:520.0,40.0+index*64.0);}
+      symbol->setRailHighlighted(selectedRail_ == model.internalRail);
+      symbol->setData(3, QString::fromStdString(model.internalRail.value()));
       scene_->addItem(symbol);internalBlockPorts[model.internalRail]=symbol;
     }
   }
@@ -1510,16 +1558,43 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                endpointPosition(connectionModel.endpointA,connectionModel.blockEndpointA, layout.danglingA),
            endPosition =
                endpointPosition(connectionModel.endpointB,connectionModel.blockEndpointB, layout.danglingB);
+      const bool referenceA = layout.referenceA && (connectionModel.endpointA || connectionModel.blockEndpointA);
+      const bool referenceB = layout.referenceB && (connectionModel.endpointB || connectionModel.blockEndpointB);
+      if (referenceA)
+        startPosition = QPointF{layout.referenceA->x, layout.referenceA->y};
+      if (referenceB)
+        endPosition = QPointF{layout.referenceB->x, layout.referenceB->y};
       if (!startPosition || !endPosition)
         continue;
       auto start = *startPosition, end = *endPosition;
-      const auto &waypoints = layout.waypoints;
+      auto addReference = [&](int endpoint, QPointF position, QPointF other) {
+        const auto name = QString::fromStdString(
+            resolvedRailIdentity(service_.project(), netId).value_or(net.name));
+        auto *symbol = new RailLabelGraphicsItem(
+            name, QString("Renvoi de rail · %1").arg(name), railSelected,
+            [this, id = connectionModel.id, endpoint](QPointF moved) {
+              service_.setRailReferencePosition(id, endpoint, Point{moved.x(), moved.y()});
+              QTimer::singleShot(0, this, [this] { notifyProjectChanged(); });
+            }, position.x() <= other.x());
+        symbol->setPos(position);
+        symbol->setData(0, QString::fromStdString(netId.value()));
+        symbol->setData(1, "rail-reference");
+        symbol->setData(2, endpoint);
+        symbol->setData(3, QString::fromStdString(connectionModel.id.value()));
+        scene_->addItem(symbol);
+      };
+      if (referenceA)
+        addReference(0, start, end);
+      if (referenceB)
+        addReference(1, end, start);
+      const std::vector<Point> noWaypoints;
+      const auto &waypoints = referenceA || referenceB ? noWaypoints : layout.waypoints;
       bool connectionSelected =
           selectedConnection_ && *selectedConnection_ == connectionModel.id;
       for (int endpoint = 0; endpoint < 2; ++endpoint) {
         bool dangling = endpoint == 0 ? !connectionModel.endpointA&&!connectionModel.blockEndpointA
                                       : !connectionModel.endpointB&&!connectionModel.blockEndpointB;
-        if (dangling || connectionSelected) {
+        if ((dangling || connectionSelected) && !(endpoint == 0 ? referenceA : referenceB)) {
           auto id = connectionModel.id;
           const auto otherPort = endpoint == 0 ? connectionModel.endpointB
                                                : connectionModel.endpointA;
@@ -1554,9 +1629,10 @@ void MainWindow::renderScene(CalculationBundle bundle) {
         }
       }
       path.lineTo(end);
-      railBounds[netId] = railBounds[netId].isNull()
-                              ? path.boundingRect()
-                              : railBounds[netId].united(path.boundingRect());
+      if (!referenceA && !referenceB) {
+        auto &bounds = railBounds[netId];
+        bounds = bounds.isNull() ? path.boundingRect() : bounds.united(path.boundingRect());
+      }
       auto connectionId = connectionModel.id;
       const auto connectionResult = result.connections.find(connectionModel.id);
       const auto connectionState =
@@ -1565,7 +1641,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
               : connectionResult->second.state;
       auto *connection = new ConnectionGraphicsItem(
           path, connectionState, connectionSelected, railSelected,
-          [this, connectionId](QPointF point) {
+          [this, connectionId, hasReference = referenceA || referenceB](QPointF point) {
+            if (hasReference)
+              return;
             addWaypoint(connectionId, point.x(), point.y());
           },
           [this, netId, connectionId](bool rail) {
@@ -1586,7 +1664,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       scene_->addItem(connection);
       if (connectionSelected)
         connection->setSelected(true);
-      if (connectionSelected)
+      if (connectionSelected && !referenceA && !referenceB)
         for (int index = 0; index < static_cast<int>(waypoints.size()); ++index) {
         auto *handle = new WaypointGraphicsItem(
             [this, connectionId, index](QPointF point) {
@@ -1637,6 +1715,8 @@ void MainWindow::renderScene(CalculationBundle bundle) {
         label->setSelected(true);
     }
 
+  updateRailLabelVisibility();
+
   if (selectedId && items.contains(*selectedId)) {
     items[*selectedId]->setSelected(true);
     showComponentInInspector(*selectedId);
@@ -1657,7 +1737,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     const auto& [id, kind] = *pending;
     const auto sceneItems = scene_->items();
     auto target = std::ranges::find_if(sceneItems, [&](auto* item) {
-      return item->data(0).toString() == id && item->data(1).toString() == kind
+      return item->isVisible() && item->data(0).toString() == id && item->data(1).toString() == kind
           && item->flags().testFlag(QGraphicsItem::ItemIsSelectable);
     });
     if (target == sceneItems.end() && kind == "rail-label")
@@ -1701,8 +1781,17 @@ void MainWindow::updateInspectorFromSelection() {
     if(candidate){const auto preview=service_.previewBoardAssociation(*associationBlock_,associationReference_,*candidate);if(preview.operation.accepted){associationCandidate_=*candidate;const auto info=service_.describeBoardAssociationTarget(*candidate);QString warning=preview.replacedAssociations.empty()?QString{}:QString(" — remplacera %1 association(s) chevauchante(s)").arg(preview.replacedAssociations.size());associationLabel_->setText(QString("Association de %1 — candidat : %2 · %3%4. Naviguez librement dans les blocs puis validez.").arg(QString::fromStdString(associationReference_),info?QString::fromStdString(info->type):QStringLiteral("Élément"),info?QString::fromStdString(info->path):QString{},warning));associationValidateButton_->setEnabled(true);}else{associationCandidate_.reset();associationLabel_->setText(QString("Association de %1 — %2").arg(QString::fromStdString(associationReference_),firstDiagnostic(preview.operation)));associationValidateButton_->setEnabled(false);}}
   }
   for (auto *item : selected)
-    if (item->data(1).toString() == "rail-label") {
-      selectedRail_ = RailId{item->data(0).toString().toStdString()};
+    if (item->data(1).toString() == "rail-reference" ||
+        item->data(1).toString() == "rail-label") {
+      const auto rail = item->data(0).toString();
+      selectedRail_ = RailId{rail.toStdString()};
+      selectedConnection_.reset();
+      for (auto *entry : scene_->items()) {
+        if (auto *label = dynamic_cast<RailLabelGraphicsItem *>(entry))
+          label->setRailHighlighted(entry->data(0).toString() == rail);
+        else if (auto *port = dynamic_cast<HierarchicalPortItem *>(entry))
+          port->setRailHighlighted(entry->data(3).toString() == rail);
+      }
       showRailInInspector(*selectedRail_);
       return;
     }
@@ -1740,7 +1829,7 @@ void MainWindow::updateInspectorFromSelection() {
 
 void MainWindow::showBlockInInspector(const BlockId&id){
   const auto found=service_.project().blocks.find(id);if(found==service_.project().blocks.end()){clearInspector();return;}
-  inspectedComponent_.reset();inspectedContainer_.reset();containerInspectorPanel_->hide();inspectedRail_.reset();inspectedBlock_=id;const auto&b=found->second;
+  inspectedComponent_.reset();inspectedContainer_.reset();containerInspectorPanel_->hide();railLabelVisibleEdit_->hide();inspectedRail_.reset();inspectedBlock_=id;const auto&b=found->second;
   inspectorTitle_->setText("Bloc hiérarchique");nameEdit_->setText(QString::fromStdString(b.name));nameEdit_->setEnabled(true);
   enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();efficiencyTable_->hide();lawLabel_->hide();lawExpression_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();
   QString text; if(latestAnalysis_&&latestAnalysis_->blocks.contains(id)){const auto&r=latestAnalysis_->blocks.at(id);text=QString("Pin %1 W · Pout %2 W · pertes %3 W · %4/%5 alimentés\n").arg(r.input.value).arg(r.output.value).arg(r.loss.value).arg(r.poweredComponents).arg(r.totalComponents);}
@@ -1751,11 +1840,31 @@ void MainWindow::showBlockInInspector(const BlockId&id){
 
 void MainWindow::rebuildBlockInspector(){
   if(!inspectedBlock_||!service_.project().blocks.contains(*inspectedBlock_))return;rebuildingBlockInspector_=true;const auto&id=*inspectedBlock_;const auto&block=service_.project().blocks.at(id);
+  const auto* currentPort = blockPortsTable_->item(blockPortsTable_->currentRow(), 0);
+  const auto selectedPort = currentPort ? currentPort->data(Qt::UserRole).toString() : QString{};
   blockParentEdit_->clear();blockParentEdit_->addItem("Projet",QString{});for(const auto&[candidateId,candidate]:service_.project().blocks){if(candidateId==id)continue;bool descendant=false;auto parent=candidate.parent;while(parent){if(*parent==id){descendant=true;break;}parent=service_.project().blocks.at(*parent).parent;}if(!descendant)blockParentEdit_->addItem(QString::fromStdString(candidate.name),QString::fromStdString(candidateId.value()));}const auto parentValue=block.parent?QString::fromStdString(block.parent->value()):QString{};blockParentEdit_->setCurrentIndex(std::max(0,blockParentEdit_->findData(parentValue)));
   blockMembersTable_->setRowCount(0);auto addMember=[&](QString name,QString type,QString value,bool checked,bool editable=true){const int row=blockMembersTable_->rowCount();blockMembersTable_->insertRow(row);auto*n=new QTableWidgetItem(name);n->setData(Qt::UserRole,type);n->setData(Qt::UserRole+1,value);blockMembersTable_->setItem(row,0,n);auto*c=new QTableWidgetItem;c->setFlags(editable?(c->flags()|Qt::ItemIsUserCheckable):(c->flags()&~Qt::ItemIsEnabled));c->setCheckState(checked?Qt::Checked:Qt::Unchecked);blockMembersTable_->setItem(row,1,c);};
   for(const auto&[cid,c]:service_.project().schematic.components())addMember(QString::fromStdString(c.name),"component",QString::fromStdString(cid.value()),std::ranges::find(block.components,cid)!=block.components.end());for(const auto&[cid,c]:service_.project().schematic.containers())addMember(QString::fromStdString(c.name),"container",QString::fromStdString(cid.value()),std::ranges::find(block.containers,cid)!=block.containers.end());for(const auto&[childId,child]:service_.project().blocks)if(child.parent==id)addMember(QString("Bloc enfant : %1").arg(QString::fromStdString(child.name)),"child",QString::fromStdString(childId.value()),true,false);
   blockPortsTable_->setRowCount(int(block.ports.size()));for(int row=0;row<int(block.ports.size());++row){const auto&p=block.ports[std::size_t(row)];auto*n=new QTableWidgetItem(QString::fromStdString(p.name));n->setData(Qt::UserRole,QString::fromStdString(p.id.value()));blockPortsTable_->setItem(row,0,n);auto*d=new QTableWidgetItem(p.direction==PortDirection::Input?"Entrée":"Sortie");blockPortsTable_->setItem(row,1,d);const auto rail=service_.project().schematic.nets().find(p.internalRail);const auto identity=rail==service_.project().schematic.nets().end()?std::optional<std::string>{}:resolvedRailIdentity(service_.project(),p.internalRail);auto*r=new QTableWidgetItem(rail==service_.project().schematic.nets().end()?"?":QString::fromStdString(identity.value_or(rail->second.name)));r->setData(Qt::UserRole,QString::fromStdString(p.internalRail.value()));r->setFlags(r->flags()&~Qt::ItemIsEditable);blockPortsTable_->setItem(row,2,r);QString state="OK";if(latestAnalysis_)for(const auto&diag:latestAnalysis_->diagnostics)if(diag.entityId==p.id.value()){state=diag.code=="block.port.unused"?"Inutilisé":diag.code=="block.port.direction"?"Direction incompatible":"Attention";break;}auto*s=new QTableWidgetItem(state);s->setFlags(s->flags()&~Qt::ItemIsEditable);blockPortsTable_->setItem(row,3,s);}
+  const auto selected = std::ranges::find(block.ports, selectedPort.toStdString(),
+      [](const BlockPort& port) { return port.id.value(); });
+  const int row = selected == block.ports.end() ? -1
+      : static_cast<int>(std::distance(block.ports.begin(), selected));
+  blockPortsTable_->setCurrentCell(row, 0);
   rebuildingBlockInspector_=false;
+}
+
+void MainWindow::moveInspectorBlockPort(bool up) {
+  if (!inspectedBlock_) return;
+  const auto* item = blockPortsTable_->item(blockPortsTable_->currentRow(), 0);
+  if (!item) return;
+  const auto result = service_.moveBlockPort(
+      *inspectedBlock_, BlockPortId{item->data(Qt::UserRole).toString().toStdString()}, up);
+  if (!result.accepted) {
+    QMessageBox::warning(this, "Port", firstDiagnostic(result));
+    return;
+  }
+  notifyProjectChanged();
 }
 
 void MainWindow::addInspectorBlockPort(PortDirection direction){if(!inspectedBlock_)return;QStringList labels;std::vector<RailId> ids;for(const auto&[id,rail]:service_.project().schematic.nets()){labels<<QString::fromStdString(rail.name);ids.push_back(id);}bool ok=false;const auto choice=QInputDialog::getItem(this,"Ajouter un port",direction==PortDirection::Input?"Rail d'entrée":"Rail de sortie",labels,0,false,&ok);if(!ok)return;const int index=labels.indexOf(choice);if(index<0)return;const auto result=service_.addBlockPort(*inspectedBlock_,ids[std::size_t(index)],direction,choice.toStdString());if(!result.accepted)QMessageBox::warning(this,"Port",firstDiagnostic(result));notifyProjectChanged();}
@@ -1768,6 +1877,7 @@ void MainWindow::showComponentInInspector(const ComponentId &id) {
     clearInspector();
     return;
   }
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();inspectedBlock_.reset();inspectedContainer_.reset();containerInspectorPanel_->hide();blockInspectorPanel_->hide();
   inspectedComponent_ = id;
   const auto &value = component->second;
@@ -1861,6 +1971,10 @@ void MainWindow::showRailInInspector(const RailId &id) {
   inspectedComponent_.reset();
   inspectedContainer_.reset();containerInspectorPanel_->hide();inspectedBlock_.reset();blockInspectorPanel_->hide();
   inspectedRail_ = id;
+  const auto &layouts = service_.project().presentation.rails;
+  const auto layout = layouts.find(id);
+  railLabelVisibleEdit_->setChecked(layout == layouts.end() || layout->second.labelVisible);
+  railLabelVisibleEdit_->show();
   inspectorTitle_->setText("RAIL");
   nameEdit_->setText(QString::fromStdString(found->second.name));
   nameEdit_->setEnabled(true);
@@ -1918,6 +2032,7 @@ void MainWindow::showConnectionInInspector(const ConnectionId &id) {
   }
   inspectedComponent_.reset();
   inspectedContainer_.reset();containerInspectorPanel_->hide();inspectedBlock_.reset();blockInspectorPanel_->hide();
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();
   inspectorTitle_->setText("CONNEXION");
   nameEdit_->setText(
@@ -1973,12 +2088,83 @@ void MainWindow::updateRailLabelPosition(const RailId &id, double x, double y) {
   QTimer::singleShot(0, this, [this] { refreshScene(); });
 }
 
+void MainWindow::addRailReferenceActions(QMenu &menu, QGraphicsItem *item) {
+  if (!item)
+    return;
+  const auto kind = item->data(1).toString();
+  std::optional<RailId> rail;
+  if (kind == "rail-label" || kind == "rail-reference")
+    rail = RailId{item->data(0).toString().toStdString()};
+  else if (kind == "connection")
+    rail = RailId{item->data(3).toString().toStdString()};
+  else if (kind == "hierarchical-port" && activeBlock_) {
+    const BlockPortId id{item->data(0).toString().toStdString()};
+    const auto &ports = service_.project().blocks.at(*activeBlock_).ports;
+    const auto port = std::ranges::find(ports, id, &BlockPort::id);
+    if (port != ports.end())
+      rail = port->internalRail;
+  }
+  if (!rail)
+    return;
+  menu.addAction("Reprendre ce rail par renvoi…", this, [this, rail] {
+    pendingRailReference_ = rail;
+    view_->setFocus();
+    statusBar()->showMessage("Cliquez sur le port à raccorder au rail. Échap pour annuler.");
+  });
+  if (kind == "rail-reference") {
+    const ConnectionId connection{item->data(3).toString().toStdString()};
+    const int endpoint = item->data(2).toInt();
+    menu.addAction("Rétablir le fil", this, [this, connection, endpoint] {
+      const auto result = service_.setRailReferencePosition(connection, endpoint, std::nullopt);
+      if (result.accepted)
+        notifyProjectChanged();
+      else
+        QMessageBox::warning(this, "Renvoi de rail", firstDiagnostic(result));
+    });
+  }
+  menu.addSeparator();
+}
+
+void MainWindow::clearSchematicSelection() {
+  if (std::exchange(pendingRailReference_, std::nullopt))
+    statusBar()->clearMessage();
+  const bool highlighted = selectedRail_.has_value() || selectedConnection_.has_value();
+  selectedRail_.reset();
+  selectedConnection_.reset();
+  scene_->clearSelection();
+  clearInspector();
+  if (associationBlock_) {
+    associationCandidate_.reset();
+    associationLabel_->setText(QString("Association de %1 — sélectionnez un composant, un conteneur ou un bloc enfant, puis validez.").arg(QString::fromStdString(associationReference_)));
+    associationValidateButton_->setEnabled(false);
+  }
+  if (highlighted)
+    refreshScene();
+}
+
+void MainWindow::updateRailLabelVisibility() {
+  const QSignalBlocker blocker(scene_);
+  const auto &layouts = service_.project().presentation.rails;
+  for (auto *item : scene_->items()) {
+    if (item->data(1).toString() != "rail-label")
+      continue;
+    const RailId id{item->data(0).toString().toStdString()};
+    const auto layout = layouts.find(id);
+    const bool visible = railLabelsVisible_ &&
+                         (layout == layouts.end() || layout->second.labelVisible);
+    item->setVisible(visible);
+    if (visible && selectedRail_ == id)
+      item->setSelected(true);
+  }
+}
+
 void MainWindow::clearInspector() {
   inspectedComponent_.reset();
   inspectedContainer_.reset();
   containerInspectorPanel_->hide();
   inspectedBlock_.reset();
   blockInspectorPanel_->hide();
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();
   inspectorTitle_->setText("Aucun composant sélectionné");
   nameEdit_->clear();
@@ -2460,6 +2646,7 @@ void MainWindow::createContainer() {
   }
   inspectedComponent_.reset();
   inspectedBlock_.reset();
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();
   inspectedContainer_ = id;
   refreshScene();
@@ -2475,6 +2662,7 @@ void MainWindow::showContainerInInspector(const ContainerId &id) {
   const QSignalBlocker enabledBlocker(containerEnabled_);
   inspectedComponent_.reset();
   inspectedBlock_.reset();
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();
   inspectedContainer_ = id;
   blockInspectorPanel_->hide();
@@ -2960,10 +3148,12 @@ void MainWindow::newProject() {
   domain::Project project;
   project.name = "Nouveau projet";
   if (boardViewWindow_) boardViewWindow_->close();
+  pendingRailReference_.reset();
   service_.replaceProject(std::move(project), false);
   currentFile_.clear();
   lastAutosaveSerial_ = service_.changeSerial();
   inspectedComponent_.reset();
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();
   selectedConnection_.reset();
   selectedRail_.reset();
@@ -3223,11 +3413,13 @@ void MainWindow::finishProjectLoad(const QString& file, bool recovered,
     delete std::exchange(boardViewWindow_, nullptr);
   }
   projectArchives_ = std::move(archives);
+  pendingRailReference_.reset();
   service_.replaceProject(std::move(*result.project), recovered);
   currentFile_ = file;
   lastAutosaveSerial_ = recovered ? 0 : service_.changeSerial();
   rememberRecentFile(file);
   inspectedComponent_.reset();
+  railLabelVisibleEdit_->hide();
   inspectedRail_.reset();
   selectedConnection_.reset();
   selectedRail_.reset();
@@ -3281,6 +3473,33 @@ void MainWindow::changeEvent(QEvent *event) {
 }
 
 bool MainWindow::eventFilter(QObject *object, QEvent *event) {
+  if (pendingRailReference_ && event->type() == QEvent::MouseButtonPress &&
+      object == view_->viewport()) {
+    auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() == Qt::LeftButton && !mouse->modifiers()) {
+      for (auto *item : view_->items(mouse->position().toPoint())) {
+        if (item->data(1).toString() != "port")
+          continue;
+        const PortId id{item->data(0).toString().toStdString()};
+        const auto port = service_.project().schematic.ports().find(id);
+        if (port == service_.project().schematic.ports().end())
+          break;
+        auto position = item->scenePos();
+        position.rx() += port->second.direction == PortDirection::Input ? -46 : 46;
+        const auto result = service_.connectViaRailReference(
+            *pendingRailReference_, id, {position.x(), position.y()});
+        if (result.accepted) {
+          statusBar()->clearMessage();
+          if (std::exchange(pendingRailReference_, std::nullopt))
+      statusBar()->clearMessage();
+          notifyProjectChanged();
+        } else {
+          QMessageBox::warning(this, "Renvoi de rail", firstDiagnostic(result));
+        }
+        return true;
+      }
+    }
+  }
   if (object == scenarioEditorWindow_)
     scenarioWindowAction_->setChecked(event->type() == QEvent::Show ||
                                       (event->type() != QEvent::Hide &&

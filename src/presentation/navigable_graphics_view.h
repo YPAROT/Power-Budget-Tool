@@ -26,6 +26,9 @@ public:
   void setViewportChangedCallback(std::function<void(QRectF)> callback);
   QRectF visibleSceneRect() const;
 
+signals:
+  void selectionClearRequested();
+
 protected:
   void wheelEvent(QWheelEvent *) override;
   void mousePressEvent(QMouseEvent *) override;

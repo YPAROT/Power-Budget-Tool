@@ -18,7 +18,7 @@ namespace pbt::presentation {
 HierarchicalPortItem::HierarchicalPortItem(domain::PortDirection direction, QString name, QString rail, std::function<void(QPointF)> moved,bool warning,bool error)
  :direction_(direction),name_(std::move(name)),rail_(std::move(rail)),moved_(std::move(moved)),warning_(warning),error_(error){setFlags(ItemIsMovable|ItemIsSelectable|ItemIsFocusable);setToolTip(QString("%1 — %2 — rail %3%4").arg(name_,direction_==domain::PortDirection::Input?"Entrée":"Sortie",rail_,error_?" — direction incompatible":warning_?" — port inutilisé":""));}
 QRectF HierarchicalPortItem::boundingRect()const{return direction_==domain::PortDirection::Input?QRectF(-194,-16,210,32):QRectF(-16,-16,210,32);}
-void HierarchicalPortItem::paint(QPainter*p,const QStyleOptionGraphicsItem*,QWidget*){p->setRenderHint(QPainter::Antialiasing);const QColor teal=error_?QColor(196,55,55):warning_?QColor(224,145,25):QColor(22,139,142);p->setPen(QPen(teal.darker(135),isSelected()?3:2));p->setBrush(teal);p->drawEllipse(QPointF(0,0),13,13);QPolygonF arrow;if(direction_==domain::PortDirection::Output)arrow<<QPointF(-6,-5)<<QPointF(6,0)<<QPointF(-6,5);else arrow<<QPointF(6,-5)<<QPointF(-6,0)<<QPointF(6,5);p->setPen(Qt::NoPen);p->setBrush(Qt::white);p->drawPolygon(arrow);p->setPen(QColor(25,35,45));QRectF text=direction_==domain::PortDirection::Input?QRectF(-194,-12,174,24):QRectF(20,-12,174,24);const auto label=direction_==domain::PortDirection::Input?QFontMetricsF(p->font()).elidedText(name_,Qt::ElideRight,text.width()):name_;p->drawText(text,(direction_==domain::PortDirection::Input?Qt::AlignRight:Qt::AlignLeft)|Qt::AlignVCenter,label);}
+void HierarchicalPortItem::paint(QPainter*p,const QStyleOptionGraphicsItem*,QWidget*){p->setRenderHint(QPainter::Antialiasing);const QColor teal=error_?QColor(196,55,55):warning_?QColor(224,145,25):QColor(22,139,142);p->setPen(QPen(railHighlighted_ ? QColor("#b037b7") : teal.darker(135), (isSelected() || railHighlighted_) ? 3 : 2));p->setBrush(teal);p->drawEllipse(QPointF(0,0),13,13);QPolygonF arrow;if(direction_==domain::PortDirection::Output)arrow<<QPointF(-6,-5)<<QPointF(6,0)<<QPointF(-6,5);else arrow<<QPointF(6,-5)<<QPointF(-6,0)<<QPointF(6,5);p->setPen(Qt::NoPen);p->setBrush(Qt::white);p->drawPolygon(arrow);p->setPen(QColor(25,35,45));QRectF text=direction_==domain::PortDirection::Input?QRectF(-194,-12,174,24):QRectF(20,-12,174,24);const auto label=direction_==domain::PortDirection::Input?QFontMetricsF(p->font()).elidedText(name_,Qt::ElideRight,text.width()):name_;p->drawText(text,(direction_==domain::PortDirection::Input?Qt::AlignRight:Qt::AlignLeft)|Qt::AlignVCenter,label);}
 void HierarchicalPortItem::mousePressEvent(QGraphicsSceneMouseEvent*e){start_=pos();QGraphicsItem::mousePressEvent(e);}
 void HierarchicalPortItem::mouseReleaseEvent(QGraphicsSceneMouseEvent*e){QGraphicsItem::mouseReleaseEvent(e);if(pos()!=start_&&moved_)moved_(pos());}
 namespace {
@@ -259,14 +259,18 @@ void WaypointGraphicsItem::mouseDoubleClickEvent(
 
 RailLabelGraphicsItem::RailLabelGraphicsItem(
     QString label, QString tooltip, bool railSelected,
-    std::function<void(QPointF)> moved)
+    std::function<void(QPointF)> moved, std::optional<bool> referenceOnLeft)
     : label_(std::move(label)), railSelected_(railSelected),
-      moved_(std::move(moved)) {
+      referenceOnLeft_(referenceOnLeft), moved_(std::move(moved)) {
   QFont font = QApplication::font();
   font.setBold(true);
   const qreal width = QFontMetricsF(font).horizontalAdvance(label_) + 18;
-  setRect(0, 0, std::max<qreal>(42, width), 24);
-  setFlags(ItemIsMovable | ItemIsSelectable | ItemIgnoresTransformations);
+  const auto labelWidth = std::max<qreal>(referenceOnLeft_ ? 48 : 42, width);
+  if (referenceOnLeft_)
+    setRect(-labelWidth / 2 + (*referenceOnLeft_ ? -20 : 20), -30, labelWidth, 40);
+  else
+    setRect(0, 0, labelWidth, 24);
+  setFlags(ItemIsMovable | ItemIsSelectable);
   setPen(Qt::NoPen);
   setToolTip(std::move(tooltip));
   setZValue(4);
@@ -278,11 +282,27 @@ void RailLabelGraphicsItem::paint(QPainter *painter,
   const bool dark = QApplication::palette().window().color().lightness() < 128;
   const QColor accent("#b037b7");
   painter->setBrush(dark ? QColor("#30343a") : QColor("#f4f6f8"));
-  painter->setPen(cosmeticPen(
+  painter->setPen(QPen(
       railSelected_ || option->state.testFlag(QStyle::State_Selected)
           ? accent
           : QColor("#62676d"),
       railSelected_ || option->state.testFlag(QStyle::State_Selected) ? 3 : 1.5));
+  if (referenceOnLeft_) {
+    const qreal sign = *referenceOnLeft_ ? -1 : 1;
+    const QPolygonF pennant{
+        {sign * 8, 0}, {sign * 15, -7}, {sign * 25, -7},
+        {sign * 32, 0}, {sign * 25, 7}, {sign * 15, 7}};
+    painter->drawPolygon(pennant);
+    painter->drawLine(QPointF(0, 0), QPointF(sign * 8, 0));
+    painter->drawLine(QPointF(sign * 12, -2), QPointF(sign * 28, -2));
+    painter->drawLine(QPointF(sign * 12, 2), QPointF(sign * 28, 2));
+    QFont font = QApplication::font();
+    font.setBold(true);
+    painter->setFont(font);
+    painter->setPen(QApplication::palette().text().color());
+    painter->drawText(rect().adjusted(0, 0, 0, -19), Qt::AlignCenter, label_);
+    return;
+  }
   painter->drawRoundedRect(rect(), 6, 6);
   QFont font = QApplication::font();
   font.setBold(true);

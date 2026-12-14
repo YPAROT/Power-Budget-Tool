@@ -547,7 +547,98 @@ OperationResult ProjectService::deleteNet(const NetId& id) {
 
 OperationResult ProjectService::renameRail(const RailId& id,std::string label){return mutate([&](Project& project){auto result=project.schematic.renameNet(id,std::move(label));if(!result.accepted)return result;const auto&actual=project.schematic.nets().at(id).name;for(auto&[blockId,block]:project.blocks){(void)blockId;for(auto&port:block.ports)if(port.internalRail==id)port.name=actual;}return validateBlocks(project);});}
 
+OperationResult ProjectService::setRailLabelVisible(const RailId& id, bool visible) {
+    return mutate([&](Project& project) {
+        if (!project.schematic.nets().contains(id))
+            return OperationResult{false, {error("rail.missing", "Rail absent", id.value())}};
+        project.presentation.rails[id].labelVisible = visible;
+        return OperationResult{};
+    });
+}
+
 OperationResult ProjectService::setRailLabelPosition(const RailId& id,Point position){return mutate([&](Project& project){if(!project.schematic.nets().contains(id))return OperationResult{false,{error("rail.missing","Rail absent",id.value())}};project.presentation.rails[id].labelPosition=position;return OperationResult{};});}
+
+OperationResult ProjectService::connectViaRailReference(const RailId& railId,
+                                                       const PortId& target, Point position) {
+    return mutate([&](Project& project) {
+        const auto net = project.schematic.nets().find(railId);
+        const auto port = project.schematic.ports().find(target);
+        if (net == project.schematic.nets().end() || port == project.schematic.ports().end())
+            return OperationResult{false, {error("rail.reference.missing", "Rail ou port absent")}};
+        const auto& rail = net->second;
+        if (componentScope(project, port->second.owner) != rail.scope)
+            return OperationResult{false, {error("rail.reference.scope", "Le port et le rail doivent appartenir au même schéma", target.value())}};
+
+        // An existing branch can be shortened without changing its electrical endpoints.
+        for (const auto& connection : rail.connections) {
+            for (int end = 0; end < 2; ++end) {
+                if (endpointAt(connection, end).component != target ||
+                    !endpointAt(connection, 1 - end).present())
+                    continue;
+                auto& layout = project.presentation.connections[connection.id];
+                (end == 0 ? layout.referenceB : layout.referenceA) = position;
+                (end == 0 ? layout.referenceA : layout.referenceB).reset();
+                return OperationResult{};
+            }
+        }
+
+        const auto direction = port->second.direction;
+        if (direction == PortDirection::Output) {
+            for (const auto& [otherId, other] : project.schematic.nets()) {
+                if (otherId != railId && std::ranges::any_of(other.connections, [&](const auto& connection) {
+                        return connection.endpointA == target || connection.endpointB == target;
+                    }))
+                    return OperationResult{false, {error("rail.reference.occupied", "Cette sortie alimente déjà un autre rail", target.value())}};
+            }
+        }
+        BoundaryEndpoint producer;
+        BoundaryEndpoint internalSink;
+        for (const auto& connection : rail.connections) {
+            for (int end = 0; end < 2; ++end) {
+                const auto endpoint = endpointAt(connection, end);
+                const auto side = endpointSide(project, rail, endpoint, {}, {});
+                if (side && side->direction == PortDirection::Output)
+                    producer = endpoint;
+            }
+        }
+        if (rail.scope) {
+            for (const auto& published : project.blocks.at(*rail.scope).ports) {
+                if (published.internalRail != railId)
+                    continue;
+                if (published.direction == PortDirection::Input)
+                    producer = BoundaryEndpoint{{}, published.id};
+                else
+                    internalSink = BoundaryEndpoint{{}, published.id};
+            }
+        }
+
+        const auto anchor = direction == PortDirection::Input ? producer : internalSink;
+        if (!anchor.present() || (direction == PortDirection::Output && producer.present()))
+            return OperationResult{false, {error("rail.reference.direction", "Aucune extrémité compatible sur ce rail", railId.value())}};
+
+        Connection connection{newId<ConnectionTag>(), std::nullopt, target};
+        setEndpoint(connection, 0, anchor);
+        const auto result = project.schematic.addConnection(railId, connection);
+        if (result.accepted)
+            project.presentation.connections[connection.id].referenceA = position;
+        return result;
+    });
+}
+
+OperationResult ProjectService::setRailReferencePosition(const ConnectionId& id, int endpoint,
+                                                        std::optional<Point> position) {
+    return mutate([&](Project& project) {
+        auto layout = project.presentation.connections.find(id);
+        if (layout != project.presentation.connections.end() && (endpoint == 0 || endpoint == 1)) {
+            auto& reference = endpoint == 0 ? layout->second.referenceA : layout->second.referenceB;
+            if (reference) {
+                reference = position;
+                return OperationResult{};
+            }
+        }
+        return OperationResult{false, {error("rail.reference.missing", "Renvoi absent", id.value())}};
+    });
+}
 
 OperationResult ProjectService::setConnectionWaypoints(const ConnectionId& connectionId, std::vector<Point> waypoints) {
     return mutate([&](Project& project) {
@@ -651,9 +742,15 @@ OperationResult ProjectService::dropEndpoint(const ConnectionId& connectionId, i
             project.presentation.rails.erase(oldRail);
             for(auto&[scenarioId,layout]:project.presentation.scenarioCharts){(void)scenarioId;std::erase_if(layout.entities,[&](const auto& entry){return entry.first.entity==PowerSeriesEntity::Rail&&entry.first.entityId==oldRail.value();});}
         }
-        auto& dangling = endpoint == 0 ? project.presentation.connections[connectionId].danglingA
-                                       : project.presentation.connections[connectionId].danglingB;
-        if (accepted) dangling.reset(); else dangling = position;
+        auto& layout = project.presentation.connections[connectionId];
+        auto& dangling = endpoint == 0 ? layout.danglingA : layout.danglingB;
+        if (accepted) {
+            dangling.reset();
+        } else {
+            dangling = position;
+            layout.referenceA.reset();
+            layout.referenceB.reset();
+        }
         return OperationResult{};
     });
 }
