@@ -37,7 +37,7 @@ Le modèle doit rester extensible sans imposer de dépendance de l'interface gra
 
 ## SDK ODBDesign
 
-Les vues physique et dissipative ainsi que l’aperçu du stackup utilisent le SDK ODBDesign 0.2.3 pour Windows, Qt 6.10.1 et MinGW-w64 13.1. Le chemin CMake par défaut est le dossier `../ODBDesign/.build/ODBDesign-0.2.3-Qt6.10.1-MinGW64`. Le paramètre `PBT_ODBSDK_PREFIX` permet d’indiquer un autre emplacement du même SDK.
+Les vues physique et dissipative ainsi que l’aperçu du stackup utilisent le SDK ODBDesign 0.2.5 pour Windows, Qt 6.10.1 et MinGW-w64 13.1. Le chemin CMake par défaut est le dossier `../ODBDesign/.build/ODBDesign-0.2.5-Qt6.10.1-MinGW64`. Le paramètre `PBT_ODBSDK_PREFIX` permet d’indiquer un autre emplacement du même SDK.
 
 Le fichier projet `.pbt` embarque le JSON du projet et les archives ODB++ d’origine. À la réouverture, PowerBudgetTool vérifie ces archives et les met à disposition de la vue ODBDesign. Un projet peut être déplacé ou partagé avec ce seul fichier.
 

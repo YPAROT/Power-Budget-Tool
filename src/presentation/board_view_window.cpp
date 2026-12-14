@@ -502,7 +502,7 @@ bool BoardViewWindow::renderSdkBoard(const BoardAttachment& board, const BoardLa
     sdkBoard_->setCopperOpacityLinked(true);
     sdkBoard_->setBoardColors(colors);
     sdkBoard_->setCopperLayer(copper);
-    sdkBoard_->setPlacementColors(overlay);
+    sdkBoard_->setPlacementColors(overlay, thermal ? QColor(Qt::black) : QColor{});
     if (!tooltips.empty()) {
         sdkBoard_->setPlacementToolTipProvider([tooltips = std::move(tooltips)](const odbdesign::PlacementId& identity) {
             const auto tooltip = tooltips.find(SourcePlacement{identity.layer, identity.sourceLine});
