@@ -141,13 +141,9 @@ private:
   void fitDiagram();
   void resetDiagramZoom();
   void rebuildProfilesPanel();
-  void selectProfile(int index);
+  void showProfileDetails(const domain::ProfileId &);
   void createProfile();
-  void renameProfile();
   void deleteProfile();
-  void updateProfileThreshold(QTableWidgetItem *);
-  void updateContainerProfileThreshold(QTableWidgetItem *);
-  void updateBlockProfileThreshold(QTableWidgetItem *);
   void createContainer();
   void applyContainer();
   void deleteContainer();
@@ -208,13 +204,7 @@ private:
   QAction *analysisWindowAction_{};
   QList<QAction *> themedActions_;
   QList<QDockWidget *> managedDocks_;
-  QComboBox *profileSelector_{};
   QTableWidget *profileTable_{};
-  QTableWidget *containerProfileTable_{};
-  QTableWidget *blockProfileTable_{};
-  QCheckBox *globalLossEnabled_{};
-  QDoubleSpinBox *globalLossLimit_{};
-  QPushButton *renameProfileButton_{};
   QPushButton *deleteProfileButton_{};
   QComboBox *containerParent_{};
   QDoubleSpinBox *containerMargin_{};

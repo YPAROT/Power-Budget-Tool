@@ -786,13 +786,66 @@ void PresentationTests::projectNameIsSharedByRootTabAndBlockTree() {
 }
 
 void PresentationTests::profileEditorExposesBlockLossLimits() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("profiles.pbt");
+  ProjectService service;
+  const auto source = makeSource("Source", {12});
+  const auto load = makeLoad("Charge", {5});
+  QVERIFY(service.addComponent(source, {0, 0}).accepted);
+  QVERIFY(service.addComponent(load, {300, 0}).accepted);
+  QVERIFY(service.dropConnection(*source.output, *load.input, {}).accepted);
+  const auto block = service.createBlockFromSelection("Acquisition", {}, {load.id}, {}, {});
+  QVERIFY(block.operation.accepted);
+  QVERIFY(service.createContainer({newId<ContainerTag>(), "Groupe", {}, {}, {*block.blockId}}).accepted);
+  const auto profile = newId<ProfileTag>();
+  QVERIFY(service.createProfile(profile, "Qualification").accepted);
+  QString error;
+  QVERIFY2(ProjectBundle::save(service.project(), {}, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+
   MainWindow window;
-  auto *table = window.findChild<QTableWidget *>("blockProfileTable");
-  QVERIFY(table);
-  QCOMPARE(table->columnCount(), 2);
-  QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("Bloc"));
-  QCOMPARE(table->horizontalHeaderItem(1)->text(),
-           QStringLiteral("Pertes max. (W)"));
+  window.show();
+  auto *recent = window.findChild<QMenu *>("recentFilesMenu");
+  auto *table = window.findChild<QTableWidget *>("analysisProfilesTable");
+  auto *status = window.findChild<QLabel *>("calculationStatus");
+  QVERIFY(recent && !recent->actions().isEmpty() && table && status);
+  recent->actions().front()->trigger();
+  QTRY_COMPARE(table->rowCount(), 2);
+  QCOMPARE(table->item(0, 0)->text(), QStringLiteral("Sans profil"));
+  QCOMPARE(table->currentRow(), 0);
+
+  auto *details = qobject_cast<QPushButton *>(table->cellWidget(1, 1));
+  QVERIFY(details);
+  bool validTree = false;
+  QTimer::singleShot(0, &window, [&] {
+    auto *dialog = window.findChild<QDialog *>("analysisProfileEditor");
+    if (!dialog)
+      return;
+    auto *tree = dialog->findChild<QTreeWidget *>("analysisProfileLimits");
+    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+    if (tree && buttons) {
+      const auto blocks = tree->findItems("Acquisition", Qt::MatchExactly | Qt::MatchRecursive);
+      if (blocks.size() == 2 && blocks.front()->childCount() == 1) {
+        blocks.front()->setText(3, "0");
+        validTree = blocks.front()->child(0)->text(0) == "Charge" &&
+                    blocks.back()->text(3) == "0";
+        if (validTree) {
+          buttons->button(QDialogButtonBox::Save)->click();
+          return;
+        }
+      }
+    }
+    dialog->reject();
+  });
+  details->click();
+  QVERIFY(validTree);
+  QTRY_VERIFY(status->text().startsWith("Valide"));
+  table->selectRow(1);
+  QTRY_VERIFY(status->text().startsWith("Warning"));
+  table->selectRow(0);
+  QTRY_VERIFY(status->text().startsWith("Valide"));
 }
 
 void PresentationTests::containerEditorLivesInPropertiesInspector() {

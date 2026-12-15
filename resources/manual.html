@@ -65,7 +65,9 @@ table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bf
 <p>Un bloc répété regroupe une séquence locale de segments consécutifs et un nombre de répétitions. Les blocs ne sont pas imbriqués. La timeline compacte montre la séquence développée et conserve ses infobulles lors du zoom.</p>
 
 <h2 id="profiles">Profils et avertissements</h2>
-<p>Les profils définissent des limites indépendantes du schéma : courant et puissance des sources, pertes des composants et conteneurs, et puissance globale. Une limite vide est inactive. Un dépassement produit un avertissement orange mais ne bloque pas le calcul.</p>
+<p>Dans <b>Affichage &gt; Profils d’analyse</b>, sélectionnez <b>Sans profil</b> pour analyser le schéma sans seuils, ou sélectionnez un profil pour appliquer ses limites. <b>Créer…</b> ajoute un profil vide et <b>Supprimer…</b> retire le profil sélectionné.</p>
+<p><b>Détails…</b> permet de renommer un profil et d’éditer ses limites dans un arbre de blocs, conteneurs et composants. Filtrez l’arbre par nom et double-cliquez sur une valeur pour la modifier. La ligne <b>Système</b> porte la limite de puissance globale. Les autres limites couvrent le courant et la puissance des sources, ainsi que les pertes des composants, blocs et conteneurs.</p>
+<p>Une cellule vide désactive sa limite. Choisissez <b>Enregistrer</b> pour appliquer tous les changements du dialogue, ou <b>Annuler</b> pour les abandonner. Un dépassement produit un avertissement orange mais ne bloque pas le calcul.</p>
 
 <h2 id="analysis">Analyse de puissance</h2>
 <div class="figure"><img src="manual-analysis.png" alt="Analyse de puissance"><div class="caption">Sélection des séries, courbes et légende.</div></div>

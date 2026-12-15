@@ -58,6 +58,8 @@
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyledItemDelegate>
+#include <cmath>
 #include <QStringList>
 #include <QTableWidget>
 #include <QTabBar>
@@ -97,6 +99,102 @@ bool isDefaultProjectName(const std::string &name) {
   return value.isEmpty() ||
          value.compare("Nouveau projet", Qt::CaseInsensitive) == 0;
 }
+
+using DetailEntity = std::variant<ComponentId, ContainerId, BlockId>;
+using DetailRow = std::pair<QTreeWidgetItem *, DetailEntity>;
+
+// Return rows in post-order so callers can aggregate children before parents.
+std::vector<DetailRow> appendDetailsHierarchy(QTreeWidget &tree, const Project &project,
+                                               const QPalette &palette) {
+  const auto &containers = project.schematic.containers();
+  const auto &components = project.schematic.components();
+  std::set<ComponentId> groupedComponents;
+  std::set<ContainerId> ownedContainers;
+  for (const auto &[id, container] : containers)
+    groupedComponents.insert(container.components.begin(), container.components.end());
+  for (const auto &[id, block] : project.blocks) {
+    groupedComponents.insert(block.components.begin(), block.components.end());
+    ownedContainers.insert(block.containers.begin(), block.containers.end());
+  }
+
+  std::vector<DetailRow> rows;
+  const auto addComponent = [&](QTreeWidgetItem *parent, const ComponentId &id) {
+    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(components.at(id).name)});
+    rows.emplace_back(item, id);
+  };
+
+  std::function<void(QTreeWidgetItem *, const BlockId &)> addBlock;
+  const auto addContainer = [&](auto &&recurse, QTreeWidgetItem *parent, const ContainerId &id) -> void {
+    const auto &container = containers.at(id);
+    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(container.name)});
+    item->setIcon(0, themedIcon(":/icons/resources/container.svg", palette));
+    for (const auto &component : container.components)
+      addComponent(item, component);
+    for (const auto &[childId, child] : containers)
+      if (child.parent == id)
+        recurse(recurse, item, childId);
+    for (const auto &block : container.blocks)
+      addBlock(item, block);
+    rows.emplace_back(item, id);
+  };
+  addBlock = [&](QTreeWidgetItem *parent, const BlockId &id) {
+    const auto &block = project.blocks.at(id);
+    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(block.name)});
+    item->setIcon(0, themedIcon(":/icons/resources/block.svg", palette));
+    for (const auto &component : block.components)
+      addComponent(item, component);
+    for (const auto &container : block.containers)
+      addContainer(addContainer, item, container);
+    for (const auto &[childId, child] : project.blocks)
+      if (child.parent == id)
+        addBlock(item, childId);
+    rows.emplace_back(item, id);
+  };
+
+  auto *root = tree.invisibleRootItem();
+  for (const auto &[id, block] : project.blocks)
+    if (!block.parent)
+      addBlock(root, id);
+  for (const auto &[id, container] : containers)
+    if (!container.parent && !ownedContainers.contains(id))
+      addContainer(addContainer, root, id);
+  for (const auto &[id, component] : components)
+    if (!groupedComponents.contains(id))
+      addComponent(root, id);
+
+  return rows;
+}
+
+void connectDetailsSearch(QLineEdit *search, QTreeWidget *tree) {
+  auto *root = tree->invisibleRootItem();
+  QObject::connect(search, &QLineEdit::textChanged, tree, [root](const QString &text) {
+    const auto query = text.trimmed();
+    const auto filter = [&](auto &&recurse, QTreeWidgetItem *item, bool inherited) -> bool {
+      const bool match = inherited || item->text(0).contains(query, Qt::CaseInsensitive);
+      bool visible = match;
+      for (int i = 0; i < item->childCount(); ++i)
+        visible |= recurse(recurse, item->child(i), match);
+      item->setHidden(!visible);
+      if (visible && !query.isEmpty())
+        item->setExpanded(true);
+      return visible;
+    };
+    for (int i = 0; i < root->childCount(); ++i)
+      filter(filter, root->child(i), false);
+  });
+}
+
+class ProfileThresholdDelegate final : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option,
+                        const QModelIndex &index) const override {
+    if (!index.data(Qt::UserRole).toBool())
+      return nullptr;
+    return QStyledItemDelegate::createEditor(parent, option, index);
+  }
+};
 
 } // namespace
 
@@ -538,92 +636,40 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   managedDocks_.push_back(profilesDock);
   auto *profilesWidget = new QWidget(profilesDock);
   auto *profilesLayout = new QVBoxLayout(profilesWidget);
-  profileSelector_ = new QComboBox(profilesWidget);
+  profileTable_ = new QTableWidget(0, 2, profilesWidget);
+  profileTable_->setObjectName("analysisProfilesTable");
+  profileTable_->setHorizontalHeaderLabels({tr("Profil d’analyse"), ""});
+  profileTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+  profileTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+  profileTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  profileTable_->verticalHeader()->hide();
+  profileTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  profileTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   auto *profileButtons = new QHBoxLayout;
-  auto *createProfileButton = new QPushButton("Créer", profilesWidget);
-  renameProfileButton_ = new QPushButton("Renommer", profilesWidget);
-  deleteProfileButton_ = new QPushButton("Supprimer", profilesWidget);
+  auto *createProfileButton = new QPushButton(tr("Créer…"), profilesWidget);
+  deleteProfileButton_ = new QPushButton(tr("Supprimer…"), profilesWidget);
+  deleteProfileButton_->setEnabled(false);
   profileButtons->addWidget(createProfileButton);
-  profileButtons->addWidget(renameProfileButton_);
   profileButtons->addWidget(deleteProfileButton_);
-  auto *globalRow = new QHBoxLayout;
-  globalLossEnabled_ = new QCheckBox("Pertes globales max.", profilesWidget);
-  globalLossLimit_ = new QDoubleSpinBox(profilesWidget);
-  globalLossLimit_->setRange(0, 1.0e12);
-  globalLossLimit_->setDecimals(3);
-  globalRow->addWidget(globalLossEnabled_);
-  globalRow->addWidget(globalLossLimit_);
-  profileTable_ = new QTableWidget(0, 4, profilesWidget);
-  profileTable_->setHorizontalHeaderLabels({"Composant", "I source max. (A)",
-                                            "P source max. (W)",
-                                            "Pertes max. (W)"});
-  profileTable_->horizontalHeader()->setSectionResizeMode(0,
-                                                          QHeaderView::Interactive);
-  for (int column = 1; column < 4; ++column)
-    profileTable_->horizontalHeader()->setSectionResizeMode(
-        column, QHeaderView::Interactive);
-  containerProfileTable_ = new QTableWidget(0, 2, profilesWidget);
-  containerProfileTable_->setHorizontalHeaderLabels(
-      {"Conteneur", "Pertes max. (W)"});
-  containerProfileTable_->horizontalHeader()->setSectionResizeMode(
-      0, QHeaderView::Interactive);
-  containerProfileTable_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::Interactive);
-  blockProfileTable_ = new QTableWidget(0, 2, profilesWidget);
-  blockProfileTable_->setObjectName("blockProfileTable");
-  blockProfileTable_->setHorizontalHeaderLabels(
-      {"Bloc", "Pertes max. (W)"});
-  blockProfileTable_->horizontalHeader()->setSectionResizeMode(
-      0, QHeaderView::Interactive);
-  blockProfileTable_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::Interactive);
-  profilesLayout->addWidget(profileSelector_);
-  profilesLayout->addLayout(profileButtons);
-  profilesLayout->addLayout(globalRow);
   profilesLayout->addWidget(profileTable_);
-  profilesLayout->addWidget(
-      new QLabel("Limites des conteneurs", profilesWidget));
-  profilesLayout->addWidget(containerProfileTable_);
-  profilesLayout->addWidget(new QLabel("Limites des blocs", profilesWidget));
-  profilesLayout->addWidget(blockProfileTable_);
+  profilesLayout->addLayout(profileButtons);
   profilesDock->setWidget(profilesWidget);
   addDockWidget(Qt::RightDockWidgetArea, profilesDock);
   tabifyDockWidget(inspectorDock, profilesDock);
-  connect(profileSelector_, &QComboBox::currentIndexChanged, this,
-          [this](int index) { selectProfile(index); });
-  connect(createProfileButton, &QPushButton::clicked, this,
-          [this] { createProfile(); });
-  connect(renameProfileButton_, &QPushButton::clicked, this,
-          [this] { renameProfile(); });
-  connect(deleteProfileButton_, &QPushButton::clicked, this,
-          [this] { deleteProfile(); });
-  connect(profileTable_, &QTableWidget::itemChanged, this,
-          [this](QTableWidgetItem *item) { updateProfileThreshold(item); });
-  connect(containerProfileTable_, &QTableWidget::itemChanged, this,
-          [this](QTableWidgetItem *item) {
-            updateContainerProfileThreshold(item);
-          });
-  connect(blockProfileTable_, &QTableWidget::itemChanged, this,
-          [this](QTableWidgetItem *item) {
-            updateBlockProfileThreshold(item);
-          });
-  auto updateGlobal = [this] {
-    if (!activeProfile_)
+  connect(createProfileButton, &QPushButton::clicked, this, &MainWindow::createProfile);
+  connect(deleteProfileButton_, &QPushButton::clicked, this, &MainWindow::deleteProfile);
+  connect(profileTable_, &QTableWidget::itemSelectionChanged, this, [this] {
+    const auto selected = profileTable_->selectionModel()->selectedRows();
+    if (selected.isEmpty())
       return;
-    auto profile = service_.project().profiles.at(*activeProfile_);
-    profile.globalLossMax =
-        globalLossEnabled_->isChecked()
-            ? std::optional<PowerW>{{globalLossLimit_->value()}}
-            : std::nullopt;
-    auto result = service_.updateProfile(std::move(profile));
-    if (!result.accepted)
-      QMessageBox::warning(this, "Profils", firstDiagnostic(result));
+    const auto id = selected.front().data(Qt::UserRole).toString().toStdString();
+    const auto profile = id.empty() ? std::nullopt : std::optional<ProfileId>{ProfileId{id}};
+    if (activeProfile_ == profile)
+      return;
+    activeProfile_ = profile;
+    deleteProfileButton_->setEnabled(activeProfile_.has_value());
     refreshScene();
-  };
-  connect(globalLossEnabled_, &QCheckBox::toggled, this,
-          [updateGlobal](bool) { updateGlobal(); });
-  connect(globalLossLimit_, &QDoubleSpinBox::editingFinished, this,
-          updateGlobal);
+  });
 
   viewMenu->insertSeparator(scenarioWindowAction_);
   for (auto *dock : managedDocks_)
@@ -1269,6 +1315,8 @@ void MainWindow::refreshScene() {
 
 void MainWindow::startRecalculation() {
   const auto generation = calculationGeneration_;
+  if (activeProfile_ && !service_.project().profiles.contains(*activeProfile_))
+    activeProfile_.reset();
   auto project = makeCalculationSnapshot(service_.project());
   const auto profile = activeProfile_;
   auto *watcher = new QFutureWatcher<CalculationBundle>(this);
@@ -1296,7 +1344,6 @@ void MainWindow::startRecalculation() {
 void MainWindow::renderScene(CalculationBundle bundle) {
   latestAnalysis_ = std::move(bundle.analysis);
   const auto &result = *latestAnalysis_;
-  globalLossEnabled_->setText("Puissance système max.");
   const QSignalBlocker sceneBlocker(scene_);
   const auto selectedId = inspectedComponent_;
   scene_->clear();
@@ -2393,17 +2440,6 @@ void MainWindow::showModeDetails(std::optional<ModeId> id) {
   tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
   layout->addWidget(tree, 1);
 
-  const auto &containers = project.schematic.containers();
-  const auto &components = project.schematic.components();
-  std::set<ComponentId> groupedComponents;
-  std::set<ContainerId> ownedContainers;
-  for (const auto &[containerId, container] : containers)
-    groupedComponents.insert(container.components.begin(), container.components.end());
-  for (const auto &[blockId, block] : project.blocks) {
-    groupedComponents.insert(block.components.begin(), block.components.end());
-    ownedContainers.insert(block.containers.begin(), block.containers.end());
-  }
-
   // Aggregate command and electrical states separately. OFF members do not
   // contribute to the electrical status of a group.
   enum State { Empty = 0, On = 1, Off = 2, Powered = 4, Unpowered = 8,
@@ -2423,84 +2459,37 @@ void MainWindow::showModeDetails(std::optional<ModeId> id) {
     if (state & Unknown)
       supply << tr("Indisponible");
     item->setText(2, supply.isEmpty() ? QStringLiteral("—") : supply.join(QStringLiteral(" · ")));
-    return state;
+    item->setData(1, Qt::UserRole, state);
   };
-  const auto addComponent = [&](QTreeWidgetItem *parent, const ComponentId &componentId) {
-    const auto &component = components.at(componentId);
-    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(component.name)});
-    const bool enabled = mode == project.modes.end() ? component.enabled
-                                                    : mode->second.states.at(componentId);
-    if (!enabled)
-      return setState(item, Off);
-    const auto result = analysis.components.find(componentId);
-    int supply = Unknown;
-    if (result != analysis.components.end()) {
-      switch (result->second.state) {
-      case EntityState::Powered: supply = Powered; break;
-      case EntityState::Unpowered: supply = Unpowered; break;
-      case EntityState::Error: supply = Error; break;
-      case EntityState::Off: break;
+  for (const auto &[item, entity] : appendDetailsHierarchy(*tree, project, palette())) {
+    if (const auto *componentId = std::get_if<ComponentId>(&entity)) {
+      const bool enabled = mode == project.modes.end()
+          ? project.schematic.components().at(*componentId).enabled
+          : mode->second.states.at(*componentId);
+      if (!enabled) {
+        setState(item, Off);
+        continue;
       }
-    }
-    return setState(item, On | supply);
-  };
-  std::function<int(QTreeWidgetItem *, const BlockId &)> addBlock;
-  const auto addContainer = [&](auto &&recurse, QTreeWidgetItem *parent,
-                                const ContainerId &containerId) -> int {
-    const auto &container = containers.at(containerId);
-    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(container.name)});
-    item->setIcon(0, themedIcon(":/icons/resources/container.svg", palette()));
-    int state = Empty;
-    for (const auto &component : container.components)
-      state |= addComponent(item, component);
-    for (const auto &[childId, child] : containers)
-      if (child.parent == containerId)
-        state |= recurse(recurse, item, childId);
-    for (const auto &block : container.blocks)
-      state |= addBlock(item, block);
-    return setState(item, state);
-  };
-  addBlock = [&](QTreeWidgetItem *parent, const BlockId &blockId) {
-    const auto &block = project.blocks.at(blockId);
-    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(block.name)});
-    item->setIcon(0, themedIcon(":/icons/resources/block.svg", palette()));
-    int state = Empty;
-    for (const auto &component : block.components)
-      state |= addComponent(item, component);
-    for (const auto &container : block.containers)
-      state |= addContainer(addContainer, item, container);
-    for (const auto &[childId, child] : project.blocks)
-      if (child.parent == blockId)
-        state |= addBlock(item, childId);
-    return setState(item, state);
-  };
 
-  auto *root = tree->invisibleRootItem();
-  for (const auto &[blockId, block] : project.blocks)
-    if (!block.parent)
-      addBlock(root, blockId);
-  for (const auto &[containerId, container] : containers)
-    if (!container.parent && !ownedContainers.contains(containerId))
-      addContainer(addContainer, root, containerId);
-  for (const auto &[componentId, component] : components)
-    if (!groupedComponents.contains(componentId))
-      addComponent(root, componentId);
-
-  connect(search, &QLineEdit::textChanged, tree, [root](const QString &text) {
-    const auto query = text.trimmed();
-    const auto filter = [&](auto &&recurse, QTreeWidgetItem *item, bool inherited) -> bool {
-      const bool match = inherited || item->text(0).contains(query, Qt::CaseInsensitive);
-      bool visible = match;
+      int supply = Unknown;
+      if (const auto result = analysis.components.find(*componentId); result != analysis.components.end()) {
+        switch (result->second.state) {
+        case EntityState::Powered: supply = Powered; break;
+        case EntityState::Unpowered: supply = Unpowered; break;
+        case EntityState::Error: supply = Error; break;
+        case EntityState::Off: break;
+        }
+      }
+      setState(item, On | supply);
+    } else {
+      int state = Empty;
       for (int i = 0; i < item->childCount(); ++i)
-        visible |= recurse(recurse, item->child(i), match);
-      item->setHidden(!visible);
-      if (visible && !query.isEmpty())
-        item->setExpanded(true);
-      return visible;
-    };
-    for (int i = 0; i < root->childCount(); ++i)
-      filter(filter, root->child(i), false);
-  });
+        state |= item->child(i)->data(1, Qt::UserRole).toInt();
+      setState(item, state);
+    }
+  }
+
+  connectDetailsSearch(search, tree);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
   connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   layout->addWidget(buttons);
@@ -2627,242 +2616,228 @@ void MainWindow::toggleComponent(const ComponentId &id) {
 
 
 void MainWindow::rebuildProfilesPanel() {
-  const QSignalBlocker selectorBlocker(profileSelector_);
-  const QSignalBlocker tableBlocker(profileTable_);
-  const QSignalBlocker containerTableBlocker(containerProfileTable_);
-  const QSignalBlocker blockTableBlocker(blockProfileTable_);
-  const QSignalBlocker enabledBlocker(globalLossEnabled_);
-  const QSignalBlocker limitBlocker(globalLossLimit_);
-  profileSelector_->clear();
-  profileSelector_->addItem("Sans profil", QString{});
-  int selected = 0;
+  const QSignalBlocker blocker(profileTable_);
+  profileTable_->setRowCount(1);
+  profileTable_->setItem(0, 0, new QTableWidgetItem(tr("Sans profil")));
+  int activeRow = 0;
   for (const auto &[id, profile] : service_.project().profiles) {
-    profileSelector_->addItem(QString::fromStdString(profile.name),
-                              QString::fromStdString(id.value()));
-    if (activeProfile_ && id == *activeProfile_)
-      selected = profileSelector_->count() - 1;
-  }
-  if (selected == 0)
-    activeProfile_.reset();
-  profileSelector_->setCurrentIndex(selected);
-  const bool enabled = activeProfile_.has_value();
-  renameProfileButton_->setEnabled(enabled);
-  deleteProfileButton_->setEnabled(enabled);
-  globalLossEnabled_->setEnabled(enabled);
-  globalLossLimit_->setEnabled(enabled);
-  profileTable_->setEnabled(enabled);
-  containerProfileTable_->setEnabled(enabled);
-  blockProfileTable_->setEnabled(enabled);
-  profileTable_->setRowCount(0);
-  containerProfileTable_->setRowCount(0);
-  blockProfileTable_->setRowCount(0);
-  if (!enabled) {
-    globalLossEnabled_->setChecked(false);
-    globalLossLimit_->setValue(0);
-    return;
-  }
-  const auto &profile = service_.project().profiles.at(*activeProfile_);
-  globalLossEnabled_->setChecked(profile.globalLossMax.has_value());
-  globalLossLimit_->setValue(
-      profile.globalLossMax ? profile.globalLossMax->value : 0);
-  for (const auto &[id, component] :
-       service_.project().schematic.components()) {
-    auto row = profileTable_->rowCount();
+    const auto row = profileTable_->rowCount();
     profileTable_->insertRow(row);
-    auto *name = new QTableWidgetItem(QString::fromStdString(component.name));
+    auto *name = new QTableWidgetItem(QString::fromStdString(profile.name));
     name->setData(Qt::UserRole, QString::fromStdString(id.value()));
-    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
     profileTable_->setItem(row, 0, name);
-    const bool source = std::holds_alternative<SourceSpec>(component.spec);
-    auto makeValue = [&](const auto &values, bool applicable) {
-      auto *item = new QTableWidgetItem;
-      item->setData(Qt::UserRole, QString::fromStdString(id.value()));
-      if (values.contains(id))
-        item->setText(QString::number(values.at(id).value, 'g', 12));
-      if (!applicable)
-        item->setFlags(item->flags() & ~Qt::ItemIsEditable),
-            item->setBackground(QColor("#eeeeee"));
-      return item;
-    };
-    profileTable_->setItem(row, 1, makeValue(profile.sourceCurrentMax, source));
-    profileTable_->setItem(row, 2, makeValue(profile.sourcePowerMax, source));
-    profileTable_->setItem(row, 3, makeValue(profile.componentLossMax, true));
+
+    auto *details = new QPushButton(tr("Détails…"), profileTable_);
+    details->setObjectName("analysisProfileDetails");
+    connect(details, &QPushButton::clicked, this, [this, id] { showProfileDetails(id); });
+    profileTable_->setCellWidget(row, 1, details);
+    if (activeProfile_ == id)
+      activeRow = row;
   }
-  for (const auto &[id, container] :
-       service_.project().schematic.containers()) {
-    const int row = containerProfileTable_->rowCount();
-    containerProfileTable_->insertRow(row);
-    auto *name = new QTableWidgetItem(QString::fromStdString(container.name));
-    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
-    containerProfileTable_->setItem(row, 0, name);
-    auto *value = new QTableWidgetItem;
-    value->setData(Qt::UserRole, QString::fromStdString(id.value()));
-    if (profile.containerLossMax.contains(id))
-      value->setText(
-          QString::number(profile.containerLossMax.at(id).value, 'g', 12));
-    containerProfileTable_->setItem(row, 1, value);
-  }
-  const auto blockPath = [this](BlockId id) {
-    QStringList names;
-    std::set<BlockId> visited;
-    while (service_.project().blocks.contains(id) && !visited.contains(id)) {
-      visited.insert(id);
-      const auto &block = service_.project().blocks.at(id);
-      names.prepend(QString::fromStdString(block.name));
-      if (!block.parent)
-        break;
-      id = *block.parent;
-    }
-    return names.join(" / ");
-  };
-  for (const auto &[id, block] : service_.project().blocks) {
-    Q_UNUSED(block);
-    const int row = blockProfileTable_->rowCount();
-    blockProfileTable_->insertRow(row);
-    auto *name = new QTableWidgetItem(blockPath(id));
-    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
-    blockProfileTable_->setItem(row, 0, name);
-    auto *value = new QTableWidgetItem;
-    value->setData(Qt::UserRole, QString::fromStdString(id.value()));
-    if (profile.blockLossMax.contains(id))
-      value->setText(
-          QString::number(profile.blockLossMax.at(id).value, 'g', 12));
-    blockProfileTable_->setItem(row, 1, value);
-  }
+  profileTable_->selectRow(activeRow);
+  deleteProfileButton_->setEnabled(activeRow != 0);
 }
 
-void MainWindow::selectProfile(int index) {
-  if (index <= 0)
-    activeProfile_.reset();
-  else
-    activeProfile_ =
-        ProfileId{profileSelector_->itemData(index).toString().toStdString()};
-  refreshScene();
+void MainWindow::showProfileDetails(const ProfileId &id) {
+  const auto &project = service_.project();
+  const auto found = project.profiles.find(id);
+  if (found == project.profiles.end())
+    return;
+  auto profile = found->second;
+  QDialog dialog(this);
+  dialog.setObjectName("analysisProfileEditor");
+  dialog.setWindowTitle(tr("Détails du profil d’analyse"));
+  dialog.resize(850, 540);
+  auto *layout = new QVBoxLayout(&dialog);
+  auto *form = new QFormLayout;
+  auto *name = new QLineEdit(QString::fromStdString(profile.name), &dialog);
+  name->setObjectName("analysisProfileName");
+  form->addRow(tr("Nom"), name);
+  layout->addLayout(form);
+
+  auto *search = new QLineEdit(&dialog);
+  search->setObjectName("analysisProfileSearch");
+  search->setPlaceholderText(tr("Rechercher un élément…"));
+  search->setClearButtonEnabled(true);
+  layout->addWidget(search);
+  auto *tree = new QTreeWidget(&dialog);
+  tree->setObjectName("analysisProfileLimits");
+  tree->setHeaderLabels({tr("Élément"), tr("Courant source max. (A)"),
+                         tr("Puissance max. (W)"), tr("Pertes max. (W)")});
+  tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  for (int column = 1; column < tree->columnCount(); ++column)
+    tree->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+  tree->setItemDelegate(new ProfileThresholdDelegate(tree));
+  tree->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+  layout->addWidget(tree, 1);
+  layout->addWidget(new QLabel(tr("Double-cliquez sur une valeur pour la modifier. Une cellule vide désactive la limite."), &dialog));
+  connectDetailsSearch(search, tree);
+
+  struct Threshold {
+    std::vector<QTreeWidgetItem *> items;
+    int column;
+    QString initialText;
+    std::function<void(std::optional<double>)> assign;
+  };
+  using ThresholdKey = std::pair<std::optional<DetailEntity>, int>;
+  std::map<ThresholdKey, std::size_t> thresholdIndices;
+  std::vector<Threshold> thresholds;
+  QLocale locale;
+  locale.setNumberOptions(QLocale::OmitGroupSeparator | QLocale::RejectGroupSeparator);
+  const auto addThreshold = [&](QTreeWidgetItem *item, const ThresholdKey &key,
+                                std::optional<double> value,
+                                std::function<void(std::optional<double>)> assign) {
+    const auto column = key.second;
+    const auto [index, inserted] = thresholdIndices.try_emplace(key, thresholds.size());
+    if (inserted) {
+      const auto text = value ? locale.toString(*value, 'g', 15) : QString{};
+      thresholds.push_back({{}, column, text, std::move(assign)});
+    }
+    auto &threshold = thresholds[index->second];
+    threshold.items.push_back(item);
+    item->setFlags(item->flags() | Qt::ItemIsEditable);
+    item->setData(column, Qt::UserRole, true);
+    item->setData(column, Qt::UserRole + 1, int(index->second));
+    item->setText(column, threshold.initialText);
+  };
+
+  auto *system = new QTreeWidgetItem(tree, {tr("Système")});
+  addThreshold(system, {std::nullopt, 2},
+               profile.globalLossMax ? std::optional{profile.globalLossMax->value} : std::nullopt,
+               [&](const auto value) {
+                 profile.globalLossMax = value ? std::optional{PowerW{*value}} : std::nullopt;
+               });
+  for (const auto &[item, entity] : appendDetailsHierarchy(*tree, project, palette())) {
+    std::visit([&](const auto &entityId) {
+      using Id = std::decay_t<decltype(entityId)>;
+      const auto add = [&](int column, auto &limits) {
+        const auto limit = limits.find(entityId);
+        using Value = typename std::decay_t<decltype(limits)>::mapped_type;
+        addThreshold(item, {entity, column},
+                     limit == limits.end() ? std::nullopt : std::optional{limit->second.value},
+                     [&limits, entityId](const auto value) {
+                       if (value)
+                         limits.insert_or_assign(entityId, Value{*value});
+                       else
+                         limits.erase(entityId);
+                     });
+      };
+      if constexpr (std::is_same_v<Id, ComponentId>) {
+        if (std::holds_alternative<SourceSpec>(project.schematic.components().at(entityId).spec)) {
+          add(1, profile.sourceCurrentMax);
+          add(2, profile.sourcePowerMax);
+        }
+        add(3, profile.componentLossMax);
+      } else if constexpr (std::is_same_v<Id, ContainerId>) {
+        add(3, profile.containerLossMax);
+      } else {
+        add(3, profile.blockLossMax);
+      }
+    }, entity);
+  }
+  for (const auto &row : thresholds)
+    for (auto *item : row.items)
+      for (int column = 1; column < tree->columnCount(); ++column)
+        if (!item->data(column, Qt::UserRole).toBool())
+          item->setText(column, QStringLiteral("—"));
+
+  // A block can also be listed under a results container. Both rows edit
+  // the same threshold, keyed by its stable entity identifier.
+  connect(tree, &QTreeWidget::itemChanged, &dialog, [tree, &thresholds](QTreeWidgetItem *item, int column) {
+    if (!item->data(column, Qt::UserRole).toBool())
+      return;
+    const auto &threshold = thresholds.at(item->data(column, Qt::UserRole + 1).toInt());
+    const QSignalBlocker blocker(tree);
+    for (auto *alias : threshold.items)
+      alias->setText(column, item->text(column));
+  });
+
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+    if (name->text().trimmed().isEmpty()) {
+      QMessageBox::warning(&dialog, tr("Profil d’analyse"), tr("Saisissez un nom pour le profil."));
+      name->setFocus();
+      return;
+    }
+    auto candidate = profile;
+    // Parse all changed values before applying edits to the local draft.
+    std::vector<std::pair<std::size_t, std::optional<double>>> changes;
+    for (std::size_t i = 0; i < thresholds.size(); ++i) {
+      const auto &threshold = thresholds[i];
+      auto *item = threshold.items.front();
+      const auto text = item->text(threshold.column).trimmed();
+      if (text == threshold.initialText)
+        continue;
+      if (text.isEmpty()) {
+        changes.emplace_back(i, std::nullopt);
+        continue;
+      }
+      bool valid = false;
+      auto value = locale.toDouble(text, &valid);
+      if (!valid)
+        value = text.toDouble(&valid);
+      if (!valid || !std::isfinite(value) || value < 0) {
+        search->clear();
+        tree->setCurrentItem(item, threshold.column);
+        tree->scrollToItem(item);
+        QMessageBox::warning(&dialog, tr("Profil d’analyse"),
+                             tr("Saisissez une limite positive ou nulle, ou laissez la cellule vide."));
+        return;
+      }
+      changes.emplace_back(i, value);
+    }
+    profile.name = name->text().trimmed().toStdString();
+    for (const auto &[index, value] : changes)
+      thresholds[index].assign(value);
+    const auto result = service_.updateProfile(profile);
+    if (!result.accepted) {
+      profile = std::move(candidate);
+      QMessageBox::warning(&dialog, tr("Profil d’analyse"), firstDiagnostic(result));
+      return;
+    }
+    dialog.accept();
+  });
+  if (dialog.exec() == QDialog::Accepted)
+    notifyProjectChanged();
 }
+
 void MainWindow::createProfile() {
   bool accepted = false;
-  auto name =
-      QInputDialog::getText(this, "Nouveau profil", "Nom", QLineEdit::Normal,
-                            "Nouveau profil", &accepted);
-  if (!accepted)
+  const auto name = QInputDialog::getText(this, tr("Nouveau profil"), tr("Nom"),
+                                         QLineEdit::Normal, tr("Nouveau profil"), &accepted).trimmed();
+  if (!accepted || name.isEmpty())
     return;
-  auto id = newId<ProfileTag>();
-  auto result = service_.createProfile(id, name.toStdString());
+  const auto id = newId<ProfileTag>();
+  const auto result = service_.createProfile(id, name.toStdString());
   if (!result.accepted) {
-    QMessageBox::warning(this, "Profils", firstDiagnostic(result));
+    QMessageBox::warning(this, tr("Profils"), firstDiagnostic(result));
     return;
   }
   activeProfile_ = id;
-  refreshScene();
+  notifyProjectChanged();
 }
-void MainWindow::renameProfile() {
-  if (!activeProfile_)
-    return;
-  bool accepted = false;
-  auto name = QInputDialog::getText(
-      this, "Renommer le profil", "Nom", QLineEdit::Normal,
-      QString::fromStdString(
-          service_.project().profiles.at(*activeProfile_).name),
-      &accepted);
-  if (!accepted)
-    return;
-  auto profile = service_.project().profiles.at(*activeProfile_);
-  profile.name = name.toStdString();
-  auto result = service_.updateProfile(std::move(profile));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Profils", firstDiagnostic(result));
-  refreshScene();
-}
+
 void MainWindow::deleteProfile() {
   if (!activeProfile_)
     return;
-  auto result = service_.deleteProfile(*activeProfile_);
-  if (!result.accepted)
-    QMessageBox::warning(this, "Profils", firstDiagnostic(result));
-  else
-    activeProfile_.reset();
-  refreshScene();
-}
-void MainWindow::updateProfileThreshold(QTableWidgetItem *item) {
-  if (!activeProfile_ || !item || item->column() == 0)
+  const auto id = *activeProfile_;
+  const auto found = service_.project().profiles.find(id);
+  if (found == service_.project().profiles.end())
     return;
-  bool valid = true;
-  const auto text = item->text().trimmed();
-  const auto value = text.isEmpty() ? 0.0 : text.toDouble(&valid);
-  if (!valid || value < 0) {
-    QMessageBox::warning(this, "Profils",
-                         "Le seuil doit être vide ou positif.");
-    QTimer::singleShot(0, this, [this] { rebuildProfilesPanel(); });
+  if (QMessageBox::question(this, tr("Supprimer le profil"),
+          tr("Supprimer le profil « %1 » ?").arg(QString::fromStdString(found->second.name)),
+          QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
     return;
-  }
-  auto profile = service_.project().profiles.at(*activeProfile_);
-  auto id = ComponentId{item->data(Qt::UserRole).toString().toStdString()};
-  auto update = [&](auto &values) {
-    if (text.isEmpty())
-      values.erase(id);
-    else
-      values[id] = {value};
-  };
-  if (item->column() == 1)
-    update(profile.sourceCurrentMax);
-  else if (item->column() == 2)
-    update(profile.sourcePowerMax);
-  else
-    update(profile.componentLossMax);
-  auto result = service_.updateProfile(std::move(profile));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Profils", firstDiagnostic(result));
-  QTimer::singleShot(0, this, [this] { refreshScene(); });
-}
 
-void MainWindow::updateContainerProfileThreshold(QTableWidgetItem *item) {
-  if (!activeProfile_ || !item || item->column() != 1)
-    return;
-  bool valid = true;
-  const auto text = item->text().trimmed();
-  const double value = text.isEmpty() ? 0.0 : text.toDouble(&valid);
-  if (!valid || value < 0) {
-    QMessageBox::warning(this, "Profils",
-                         "Le seuil doit être vide ou positif.");
-    QTimer::singleShot(0, this, [this] { rebuildProfilesPanel(); });
+  const auto result = service_.deleteProfile(id);
+  if (!result.accepted) {
+    QMessageBox::warning(this, tr("Profils"), firstDiagnostic(result));
     return;
   }
-  auto profile = service_.project().profiles.at(*activeProfile_);
-  const auto id =
-      ContainerId{item->data(Qt::UserRole).toString().toStdString()};
-  if (text.isEmpty())
-    profile.containerLossMax.erase(id);
-  else
-    profile.containerLossMax[id] = {value};
-  const auto result = service_.updateProfile(std::move(profile));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Profils", firstDiagnostic(result));
-  QTimer::singleShot(0, this, [this] { refreshScene(); });
-}
-
-void MainWindow::updateBlockProfileThreshold(QTableWidgetItem *item) {
-  if (!activeProfile_ || !item || item->column() != 1)
-    return;
-  bool valid = true;
-  const auto text = item->text().trimmed();
-  const double value = text.isEmpty() ? 0.0 : text.toDouble(&valid);
-  if (!valid || value < 0) {
-    QMessageBox::warning(this, "Profils",
-                         "Le seuil doit être vide ou positif.");
-    QTimer::singleShot(0, this, [this] { rebuildProfilesPanel(); });
-    return;
-  }
-  auto profile = service_.project().profiles.at(*activeProfile_);
-  const auto id =
-      BlockId{item->data(Qt::UserRole).toString().toStdString()};
-  if (text.isEmpty())
-    profile.blockLossMax.erase(id);
-  else
-    profile.blockLossMax[id] = PowerW{value};
-  const auto result = service_.updateProfile(std::move(profile));
-  if (!result.accepted)
-    QMessageBox::warning(this, "Profils", firstDiagnostic(result));
-  QTimer::singleShot(0, this, [this] { refreshScene(); });
+  activeProfile_.reset();
+  notifyProjectChanged();
 }
 
 void MainWindow::createContainer() {
@@ -3494,12 +3469,6 @@ void MainWindow::saveUiState() {
                     modeTable_->horizontalHeader()->saveState());
   settings.setValue("ui/layout/v1/main/efficiencyHeader",
                     efficiencyTable_->horizontalHeader()->saveState());
-  settings.setValue("ui/layout/v1/main/profileHeader",
-                    profileTable_->horizontalHeader()->saveState());
-  settings.setValue("ui/layout/v1/main/containerProfileHeader",
-                    containerProfileTable_->horizontalHeader()->saveState());
-  settings.setValue("ui/layout/v1/main/blockProfileHeader",
-                    blockProfileTable_->horizontalHeader()->saveState());
   settings.setValue("ui/layout/v1/main/containerMembersHeader",
                     containerMembers_->horizontalHeader()->saveState());
   scenarioEditorWindow_->saveUiState();
@@ -3523,10 +3492,6 @@ void MainWindow::restoreUiState() {
   };
   restoreHeader(modeTable_, "ui/layout/v2/main/savedModesHeader");
   restoreHeader(efficiencyTable_, "ui/layout/v1/main/efficiencyHeader");
-  restoreHeader(profileTable_, "ui/layout/v1/main/profileHeader");
-  restoreHeader(containerProfileTable_,
-                "ui/layout/v1/main/containerProfileHeader");
-  restoreHeader(blockProfileTable_, "ui/layout/v1/main/blockProfileHeader");
   restoreHeader(containerMembers_,
                 "ui/layout/v1/main/containerMembersHeader");
   powerAnalysisWindow_->restoreUiState();
