@@ -30,6 +30,7 @@
 #include <QDoubleSpinBox>
 #include <QDockWidget>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGraphicsScene>
 #include <QGraphicsTextItem>
@@ -70,6 +71,7 @@ private slots:
   void init();
   void mainWindowCompletesBackgroundCalculation();
   void fileMenuExposesNewProjectAction();
+  void savesProjectUnderAnotherFileName();
   void schematicSelectionAndRailLabelVisibility();
   void rendersContainerBlocksAndMarksPortNc();
   void browsesSavedModeWithoutChangingCurrentState();
@@ -880,6 +882,53 @@ void PresentationTests::fileMenuExposesNewProjectAction() {
 
   action->trigger();
   QCOMPARE(window.windowTitle(), QStringLiteral("Power Budget Tool V2"));
+}
+
+void PresentationTests::savesProjectUnderAnotherFileName() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto original = directory.filePath("original.pbt");
+  const auto target = directory.filePath("copie.pbt");
+  ProjectService service;
+  service.bootstrapProject().name = "Instrument";
+  QVERIFY(service.addComponent(makeLoad("Charge", {5}), {}).accepted);
+  QString error;
+  QVERIFY2(ProjectBundle::save(service.project(), {}, original, &error), qPrintable(error));
+  QFile originalFile(original);
+  QVERIFY(originalFile.open(QIODevice::ReadOnly));
+  const auto originalBytes = originalFile.readAll();
+  originalFile.close();
+  QSettings{}.setValue("recentProjects", QStringList{original});
+
+  MainWindow window;
+  window.show();
+  auto *recent = window.findChild<QMenu *>("recentFilesMenu");
+  auto *saveAs = window.findChild<QAction *>("saveProjectAsAction");
+  auto *save = window.findChild<QAction *>("saveProjectAction");
+  QVERIFY(recent && !recent->actions().isEmpty() && saveAs && save);
+  QCOMPARE(saveAs->shortcut(), QKeySequence(QKeySequence::SaveAs));
+  recent->actions().front()->trigger();
+
+  QTimer::singleShot(0, &window, [&] {
+    if (auto *dialog = window.findChild<QFileDialog *>("saveProjectAsDialog")) {
+      dialog->selectFile(target);
+      static_cast<QDialog *>(dialog)->accept();
+    }
+  });
+  saveAs->trigger();
+  QVERIFY(QFileInfo::exists(target));
+  ProjectArchives archives;
+  const auto loaded = ProjectBundle::load(target, archives);
+  QVERIFY2(loaded.project, qPrintable(loaded.error));
+  QCOMPARE(loaded.project->name, std::string("Instrument"));
+  QCOMPARE(loaded.project->schematic.components().size(), std::size_t(1));
+
+  QVERIFY(QFile::rename(target, directory.filePath("archive.pbt")));
+  save->trigger();
+  QVERIFY(QFileInfo::exists(target));
+  QVERIFY(originalFile.open(QIODevice::ReadOnly));
+  QCOMPARE(originalFile.readAll(), originalBytes);
 }
 
 void PresentationTests::analysisTreeUsesCompactResizableColorColumn() {

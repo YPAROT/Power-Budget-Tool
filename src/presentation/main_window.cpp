@@ -304,6 +304,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   auto *saveAction = fileMenu->addAction(
       style()->standardIcon(QStyle::SP_DialogSaveButton), "Sauvegarder",
       QKeySequence::Save, this, [this] { save(); });
+  saveAction->setObjectName("saveProjectAction");
+  auto *saveAsAction = fileMenu->addAction("Enregistrer sous…",
+      QKeySequence::SaveAs, this, &MainWindow::saveAs);
+  saveAsAction->setObjectName("saveProjectAsAction");
   fileMenu->addSeparator();
   fileMenu->addAction("Quitter", QKeySequence::Quit, this, &QWidget::close);
   auto *editMenu = menuBar()->addMenu("Édition");
@@ -3423,32 +3427,52 @@ void MainWindow::newProject() {
 }
 
 void MainWindow::save() {
-  auto path = currentFile_;
-  if (path.isEmpty()) {
-    QFileDialog dialog(this, "Sauvegarder");
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setNameFilter("Power Budget (*.pbt)");
-    dialog.setDefaultSuffix("pbt");
-    if (dialog.exec() != QDialog::Accepted) return;
-    path = dialog.selectedFiles().value(0);
-    if (!path.endsWith(".pbt", Qt::CaseInsensitive)) {
-      QMessageBox::warning(this, "Sauvegarde", "Choisissez un nom de fichier avec l’extension .pbt.");
-      return;
-    }
+  if (currentFile_.isEmpty())
+    saveAs();
+  else
+    saveToFile(currentFile_);
+}
+
+void MainWindow::saveAs() {
+  QFileDialog dialog(this, "Enregistrer sous");
+  dialog.setObjectName("saveProjectAsDialog");
+  dialog.setAcceptMode(QFileDialog::AcceptSave);
+  dialog.setNameFilter("Power Budget (*.pbt)");
+  dialog.setDefaultSuffix("pbt");
+  if (!currentFile_.isEmpty())
+    dialog.selectFile(currentFile_);
+  if (dialog.exec() != QDialog::Accepted)
+    return;
+  const auto path = dialog.selectedFiles().value(0);
+  if (!path.endsWith(".pbt", Qt::CaseInsensitive)) {
+    QMessageBox::warning(this, "Sauvegarde", "Choisissez un nom de fichier avec l’extension .pbt.");
+    return;
   }
+  saveToFile(path);
+}
+
+void MainWindow::saveToFile(const QString &path) {
+  const auto destination = QFileInfo(path).absoluteFilePath();
+  std::optional<Project> namedProject;
   if (isDefaultProjectName(service_.project().name)) {
-    const auto name = projectNameFromFile(path).toStdString();
-    service_.mutate([&](Project &project) {
-      project.name = name;
-      return OperationResult{};
-    });
+    namedProject = service_.project();
+    namedProject->name = projectNameFromFile(destination).toStdString();
   }
+  const auto &project = namedProject ? *namedProject : service_.project();
   QString error;
-  if (!persistence::ProjectBundle::save(service_.project(), *projectArchives_, path, &error)) {
+  if (!persistence::ProjectBundle::save(project, *projectArchives_, destination, &error)) {
     QMessageBox::critical(this, "Sauvegarde", error);
     return;
   }
-  currentFile_ = path;
+  if (namedProject) {
+    service_.mutate([&](Project &current) {
+      current.name = namedProject->name;
+      return OperationResult{};
+    });
+  }
+  if (!currentFile_.isEmpty() && QFileInfo(currentFile_).absoluteFilePath() != destination)
+    discardAutosave(currentFile_);
+  currentFile_ = destination;
   discardAutosave(currentFile_);
   service_.markSaved();
   lastAutosaveSerial_ = service_.changeSerial();

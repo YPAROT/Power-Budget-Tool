@@ -90,6 +90,8 @@ private:
   void newProject();
   bool confirmProjectReplacement();
   void save();
+  void saveAs();
+  void saveToFile(const QString &path);
   void open();
   void openRecent(const QString &);
   void rebuildRecentFilesMenu();
