@@ -10,9 +10,11 @@
 #include <QMainWindow>
 #include <QList>
 #include <QMap>
+#include <QRectF>
 
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -65,6 +67,9 @@ private:
   void addLinear();
   void addDcDc();
   void addCustomLaw();
+  void beginComponentPlacement(domain::Component, bool duplicate = false);
+  void beginObjectPlacement(std::unique_ptr<QGraphicsItem>, std::function<domain::OperationResult(domain::Point)>);
+  void cancelObjectPlacement();
   void addEfficiencyPoint();
   void removeEfficiencyPoint();
   void connectSelection();
@@ -253,7 +258,9 @@ private:
   QMap<QString, std::shared_ptr<AutosaveJob>> autosaveJobs_;
   bool closingAfterAutosave_{};
   std::uint64_t projectLoadGeneration_{};
-  int placementIndex_{};
+  std::function<domain::OperationResult(domain::Point)> placeObject_;
+  std::optional<QRectF> placementSceneExtent_;
+  std::optional<QPointF> placementViewCenter_;
 };
 
 } // namespace pbt::presentation

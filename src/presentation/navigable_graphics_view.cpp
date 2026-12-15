@@ -5,6 +5,9 @@
 #include "presentation/navigable_graphics_view.h"
 
 #include <QApplication>
+#include <QCursor>
+#include <QPainter>
+#include <QStyleOptionGraphicsItem>
 #include <QGraphicsScene>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -161,11 +164,58 @@ void NavigableGraphicsView::endPan() {
   viewport()->unsetCursor();
 }
 
+void NavigableGraphicsView::setPlacementPreview(std::unique_ptr<QGraphicsItem> preview) {
+  if (preview && !placementPreview_)
+    placementHadMouseTracking_ = viewport()->hasMouseTracking();
+  else if (!preview && placementPreview_)
+    viewport()->setMouseTracking(placementHadMouseTracking_);
+  placementPreview_ = std::move(preview);
+  placementCursor_.reset();
+  if (placementPreview_) {
+    const auto cursor = viewport()->mapFromGlobal(QCursor::pos());
+    if (viewport()->rect().contains(cursor))
+      placementCursor_ = cursor;
+  }
+  if (placementPreview_)
+    viewport()->setMouseTracking(true);
+  viewport()->update();
+}
+
+QPointF NavigableGraphicsView::placementOrigin(const QPoint &cursor) const {
+  return mapToScene(cursor) - placementPreview_->boundingRect().center();
+}
+
+bool NavigableGraphicsView::viewportEvent(QEvent *event) {
+  if (placementPreview_ && event->type() == QEvent::Leave) {
+    placementCursor_.reset();
+    viewport()->update();
+  }
+  return QGraphicsView::viewportEvent(event);
+}
+
+void NavigableGraphicsView::drawForeground(QPainter *painter, const QRectF &rect) {
+  QGraphicsView::drawForeground(painter, rect);
+  if (!placementPreview_ || !placementCursor_)
+    return;
+  // A foreground preview leaves the document scene and its hit testing intact.
+  painter->save();
+  painter->translate(placementOrigin(*placementCursor_));
+  painter->setOpacity(0.65);
+  QStyleOptionGraphicsItem option;
+  placementPreview_->paint(painter, &option, nullptr);
+  painter->restore();
+}
+
 void NavigableGraphicsView::mousePressEvent(QMouseEvent *event) {
   if (event->button() == Qt::MiddleButton ||
       (event->button() == Qt::LeftButton && spacePressed_)) {
     beginPan(event->position().toPoint());
     event->accept();
+    return;
+  }
+  if (placementPreview_ && event->button() == Qt::LeftButton) {
+    event->accept();
+    emit placementRequested(placementOrigin(event->position().toPoint()));
     return;
   }
   if (mode_ == Mode::Diagram && event->button() == Qt::LeftButton &&
@@ -175,6 +225,10 @@ void NavigableGraphicsView::mousePressEvent(QMouseEvent *event) {
 }
 
 void NavigableGraphicsView::mouseMoveEvent(QMouseEvent *event) {
+  if (placementPreview_) {
+    placementCursor_ = event->position().toPoint();
+    viewport()->update();
+  }
   if (panning_) {
     panTo(event->position().toPoint());
     event->accept();
@@ -207,6 +261,11 @@ void NavigableGraphicsView::keyPressEvent(QKeyEvent *event) {
     spacePressed_ = true;
     viewport()->setCursor(Qt::OpenHandCursor);
     event->accept();
+    return;
+  }
+  if (placementPreview_ && event->key() == Qt::Key_Escape) {
+    event->accept();
+    emit placementCancelled();
     return;
   }
   if (mode_ == Mode::Diagram && event->key() == Qt::Key_Escape && scene() &&

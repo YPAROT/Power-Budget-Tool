@@ -87,7 +87,8 @@ public:
 
 class ProjectService {
 public:
-    domain::OperationResult duplicateComponent(const domain::ComponentId&, domain::ComponentId* copy = nullptr);
+    domain::OperationResult duplicateComponent(const domain::ComponentId&, domain::ComponentId* copy = nullptr,
+                                                std::optional<domain::Point> position = std::nullopt);
     domain::OperationResult duplicateBlock(const domain::BlockId&, domain::BlockId* copy = nullptr);
     const domain::Project& project() const { return project_; }
     std::optional<domain::BlockId> schematicBlockForComponent(domain::ComponentId) const;

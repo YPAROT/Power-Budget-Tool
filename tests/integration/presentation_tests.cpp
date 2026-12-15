@@ -74,6 +74,7 @@ private slots:
   void init();
   void mainWindowCompletesBackgroundCalculation();
   void schematicToolbarCreatesEmptyBlocks();
+  void newComponentWaitsForPlacement();
   void fileMenuExposesNewProjectAction();
   void savesProjectUnderAnotherFileName();
   void schematicSelectionAndRailLabelVisibility();
@@ -867,6 +868,39 @@ void PresentationTests::containerEditorLivesInPropertiesInspector() {
       "containerInspectorMembers"));
 }
 
+void PresentationTests::newComponentWaitsForPlacement() {
+  MainWindow window;
+  window.show();
+  auto *toolbar = window.findChild<QToolBar *>("schematicToolbar");
+  auto *view = window.findChild<QGraphicsView *>("schematicView");
+  QVERIFY(toolbar && view);
+  const auto actions = toolbar->actions();
+  const auto addLoad = std::ranges::find_if(actions, [](auto *action) {
+    return action->text() == "Ajouter une charge";
+  });
+  QVERIFY(addLoad != actions.end());
+
+  QTimer answers;
+  connect(&answers, &QTimer::timeout, &window, [] {
+    if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+      if (dialog->inputMode() == QInputDialog::TextInput)
+        dialog->setTextValue("Charge à placer");
+      dialog->accept();
+    }
+  });
+  answers.start(10);
+  (*addLoad)->trigger();
+  answers.stop();
+  const auto click = view->viewport()->rect().center() + QPoint(-30, 40);
+  QTest::mouseMove(view->viewport(), click);
+  QVERIFY(view->scene()->items().isEmpty());
+  const auto expectedCenter = view->mapToScene(click);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, click);
+  QTRY_COMPARE(view->scene()->selectedItems().size(), 1);
+  QCOMPARE(view->scene()->selectedItems().front()->data(1).toString(), QStringLiteral("component"));
+  QCOMPARE(view->scene()->selectedItems().front()->sceneBoundingRect().center(), expectedCenter);
+}
+
 void PresentationTests::schematicToolbarCreatesEmptyBlocks() {
   MainWindow window;
   window.resize(1600, 900);
@@ -911,8 +945,20 @@ void PresentationTests::schematicToolbarCreatesEmptyBlocks() {
     return selected.size() == 1 && selected.front()->data(1) == "block" ? selected.front() : nullptr;
   };
 
+  const QPoint drop = view->viewport()->rect().center();
+  create("À annuler");
+  QTest::mouseMove(view->viewport(), drop);
+  QVERIFY(view->scene()->items().isEmpty());
+  QTest::keyClick(view, Qt::Key_Escape);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, drop);
+  QVERIFY(view->scene()->items().isEmpty());
+
   create("Instrument");
+  const auto instrumentDrop = view->viewport()->rect().center();
+  const auto expectedCenter = view->mapToScene(instrumentDrop);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, instrumentDrop);
   QTRY_VERIFY(selectedBlock());
+  QCOMPARE(selectedBlock()->sceneBoundingRect().center(), expectedCenter);
   QVERIFY(duplicate->isEnabled());
   QVERIFY(fromSelection->isEnabled());
   const auto parentId = selectedBlock()->data(0).toString();
@@ -924,6 +970,7 @@ void PresentationTests::schematicToolbarCreatesEmptyBlocks() {
   QTRY_COMPARE(tabs->tabData(tabs->currentIndex()).toString(), parentId);
 
   create("Sous-bloc", true);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->viewport()->rect().center());
   QTRY_VERIFY(selectedBlock() && selectedBlock()->data(0).toString() != parentId);
   QCOMPARE(tabs->tabData(tabs->currentIndex()).toString(), parentId);
   tabs->setCurrentIndex(0);
@@ -1415,7 +1462,22 @@ void PresentationTests::analysisRevealsComponentInNestedBlock() {
 
   auto* duplicate = window.findChild<QAction*>("duplicateSchematicSelectionAction");
   QVERIFY(duplicate);
+  const auto countComponents = [&] {
+    return std::ranges::count_if(view->scene()->items(), [](const auto *item) {
+      return item->data(1) == "component";
+    });
+  };
+  const auto initialCount = countComponents();
   duplicate->trigger();
+  QCOMPARE(countComponents(), initialCount);
+  QTest::keyClick(view, Qt::Key_Escape);
+  QCOMPARE(countComponents(), initialCount);
+  duplicate->trigger();
+  const auto dropPoint = view->viewport()->rect().center() + QPoint(45, 70);
+  const auto expectedCenter = view->mapToScene(dropPoint);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, dropPoint);
+  QTRY_COMPARE(countComponents(), initialCount + 1);
+  QCOMPARE(view->scene()->selectedItems().front()->sceneBoundingRect().center(), expectedCenter);
   QTRY_VERIFY(view->scene()->selectedItems().size() == 1 &&
               view->scene()->selectedItems().front()->data(1).toString() == "component" &&
               view->scene()->selectedItems().front()->data(0).toString() != QString::fromStdString(source.id.value()));

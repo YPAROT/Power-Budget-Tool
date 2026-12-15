@@ -5,8 +5,11 @@
 #pragma once
 
 #include <QGraphicsView>
+#include <QGraphicsItem>
 #include <QRectF>
 #include <functional>
+#include <memory>
+#include <optional>
 
 namespace pbt::presentation {
 
@@ -25,11 +28,16 @@ public:
   void setZoomChangedCallback(std::function<void(double)> callback);
   void setViewportChangedCallback(std::function<void(QRectF)> callback);
   QRectF visibleSceneRect() const;
+  void setPlacementPreview(std::unique_ptr<QGraphicsItem>);
 
 signals:
   void selectionClearRequested();
+  void placementRequested(QPointF origin);
+  void placementCancelled();
 
 protected:
+  bool viewportEvent(QEvent *) override;
+  void drawForeground(QPainter *, const QRectF &) override;
   void wheelEvent(QWheelEvent *) override;
   void mousePressEvent(QMouseEvent *) override;
   void mouseMoveEvent(QMouseEvent *) override;
@@ -40,6 +48,7 @@ protected:
   void resizeEvent(QResizeEvent *) override;
 
 private:
+  QPointF placementOrigin(const QPoint &) const;
   void beginPan(const QPoint &);
   void panTo(const QPoint &);
   void endPan();
@@ -50,6 +59,9 @@ private:
   bool spacePressed_{};
   bool panning_{};
   QPoint panStart_;
+  std::unique_ptr<QGraphicsItem> placementPreview_;
+  std::optional<QPoint> placementCursor_;
+  bool placementHadMouseTracking_{};
   double zoom_{1.0};
   double minimumZoom_{0.10};
   double maximumZoom_{4.0};

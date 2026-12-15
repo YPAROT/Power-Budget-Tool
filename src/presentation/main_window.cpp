@@ -219,10 +219,29 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   view_->viewport()->installEventFilter(this);
   connect(view_, &NavigableGraphicsView::selectionClearRequested, this,
           &MainWindow::clearSchematicSelection);
+  connect(view_, &NavigableGraphicsView::placementCancelled, this,
+          &MainWindow::cancelObjectPlacement);
+  connect(view_, &NavigableGraphicsView::placementRequested, this, [this](QPointF origin) {
+    const auto viewport = view_->visibleSceneRect();
+    auto place = std::exchange(placeObject_, {});
+    cancelObjectPlacement();
+    if (!place)
+      return;
+    const auto result = place({origin.x(), origin.y()});
+    if (!result.accepted) {
+      QMessageBox::warning(this, "Placement", firstDiagnostic(result));
+      return;
+    }
+    placementSceneExtent_ = placementSceneExtent_.value_or(viewport).united(viewport);
+    placementViewCenter_ = viewport.center();
+    notifyProjectChanged();
+  });
   view_->setRenderHint(QPainter::Antialiasing);
   view_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(view_, &QWidget::customContextMenuRequested, this,
           [this](const QPoint &position) {
+            if (placeObject_)
+              return;
             QMenu menu(this);
             auto *target = view_->itemAt(position);
             addBlockPortNoConnectAction(menu, target);
@@ -272,6 +291,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(schematicTabs_, &QTabBar::currentChanged, this, [this](int index) {
     if (index < 0) return;
     const auto id = schematicTabs_->tabData(index).toString();
+    if (placeObject_)
+      cancelObjectPlacement();
+    placementSceneExtent_.reset();
+    placementViewCenter_.reset();
+    scene_->setSceneRect(QRectF{});
     if (std::exchange(pendingRailReference_, std::nullopt))
       statusBar()->clearMessage();
     activeBlock_ = id.isEmpty() ? std::nullopt
@@ -780,11 +804,7 @@ void MainWindow::addSource() {
                                                28, -10000, 10000, 3, &ok);
   if (!ok || voltage == 0)
     return;
-  auto component = makeSource(name.toStdString(), {voltage});
-  service_.addComponent(std::move(component),
-                        {40.0 + placementIndex_ * 20.0, 80.0}, activeBlock_);
-  ++placementIndex_;
-  refreshScene();
+  beginComponentPlacement(makeSource(name.toStdString(), {voltage}));
 }
 
 void MainWindow::addLoad() {
@@ -797,11 +817,7 @@ void MainWindow::addLoad() {
                                              0, 1e9, 3, &ok);
   if (!ok)
     return;
-  auto component = makeLoad(name.toStdString(), {power});
-  service_.addComponent(std::move(component),
-                        {400.0 + placementIndex_ * 20.0, 80.0}, activeBlock_);
-  ++placementIndex_;
-  refreshScene();
+  beginComponentPlacement(makeLoad(name.toStdString(), {power}));
 }
 
 void MainWindow::addLinear() {
@@ -815,11 +831,7 @@ void MainWindow::addLinear() {
                                                -10000, 10000, 3, &ok);
   if (!ok || voltage == 0)
     return;
-  auto component = makeLinearConverter(name.toStdString(), {voltage});
-  service_.addComponent(std::move(component),
-                        {220.0 + placementIndex_ * 20.0, 180.0}, activeBlock_);
-  ++placementIndex_;
-  refreshScene();
+  beginComponentPlacement(makeLinearConverter(name.toStdString(), {voltage}));
 }
 
 void MainWindow::addDcDc() {
@@ -839,12 +851,8 @@ void MainWindow::addDcDc() {
                               "Rendement (%)", 90, 0.01, 100, 2, &ok);
   if (!ok)
     return;
-  auto component = makeDcDcConverter(name.toStdString(), {voltage},
-                                     {{{0}, {efficiency / 100.0}}});
-  service_.addComponent(std::move(component),
-                        {220.0 + placementIndex_ * 20.0, 280.0}, activeBlock_);
-  ++placementIndex_;
-  refreshScene();
+  beginComponentPlacement(makeDcDcConverter(name.toStdString(), {voltage},
+                                     {{{0}, {efficiency / 100.0}}}));
 }
 
 void MainWindow::addCustomLaw() {
@@ -864,16 +872,43 @@ void MainWindow::addCustomLaw() {
       QLineEdit::Normal, "Pout / 0.9", &accepted);
   if (!accepted)
     return;
-  const auto result = service_.addComponent(
-      makeCustomLawComponent(name.toStdString(), {voltage},
-                             expression.toStdString()),
-      {220.0 + placementIndex_ * 20.0, 380.0}, activeBlock_);
-  if (!result.accepted) {
-    QMessageBox::warning(this, "Loi personnalisée", firstDiagnostic(result));
-    return;
-  }
-  ++placementIndex_;
-  refreshScene();
+  beginComponentPlacement(makeCustomLawComponent(name.toStdString(), {voltage},
+                                                 expression.toStdString()));
+}
+
+void MainWindow::beginComponentPlacement(Component component, bool duplicate) {
+  const auto &spec = component.spec;
+  const auto scope = activeBlock_;
+  auto preview = std::make_unique<ComponentCardItem>(
+      ComponentCardContent{QString::fromStdString(component.name), componentTypeName(spec),
+                           componentIconPixmap(spec, palette(), {32, 32}),
+                           component.enabled ? CardVisualState::Unpowered : CardVisualState::Off},
+      nullptr, nullptr);
+  beginObjectPlacement(std::move(preview),
+      [this, component = std::move(component), scope, duplicate](Point position) mutable {
+        auto id = component.id;
+        const auto result = duplicate
+            ? service_.duplicateComponent(component.id, &id, position)
+            : service_.addComponent(std::move(component), position, scope);
+        if (result.accepted)
+          entityToReveal_ = std::pair{QString::fromStdString(id.value()), QStringLiteral("component")};
+        return result;
+      });
+}
+
+void MainWindow::beginObjectPlacement(std::unique_ptr<QGraphicsItem> preview,
+                                     std::function<OperationResult(Point)> place) {
+  pendingRailReference_.reset();
+  placeObject_ = std::move(place);
+  view_->setPlacementPreview(std::move(preview));
+  view_->setFocus();
+  statusBar()->showMessage("Cliquez dans le schéma pour placer l’objet. Échap pour annuler.");
+}
+
+void MainWindow::cancelObjectPlacement() {
+  placeObject_ = {};
+  view_->setPlacementPreview(nullptr);
+  statusBar()->clearMessage();
 }
 
 void MainWindow::addEfficiencyPoint() {
@@ -1067,9 +1102,8 @@ void MainWindow::duplicateSelection() {
   OperationResult result;
   QString copyId;
   if (kind == "component") {
-    ComponentId copy;
-    result = service_.duplicateComponent(ComponentId{id}, &copy);
-    copyId = QString::fromStdString(copy.value());
+    beginComponentPlacement(service_.project().schematic.components().at(ComponentId{id}), true);
+    return;
   } else if (kind == "block") {
     BlockId copy;
     result = service_.duplicateBlock(BlockId{id}, &copy);
@@ -1872,6 +1906,13 @@ void MainWindow::renderScene(CalculationBundle bundle) {
   } else {
     clearInspector();
   }
+  const bool placedObject = placementViewCenter_.has_value();
+  // Preserve the viewport at the drop point, including on an empty scene.
+  if (placementSceneExtent_) {
+    scene_->setSceneRect(placementSceneExtent_->united(scene_->itemsBoundingRect()));
+    if (const auto center = std::exchange(placementViewCenter_, std::nullopt))
+      view_->centerOn(*center);
+  }
   if (const auto pending = std::exchange(entityToReveal_, std::nullopt)) {
     const auto& [id, kind] = *pending;
     const auto sceneItems = scene_->items();
@@ -1887,6 +1928,18 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       scene_->clearSelection();
       (*target)->setSelected(true);
       view_->ensureVisible(*target);
+      if (placedObject) {
+        QTimer::singleShot(0, this, [this, id, kind] {
+          // Selecting the new card can resize the properties dock.
+          const auto selected = scene_->selectedItems();
+          if (selected.size() != 1 || selected.front()->data(0).toString() != id ||
+              selected.front()->data(1).toString() != kind)
+            return;
+          const auto center = selected.front()->sceneBoundingRect().center();
+          if (!view_->viewport()->rect().contains(view_->mapFromScene(center)))
+            view_->centerOn(center);
+        });
+      }
       if (kind == "rail-label") {
         selectedRail_ = RailId{id.toStdString()};
         selectedConnection_.reset();
@@ -3168,14 +3221,16 @@ void MainWindow::createEmptyBlock() {
     return;
 
   const HierarchicalBlock block{newId<BlockTag>(), name.toStdString(), activeBlock_};
-  const auto center = view_->visibleSceneRect().center();
-  const auto result = service_.createBlock(block, Point{center.x(), center.y()});
-  if (!result.accepted) {
-    QMessageBox::warning(this, "Bloc", firstDiagnostic(result));
-    return;
-  }
-  entityToReveal_ = std::pair{QString::fromStdString(block.id.value()), QStringLiteral("block")};
-  notifyProjectChanged();
+  auto preview = std::make_unique<BlockCardItem>(
+      ComponentCardContent{name, "BLOC", themedIcon(":/icons/resources/block.svg", palette()).pixmap(32, 32),
+                           CardVisualState::Off},
+      std::vector<BlockCardPort>{}, nullptr, nullptr);
+  beginObjectPlacement(std::move(preview), [this, block](Point position) {
+    const auto result = service_.createBlock(block, position);
+    if (result.accepted)
+      entityToReveal_ = std::pair{QString::fromStdString(block.id.value()), QStringLiteral("block")};
+    return result;
+  });
 }
 
 void MainWindow::createBlock(){const auto name=QInputDialog::getText(this,"Nouveau bloc","Nom du bloc").trimmed();if(name.isEmpty())return;std::vector<ComponentId>components;std::vector<ContainerId>containers;std::vector<BlockId>children;for(auto*item:scene_->selectedItems()){const auto kind=item->data(1).toString();const auto id=item->data(0).toString().toStdString();if(kind=="component")components.emplace_back(id);else if(kind=="container")containers.emplace_back(id);else if(kind=="block")children.emplace_back(id);}const auto result=service_.createBlockFromSelection(name.toStdString(),activeBlock_,std::move(components),std::move(containers),std::move(children));if(!result.operation.accepted){QMessageBox::warning(this,"Bloc",firstDiagnostic(result.operation));return;}openBlockView(result.blockId);notifyProjectChanged();QTimer::singleShot(250,this,[this]{view_->fitContent();});statusBar()->showMessage(QString("Bloc créé avec %1 port(s)").arg(result.createdPorts.size()),4000);}
@@ -3332,6 +3387,8 @@ void MainWindow::finishBoardAssociation(bool validate){if(!associationBlock_)ret
 void MainWindow::calculate() { refreshScene(); }
 
 void MainWindow::notifyProjectChanged() {
+  if (placeObject_)
+    cancelObjectPlacement();
   refreshScene();
   if (boardViewWindow_ && boardViewWindow_->isVisible())
     boardViewWindow_->refresh();
@@ -3449,6 +3506,11 @@ void MainWindow::newProject() {
   project.name = "Nouveau projet";
   if (boardViewWindow_) boardViewWindow_->close();
   pendingRailReference_.reset();
+  if (placeObject_)
+    cancelObjectPlacement();
+  placementSceneExtent_.reset();
+  placementViewCenter_.reset();
+  scene_->setSceneRect(QRectF{});
   service_.replaceProject(std::move(project), false);
   currentFile_.clear();
   lastAutosaveSerial_ = service_.changeSerial();
@@ -3464,7 +3526,6 @@ void MainWindow::newProject() {
   while (schematicTabs_->count() > 1) schematicTabs_->removeTab(1);
   schematicTabs_->setCurrentIndex(0);
   latestAnalysis_.reset();
-  placementIndex_ = 0;
   view_->resetZoom();
   scenarioEditorWindow_->refresh();
   powerAnalysisWindow_->refresh();
@@ -3724,6 +3785,11 @@ void MainWindow::finishProjectLoad(const QString& file, bool recovered,
   }
   projectArchives_ = std::move(archives);
   pendingRailReference_.reset();
+  if (placeObject_)
+    cancelObjectPlacement();
+  placementSceneExtent_.reset();
+  placementViewCenter_.reset();
+  scene_->setSceneRect(QRectF{});
   service_.replaceProject(std::move(*result.project), recovered);
   currentFile_ = file;
   lastAutosaveSerial_ = recovered ? 0 : service_.changeSerial();

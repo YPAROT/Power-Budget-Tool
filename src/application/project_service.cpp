@@ -324,7 +324,8 @@ OperationResult ProjectService::mutate(const std::function<OperationResult(Proje
     return execute(std::make_unique<StateCommand>(project_, std::move(next)));
 }
 
-OperationResult ProjectService::duplicateComponent(const ComponentId& id, ComponentId* copy) {
+OperationResult ProjectService::duplicateComponent(const ComponentId& id, ComponentId* copy,
+                                                   std::optional<Point> position) {
     if (!project_.schematic.components().contains(id))
         return {false, {error("component.missing", "Composant absent", id.value())}};
     const auto target = newId<ComponentTag>();
@@ -332,7 +333,11 @@ OperationResult ProjectService::duplicateComponent(const ComponentId& id, Compon
         std::map<PortId, PortId> ports;
         auto added = copyComponent(project, id, target, ports);
         if (!added.accepted) return added;
-        offsetCopy(project.presentation.components[target].position);
+        auto& copyPosition = project.presentation.components[target].position;
+        if (position)
+            copyPosition = *position;
+        else
+            offsetCopy(copyPosition);
         for (const auto& [containerId, container] : project_.schematic.containers()) {
             if (std::ranges::find(container.components, id) == container.components.end()) continue;
             auto updated = container;
