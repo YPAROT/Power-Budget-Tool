@@ -55,6 +55,10 @@ add_library(pbt_presentation
   src/presentation/power_analysis_window.cpp
   src/presentation/schematic_items.cpp
   src/presentation/scenario_editor_window.cpp)
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # Debug information can push main_window.cpp past the COFF section limit.
+  set_property(SOURCE src/presentation/main_window.cpp APPEND PROPERTY COMPILE_OPTIONS -Wa,-mbig-obj)
+endif()
 target_include_directories(pbt_presentation PUBLIC src)
 target_link_libraries(pbt_presentation PUBLIC pbt_application pbt_persistence Qt6::Widgets Qt6::Concurrent ODBDesign::Widgets)
 qt_add_resources(pbt_presentation "pbt_icons"
