@@ -956,6 +956,7 @@ void PresentationTests::browsesSavedModeWithoutChangingCurrentState() {
   const auto load = makeLoad("Charge de mission", {5});
   const auto reserve = makeSource("Source de réserve", {12});
   const auto spare = makeLoad("Charge libre", {1});
+  const auto ncLoad = makeLoad("Charge NC", {1});
   QVERIFY(service.addComponent(source, {0, 0}).accepted);
   QVERIFY(service.addComponent(load, {300, 0}).accepted);
   QVERIFY(service.dropConnection(*source.output, *load.input, {}).accepted);
@@ -965,6 +966,17 @@ void PresentationTests::browsesSavedModeWithoutChangingCurrentState() {
   QCOMPARE(service.analyze().status, AnalysisStatus::Incomplete);
   const auto block = service.createBlockFromSelection("Acquisition", {}, {load.id, spare.id}, {}, {});
   QVERIFY(block.operation.accepted);
+  QVERIFY(service.addComponent(ncLoad, {600, 220}, *block.blockId).accepted);
+  QVERIFY(service.dropConnection(*ncLoad.input, std::nullopt, {450, 220}).accepted);
+  const auto ncRail = std::ranges::find_if(service.project().schematic.nets(), [&](const auto &entry) {
+    return std::ranges::any_of(entry.second.connections, [&](const auto &edge) {
+      return edge.endpointA == ncLoad.input || edge.endpointB == ncLoad.input;
+    });
+  });
+  QVERIFY(ncRail != service.project().schematic.nets().end());
+  QVERIFY(service.addBlockPort(*block.blockId, ncRail->first, PortDirection::Input, "Réserve").accepted);
+  const auto ncPort = service.project().blocks.at(*block.blockId).ports.back().id;
+  QVERIFY(service.setBlockPortNoConnect(*block.blockId, ncPort, false, true).accepted);
   const auto mode = newId<ModeTag>();
   QVERIFY(service.createMode(mode, "Veille").accepted);
   QVERIFY(service.setComponentEnabled(load.id, false, mode).accepted);
@@ -1000,11 +1012,14 @@ void PresentationTests::browsesSavedModeWithoutChangingCurrentState() {
       if (rows.size() == 1) {
         const auto *row = rows.front();
         const auto unpowered = tree->findItems("Charge libre", Qt::MatchExactly | Qt::MatchRecursive);
+        const auto nc = tree->findItems("Charge NC", Qt::MatchExactly | Qt::MatchRecursive);
         found = row->text(1) == "OFF" && row->text(2) == QStringLiteral("—") &&
                 row->parent() && row->parent()->text(0) == "Acquisition" &&
-                row->parent()->text(1) == "Mixte" && row->parent()->text(2) == "Non alimenté" &&
+                row->parent()->text(1) == "Mixte" && row->parent()->text(2) == "Non alimenté · Non alimenté (NC)" &&
                 row->parent()->isExpanded() && unpowered.size() == 1 &&
-                unpowered.front()->text(1) == "ON" && unpowered.front()->text(2) == "Non alimenté";
+                                unpowered.front()->text(1) == "ON" && unpowered.front()->text(2) == "Non alimenté" &&
+                nc.size() == 1 && nc.front()->text(1) == "ON" &&
+                nc.front()->text(2) == "Non alimenté (NC)";
       }
     }
     dialog->reject();

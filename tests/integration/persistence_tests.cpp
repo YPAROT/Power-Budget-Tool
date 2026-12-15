@@ -98,7 +98,20 @@ void PersistenceTests::roundTripsGroupedBlocksAndNc() {
     QVERIFY(project.schematic.addNet(rail).accepted);
     block.ports.push_back({newId<BlockPortTag>(), "Réserve", PortDirection::Output,
                            rail.id, true, true});
+    auto input = makeNet("Entrée de réserve");
+    input.scope = block.id;
+    QVERIFY(project.schematic.addNet(input).accepted);
+    const auto load = makeLoad("Charge NC", {1});
+    QVERIFY(project.schematic.addComponent(load).accepted);
+    const BlockPort inputPort{newId<BlockPortTag>(), "Entrée", PortDirection::Input, input.id, false, true};
+    block.components.push_back(load.id);
+    block.ports.push_back(inputPort);
+    QVERIFY(project.schematic.addConnection(input.id,
+        {newId<ConnectionTag>(), std::nullopt, load.input, inputPort.id}).accepted);
     project.blocks.emplace(block.id, block);
+    AnalysisSnapshot snapshot{newId<SnapshotTag>(), "Configuration NC", "2026-12-15T10:00:00Z"};
+    snapshot.nominal = Calculator{}.calculate(project);
+    project.snapshots.push_back(std::move(snapshot));
     const Container group{newId<ContainerTag>(), "Groupe", {}, {}, {block.id}};
     QVERIFY(project.schematic.addContainer(group).accepted);
     const auto path = directory.filePath("group.json");
@@ -110,6 +123,9 @@ void PersistenceTests::roundTripsGroupedBlocksAndNc() {
     const auto& port = loaded.project->blocks.at(block.id).ports.front();
     QVERIFY(port.internalNc);
     QVERIFY(port.externalNc);
+    const auto& result = loaded.project->snapshots.front().nominal;
+    QVERIFY(result.components.at(load.id).unpoweredByNoConnect);
+    QCOMPARE(result.blocks.at(block.id).noConnectComponents, std::size_t(1));
 }
 
 void PersistenceTests::roundTrip(){

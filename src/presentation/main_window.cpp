@@ -100,6 +100,14 @@ bool isDefaultProjectName(const std::string &name) {
          value.compare("Nouveau projet", Qt::CaseInsensitive) == 0;
 }
 
+QString blockSupplySummary(const BlockResult &result) {
+  auto text = QString("%1/%2 alimentés").arg(result.poweredComponents)
+      .arg(result.totalComponents - result.noConnectComponents);
+  if (result.noConnectComponents != 0)
+    text += QString(" · %1 NC").arg(result.noConnectComponents);
+  return text;
+}
+
 using DetailEntity = std::variant<ComponentId, ContainerId, BlockId>;
 using DetailRow = std::pair<QTreeWidgetItem *, DetailEntity>;
 
@@ -1474,9 +1482,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     auto visual=CardVisualState::Unpowered;
     if(blockResult.state==EntityState::Error)visual=CardVisualState::Error;
     else if(onCount==0)visual=CardVisualState::Off;
-    else if(blockResult.totalComponents>0&&blockResult.poweredComponents==blockResult.totalComponents)visual=blockWarning?CardVisualState::Warning:CardVisualState::Powered;
+    else if(blockResult.state==EntityState::Powered)visual=blockWarning?CardVisualState::Warning:CardVisualState::Powered;
     else if(blockResult.poweredComponents>0)visual=CardVisualState::Partial;
-    const auto type=QString("BLOC • %1/%2 ON • %3/%4 alimentés").arg(onCount).arg(effectiveMembers.size()).arg(blockResult.poweredComponents).arg(blockResult.totalComponents);
+    const auto type = QString("BLOC • %1/%2 ON • %3").arg(onCount).arg(effectiveMembers.size()).arg(blockSupplySummary(blockResult));
     std::vector<BlockCardPort> cardPorts;for(const auto&p:block.ports)cardPorts.push_back({p.id,QString::fromStdString(p.name),p.direction});
     auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId]{const auto result=service_.toggleBlockEnabled(blockId,std::nullopt);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();}, blockPowerLimitExceeded);
     item->setData(0,QString::fromStdString(blockId.value()));item->setData(1,"block");
@@ -1931,7 +1939,7 @@ void MainWindow::showBlockInInspector(const BlockId&id){
   inspectedComponent_.reset();inspectedContainer_.reset();containerInspectorPanel_->hide();railLabelVisibleEdit_->hide();inspectedRail_.reset();inspectedBlock_=id;const auto&b=found->second;
   inspectorTitle_->setText("Bloc hiérarchique");nameEdit_->setText(QString::fromStdString(b.name));nameEdit_->setEnabled(true);
   enabledEdit_->hide();primaryLabel_->hide();primaryEdit_->hide();secondaryLabel_->hide();secondaryEdit_->hide();efficiencyTable_->hide();lawLabel_->hide();lawExpression_->hide();addEfficiencyPointButton_->hide();removeEfficiencyPointButton_->hide();
-  QString text; if(latestAnalysis_&&latestAnalysis_->blocks.contains(id)){const auto&r=latestAnalysis_->blocks.at(id);text=QString("Pin %1 W · Pout %2 W · pertes %3 W · %4/%5 alimentés\n").arg(r.input.value).arg(r.output.value).arg(r.loss.value).arg(r.poweredComponents).arg(r.totalComponents);}
+  QString text; if(latestAnalysis_&&latestAnalysis_->blocks.contains(id)){const auto&r=latestAnalysis_->blocks.at(id);text=QString("Pin %1 W · Pout %2 W · pertes %3 W · %4\n").arg(r.input.value).arg(r.output.value).arg(r.loss.value).arg(blockSupplySummary(r));}
   text+=QString("%1 composant(s) direct(s), %2 conteneur(s), %3 port(s)\n").arg(b.components.size()).arg(b.containers.size()).arg(b.ports.size());
   for(const auto&p:b.ports){const auto rail=service_.project().schematic.nets().find(p.internalRail);const auto identity=rail==service_.project().schematic.nets().end()?std::optional<std::string>{}:resolvedRailIdentity(service_.project(),p.internalRail);text+=QString("\n%1  %2  → %3").arg(p.direction==PortDirection::Input?"ENTRÉE":"SORTIE",QString::fromStdString(p.name),rail==service_.project().schematic.nets().end()?"?":QString::fromStdString(identity.value_or(rail->second.name)));}
   text+="\n\nDouble-cliquez sur la carte pour ouvrir le bloc. Les ports se déplacent dans la vue interne.";inspectorHint_->setText(text);applyButton_->setEnabled(true);blockInspectorPanel_->show();rebuildBlockInspector();
@@ -2443,7 +2451,7 @@ void MainWindow::showModeDetails(std::optional<ModeId> id) {
   // Aggregate command and electrical states separately. OFF members do not
   // contribute to the electrical status of a group.
   enum State { Empty = 0, On = 1, Off = 2, Powered = 4, Unpowered = 8,
-               Error = 16, Unknown = 32 };
+               Error = 16, Unknown = 32, UnpoweredNc = 64 };
   const auto setState = [&](QTreeWidgetItem *item, int state) {
     const auto command = state & (On | Off);
     item->setText(1, command == On ? tr("ON") : command == Off ? tr("OFF")
@@ -2454,6 +2462,8 @@ void MainWindow::showModeDetails(std::optional<ModeId> id) {
     case Unpowered: supply << tr("Non alimenté"); break;
     case Powered | Unpowered: supply << tr("Partiellement alimenté"); break;
     }
+    if (state & UnpoweredNc)
+      supply << tr("Non alimenté (NC)");
     if (state & Error)
       supply << tr("Erreur de calcul");
     if (state & Unknown)
@@ -2475,7 +2485,7 @@ void MainWindow::showModeDetails(std::optional<ModeId> id) {
       if (const auto result = analysis.components.find(*componentId); result != analysis.components.end()) {
         switch (result->second.state) {
         case EntityState::Powered: supply = Powered; break;
-        case EntityState::Unpowered: supply = Unpowered; break;
+        case EntityState::Unpowered: supply = result->second.unpoweredByNoConnect ? UnpoweredNc : Unpowered; break;
         case EntityState::Error: supply = Error; break;
         case EntityState::Off: break;
         }

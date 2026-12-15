@@ -36,7 +36,102 @@ private slots:
     void customLawIsSafeAndDeterministic();
     void hierarchicalPortsPropagateAcrossSeveralLevels();
     void sharedSupplyKeepsBlockInputsSeparate();
+    void attributesOnlyExclusiveNoConnectSupplyPaths();
 };
+
+void DomainTests::attributesOnlyExclusiveNoConnectSupplyPaths() {
+    Project project;
+    HierarchicalBlock parent{newId<BlockTag>(), "Parent"};
+    HierarchicalBlock child{newId<BlockTag>(), "Enfant", parent.id};
+    const auto source = makeSource("Source", {12});
+    auto independent = makeSource("Source indépendante", {12});
+    const auto direct = makeLoad("Charge directe NC", {2});
+    const auto converter = makeLinearConverter("Convertisseur NC", {5});
+    const auto downstream = makeLoad("Charge aval NC", {3});
+    const auto normal = makeLoad("Charge alimentée", {4});
+    for (const auto& component : {source, independent, direct, converter, downstream, normal})
+        QVERIFY(project.schematic.addComponent(component).accepted);
+    parent.components = {direct.id};
+    child.components = {converter.id, downstream.id, normal.id};
+
+    auto mainRail = makeNet("Externe");
+    auto parentSupply = makeNet("Entrée ordinaire");
+    parentSupply.scope = parent.id;
+    auto childSupply = makeNet("Alimentation normale");
+    childSupply.scope = child.id;
+    auto parentNc = makeNet("Entrée de réserve");
+    parentNc.scope = parent.id;
+    auto childNc = makeNet("Reprise NC");
+    childNc.scope = child.id;
+    auto converted = makeNet("Sortie convertisseur");
+    converted.scope = child.id;
+    for (const auto& rail : {mainRail, parentSupply, childSupply, parentNc, childNc, converted})
+        QVERIFY(project.schematic.addNet(rail).accepted);
+
+    const BlockPort parentIn{newId<BlockPortTag>(), "VIN", PortDirection::Input, parentSupply.id};
+    const BlockPort childIn{newId<BlockPortTag>(), "VIN", PortDirection::Input, childSupply.id};
+    const BlockPort parentReserve{newId<BlockPortTag>(), "Réserve", PortDirection::Input,
+                                  parentNc.id, false, true};
+    const BlockPort childReserve{newId<BlockPortTag>(), "Réserve", PortDirection::Input, childNc.id};
+    parent.ports = {parentIn, parentReserve};
+    child.ports = {childIn, childReserve};
+    project.blocks.emplace(parent.id, parent);
+    project.blocks.emplace(child.id, child);
+
+    const auto add = [&](const RailId& rail, std::optional<PortId> portA,
+                         std::optional<PortId> portB, std::optional<BlockPortId> blockA,
+                         std::optional<BlockPortId> blockB) {
+        return project.schematic.addConnection(rail, {newId<ConnectionTag>(), portA, portB, blockA, blockB});
+    };
+    QVERIFY(add(mainRail.id, source.output, {}, {}, parentIn.id).accepted);
+    QVERIFY(add(parentSupply.id, {}, {}, parentIn.id, childIn.id).accepted);
+    QVERIFY(add(childSupply.id, {}, normal.input, childIn.id, {}).accepted);
+    QVERIFY(add(parentNc.id, {}, direct.input, parentReserve.id, {}).accepted);
+    QVERIFY(add(parentNc.id, {}, {}, parentReserve.id, childReserve.id).accepted);
+    QVERIFY(add(childNc.id, {}, converter.input, childReserve.id, {}).accepted);
+    QVERIFY(add(converted.id, converter.output, downstream.input, {}, {}).accepted);
+    QVERIFY(validateBlocks(project).accepted);
+
+    auto result = Calculator{}.calculate(project);
+    QCOMPARE(result.totalSourcePower.value, 4.0);
+    QCOMPARE(result.components.at(normal.id).state, EntityState::Powered);
+    for (const auto& id : {direct.id, converter.id, downstream.id}) {
+        QCOMPARE(result.components.at(id).state, EntityState::Unpowered);
+        QVERIFY(result.components.at(id).unpoweredByNoConnect);
+    }
+    QCOMPARE(result.blocks.at(parent.id).poweredComponents, std::size_t(1));
+    QCOMPARE(result.blocks.at(parent.id).totalComponents, std::size_t(4));
+    QCOMPARE(result.blocks.at(parent.id).noConnectComponents, std::size_t(3));
+    QCOMPARE(result.blocks.at(child.id).noConnectComponents, std::size_t(2));
+    QCOMPARE(result.blocks.at(parent.id).state, EntityState::Powered);
+    QCOMPARE(result.blocks.at(child.id).state, EntityState::Powered);
+
+    auto mode = OperatingMode{newId<ModeTag>(), "Source coupée"};
+    for (const auto& [id, component] : project.schematic.components())
+        mode.states[id] = id != source.id;
+    project.modes.emplace(mode.id, mode);
+    result = Calculator{}.calculate(project, mode.id);
+    QCOMPARE(result.components.at(normal.id).state, EntityState::Unpowered);
+    QVERIFY(!result.components.at(normal.id).unpoweredByNoConnect);
+    QCOMPARE(result.blocks.at(parent.id).noConnectComponents, std::size_t(3));
+    QCOMPARE(result.blocks.at(parent.id).state, EntityState::Unpowered);
+
+    independent.enabled = false;
+    QVERIFY(project.schematic.updateComponent(independent).accepted);
+    const auto extra = makeLoad("Autre charge du rail partagé", {1});
+    QVERIFY(project.schematic.addComponent(extra).accepted);
+    project.blocks.at(parent.id).components.push_back(independent.id);
+    project.blocks.at(parent.id).components.push_back(extra.id);
+    QVERIFY(add(parentNc.id, independent.output, extra.input, {}, {}).accepted);
+    result = Calculator{}.calculate(project);
+    for (const auto& id : {direct.id, converter.id, downstream.id}) {
+        QCOMPARE(result.components.at(id).state, EntityState::Unpowered);
+        QVERIFY(!result.components.at(id).unpoweredByNoConnect);
+    }
+    QCOMPARE(result.blocks.at(parent.id).noConnectComponents, std::size_t(0));
+    QCOMPARE(result.blocks.at(parent.id).poweredComponents, std::size_t(1));
+    QVERIFY(result.blocks.at(parent.id).state != EntityState::Powered);
+}
 
 void DomainTests::sharedSupplyKeepsBlockInputsSeparate() {
     Project project;

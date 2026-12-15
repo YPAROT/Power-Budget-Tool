@@ -38,22 +38,76 @@ AnalysisResult Calculator::calculate(const Project&p,std::optional<ModeId>mid,st
  struct RailConsumers {
    std::set<ComponentId> producers;
    std::set<ComponentId> consumers;
+   bool hasNoConnectInput{};
+   bool hasUnexplainedOpenEnd{};
  };
  std::vector<RailConsumers> networks;
- std::set<RailId> processed;
+ std::map<RailId, std::size_t> networkByRail;
  for (const auto& [railId, rail] : s.nets()) {
-   if (processed.contains(railId)) continue;
+   if (networkByRail.contains(railId)) continue;
    const auto group = connectedRails(railId);
-   processed.insert(group.begin(), group.end());
+   const auto index = networks.size();
    auto& network = networks.emplace_back();
-   for (const auto member : group)
-     for (const auto& connection : s.nets().at(member).connections)
+   for (const auto member : group) {
+     networkByRail.emplace(member, index);
+     const auto& local = s.nets().at(member);
+     for (const auto& connection : local.connections) {
+       if ((!connection.endpointA && !connection.blockEndpointA) ||
+           (!connection.endpointB && !connection.blockEndpointB))
+         network.hasUnexplainedOpenEnd = true;
        for (const auto& endpoint : {connection.endpointA, connection.endpointB}) {
          if (!endpoint) continue;
          const auto& port = s.ports().at(*endpoint);
          auto& owners = port.direction == PortDirection::Output ? network.producers : network.consumers;
          owners.insert(port.owner);
        }
+       for (const auto& endpoint : {connection.blockEndpointA, connection.blockEndpointB}) {
+         if (!endpoint) continue;
+         const auto [block, port] = blockPortOwner(*endpoint);
+         if (!port || port->direction != PortDirection::Input || port->internalRail != member ||
+             local.scope != block->id || railForExternalFace(*block, *port))
+           continue;
+         if (port->externalNc)
+           network.hasNoConnectInput = true;
+         else
+           network.hasUnexplainedOpenEnd = true;
+       }
+     }
+   }
+ }
+
+ // Hierarchical ports are transparent inside a network. Across a converter,
+ // follow its input only if it is active and unpowered. An independent
+ // producer, a loose end or a cycle prevents attribution to NC.
+ enum class NcDependency { Unknown, Visiting, Other, NoConnect };
+ std::vector<NcDependency> dependencies(networks.size(), NcDependency::Unknown);
+ const auto inputNetwork = [&](const Component& component) -> std::optional<std::size_t> {
+   if (!component.input) return std::nullopt;
+   const auto rail = pn.find(*component.input);
+   return rail == pn.end() ? std::nullopt : std::optional{networkByRail.at(rail->second)};
+ };
+ const auto dependsOnNc = [&](auto&& recurse, std::size_t index) -> bool {
+   auto& dependency = dependencies[index];
+   if (dependency != NcDependency::Unknown)
+     return dependency == NcDependency::NoConnect;
+   dependency = NcDependency::Visiting;
+   const auto& network = networks[index];
+   const bool hasSupplyPath = network.hasNoConnectInput || !network.producers.empty();
+   const bool onlyNc = hasSupplyPath && !network.hasUnexplainedOpenEnd &&
+       std::ranges::all_of(network.producers, [&](const auto& producer) {
+         if (o.components.at(producer).state != EntityState::Unpowered)
+           return false;
+         const auto upstream = inputNetwork(s.components().at(producer));
+         return upstream && recurse(recurse, *upstream);
+       });
+   dependency = onlyNc ? NcDependency::NoConnect : NcDependency::Other;
+   return onlyNc;
+ };
+ for (const auto& [id, component] : s.components()) {
+   auto& result = o.components.at(id);
+   if (result.state != EntityState::Unpowered) continue;
+   const auto upstream = inputNetwork(component);
+   result.unpoweredByNoConnect = upstream && dependsOnNc(dependsOnNc, *upstream);
  }
  const auto boundaryFlows = [&](const std::set<ComponentId>& inside, auto& result) {
    for (const auto& network : networks) {
@@ -83,12 +137,13 @@ AnalysisResult Calculator::calculate(const Project&p,std::optional<ModeId>mid,st
      const auto& component = o.components.at(componentId);
      result.loss.value += component.loss.value;
      result.poweredComponents += component.state == EntityState::Powered;
+     result.noConnectComponents += component.unpoweredByNoConnect;
      hasError |= component.state == EntityState::Error;
      hasOff |= component.state == EntityState::Off;
    }
    if (hasError) result.state = EntityState::Error;
    else if (result.poweredComponents == 0) result.state = hasOff ? EntityState::Off : EntityState::Unpowered;
-   else if (result.poweredComponents == result.totalComponents) result.state = EntityState::Powered;
+   else if (result.poweredComponents == result.totalComponents - result.noConnectComponents) result.state = EntityState::Powered;
    boundaryFlows(inside, result);
    for (const auto& port : block.ports) {
      if (port.externalNc || railForExternalFace(block, port)) continue;
