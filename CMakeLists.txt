@@ -71,6 +71,9 @@ qt_add_resources(pbt_presentation "pbt_icons"
     resources/custom-law.svg
     resources/container.svg
     resources/block.svg
+    resources/duplicate.svg
+    resources/block-from-selection.svg
+    resources/empty-block.svg
     resources/manual.html
     resources/manual-main.png
     resources/manual-scenarios.png

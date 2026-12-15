@@ -41,6 +41,7 @@
 #include <QLabel>
 #include <QLineF>
 #include <QLineEdit>
+#include <QInputDialog>
 #include <QListWidget>
 #include <QMenu>
 #include <QSettings>
@@ -52,6 +53,8 @@
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QToolTip>
+#include <QToolBar>
+#include <QToolButton>
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QTextBrowser>
@@ -70,6 +73,7 @@ private slots:
   void initTestCase();
   void init();
   void mainWindowCompletesBackgroundCalculation();
+  void schematicToolbarCreatesEmptyBlocks();
   void fileMenuExposesNewProjectAction();
   void savesProjectUnderAnotherFileName();
   void schematicSelectionAndRailLabelVisibility();
@@ -861,6 +865,71 @@ void PresentationTests::containerEditorLivesInPropertiesInspector() {
   QVERIFY(!window.findChild<QDockWidget *>("containersDock"));
   QVERIFY(containerPanel->findChild<QTableWidget *>(
       "containerInspectorMembers"));
+}
+
+void PresentationTests::schematicToolbarCreatesEmptyBlocks() {
+  MainWindow window;
+  window.resize(1600, 900);
+  window.show();
+  auto *properties = window.findChild<QDockWidget *>("propertiesDock");
+  auto *profiles = window.findChild<QDockWidget *>("profilesDock");
+  QVERIFY(properties && profiles);
+  properties->hide();
+  profiles->hide();
+  auto *toolbar = window.findChild<QToolBar *>("schematicToolbar");
+  auto *view = window.findChild<QGraphicsView *>("schematicView");
+  auto *tabs = window.findChild<QTabBar *>("schematicTabs");
+  auto *duplicate = window.findChild<QAction *>("duplicateSchematicSelectionAction");
+  auto *fromSelection = window.findChild<QAction *>("createBlockFromSelectionAction");
+  auto *empty = window.findChild<QAction *>("createEmptyBlockAction");
+  auto *blocksDock = window.findChild<QDockWidget *>("blocksDock");
+  QVERIFY(toolbar && view && tabs && duplicate && fromSelection && empty && blocksDock);
+  auto *emptyInDock = blocksDock->findChild<QToolButton *>("createEmptyBlockDockButton");
+  QVERIFY(emptyInDock);
+  QCOMPARE(emptyInDock->defaultAction(), empty);
+  for (auto *action : {duplicate, fromSelection, empty}) {
+    QVERIFY(toolbar->actions().contains(action));
+    QVERIFY(!action->icon().isNull());
+  }
+  QVERIFY(!duplicate->isEnabled());
+  QVERIFY(!fromSelection->isEnabled());
+
+  const auto create = [&](const QString &name, bool fromDock = false) {
+    QTimer::singleShot(0, &window, [&, name] {
+      if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+        dialog->setTextValue(name);
+        dialog->accept();
+      }
+    });
+    if (fromDock)
+      emptyInDock->click();
+    else
+      empty->trigger();
+  };
+  const auto selectedBlock = [&]() -> QGraphicsItem * {
+    const auto selected = view->scene()->selectedItems();
+    return selected.size() == 1 && selected.front()->data(1) == "block" ? selected.front() : nullptr;
+  };
+
+  create("Instrument");
+  QTRY_VERIFY(selectedBlock());
+  QVERIFY(duplicate->isEnabled());
+  QVERIFY(fromSelection->isEnabled());
+  const auto parentId = selectedBlock()->data(0).toString();
+  const auto blockCenter = selectedBlock()->sceneBoundingRect().center();
+  QTRY_VERIFY(view->viewport()->rect().contains(view->mapFromScene(blockCenter)));
+  const auto point = view->mapFromScene(blockCenter);
+  QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+  QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+  QTRY_COMPARE(tabs->tabData(tabs->currentIndex()).toString(), parentId);
+
+  create("Sous-bloc", true);
+  QTRY_VERIFY(selectedBlock() && selectedBlock()->data(0).toString() != parentId);
+  QCOMPARE(tabs->tabData(tabs->currentIndex()).toString(), parentId);
+  tabs->setCurrentIndex(0);
+  QTRY_VERIFY(std::ranges::any_of(view->scene()->items(), [&](const auto *item) {
+    return item->data(1) == "block" && item->data(0).toString() == parentId;
+  }));
 }
 
 void PresentationTests::mainWindowCompletesBackgroundCalculation() {

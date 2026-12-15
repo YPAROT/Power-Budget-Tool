@@ -151,6 +151,8 @@ private:
   void deleteContainer();
   void promoteContainerToBlock();
   void createBlock();
+  void createEmptyBlock();
+  void updateSchematicSelectionActions();
   void importOdbForSelectedBlock();
   void cleanSelectedBlockBoard();
   void removeOdbFromSelectedBlock();
@@ -205,6 +207,8 @@ private:
   QAction *scenarioWindowAction_{};
   QAction *analysisWindowAction_{};
   QList<QAction *> themedActions_;
+  QAction *duplicateAction_{};
+  QAction *blockFromSelectionAction_{};
   QList<QDockWidget *> managedDocks_;
   QTableWidget *profileTable_{};
   QPushButton *deleteProfileButton_{};

@@ -1,0 +1,11 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yann Parot
+SPDX-License-Identifier: LGPL-3.0-or-later
+Developed with generative AI assistance; see NOTICE.md.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M18 27H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h22a2 2 0 0 1 2 2v10"/>
+  <rect x="8" y="10" width="7" height="7" rx="1"/>
+  <rect x="17" y="15" width="7" height="7" rx="1"/>
+  <path d="M26 21v9m-4.5-4.5h9"/>
+</svg>

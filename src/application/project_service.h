@@ -167,7 +167,8 @@ public:
                                                 std::optional<domain::ModeId> = std::nullopt);
     domain::OperationResult toggleBlockEnabled(const domain::BlockId&,
                                                std::optional<domain::ModeId> = std::nullopt);
-    domain::OperationResult createBlock(domain::HierarchicalBlock);
+    domain::OperationResult createBlock(domain::HierarchicalBlock,
+                                        std::optional<domain::Point> position = std::nullopt);
     BlockCreationResult createBlockFromSelection(
         std::string name, std::optional<domain::BlockId> parent,
         std::vector<domain::ComponentId> components,

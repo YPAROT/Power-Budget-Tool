@@ -65,6 +65,7 @@
 #include <QTabBar>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtConcurrent>
@@ -324,13 +325,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   editMenu->addAction(style()->standardIcon(QStyle::SP_TrashIcon), "Supprimer",
                       QKeySequence::Delete, this,
                       [this] { deleteSelection(); });
-  auto* duplicateAction = editMenu->addAction("Dupliquer", this, &MainWindow::duplicateSelection);
-  duplicateAction->setObjectName("duplicateSchematicSelectionAction");
-  connect(editMenu, &QMenu::aboutToShow, this, [this, duplicateAction] {
-    const auto selected = scene_->selectedItems();
-    duplicateAction->setEnabled(selected.size() == 1 &&
-        (selected.front()->data(1) == "component" || selected.front()->data(1) == "block"));
-  });
+  duplicateAction_ = editMenu->addAction("Dupliquer", this, &MainWindow::duplicateSelection);
+  duplicateAction_->setObjectName("duplicateSchematicSelectionAction");
 
   auto *schematicMenu = menuBar()->addMenu("Schéma");
   auto *sourceAction = schematicMenu->addAction("Ajouter une source", this,
@@ -345,8 +341,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
       "Ajouter une loi personnalisée", this, [this] { addCustomLaw(); });
   auto *containerAction = schematicMenu->addAction(
       "Créer un conteneur", this, [this] { createContainer(); });
-  auto *blockAction = schematicMenu->addAction(
-      "Créer un bloc depuis la sélection", this, [this] { createBlock(); });
+  blockFromSelectionAction_ = schematicMenu->addAction(
+      "Créer un bloc depuis la sélection", this, &MainWindow::createBlock);
+  blockFromSelectionAction_->setObjectName("createBlockFromSelectionAction");
+  auto *emptyBlockAction = schematicMenu->addAction(
+      "Créer un bloc vide…", this, &MainWindow::createEmptyBlock);
+  emptyBlockAction->setObjectName("createEmptyBlockAction");
   auto *odbAction = schematicMenu->addAction(
       "Importer ODB++ dans le bloc sélectionné…", this,
       [this] { importOdbForSelectedBlock(); });
@@ -369,6 +369,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   assignThemedIcon(dcDcAction, ":/icons/resources/dcdc.svg");
   assignThemedIcon(customAction, ":/icons/resources/custom-law.svg");
   assignThemedIcon(containerAction, ":/icons/resources/container.svg");
+  assignThemedIcon(duplicateAction_, ":/icons/resources/duplicate.svg");
+  assignThemedIcon(blockFromSelectionAction_, ":/icons/resources/block-from-selection.svg");
+  assignThemedIcon(emptyBlockAction, ":/icons/resources/empty-block.svg");
   schematicMenu->addSeparator();
   schematicMenu->addAction("Recalculer", QKeySequence(Qt::Key_F5), this,
                            [this] { calculate(); });
@@ -425,9 +428,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   toolbar->setObjectName("schematicToolbar");
   toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
   for (auto *action : {sourceAction, loadAction, linearAction, dcDcAction,
-                       customAction, containerAction})
+                       customAction, containerAction, blockFromSelectionAction_, emptyBlockAction})
     toolbar->addAction(action);
   toolbar->addSeparator();
+  toolbar->addAction(duplicateAction_);
+  connect(scene_, &QGraphicsScene::selectionChanged, this, &MainWindow::updateSchematicSelectionActions);
+  updateSchematicSelectionActions();
   toolbar->addAction(style()->standardIcon(QStyle::SP_TrashIcon), "Supprimer",
                      this, [this] { deleteSelection(); });
   Q_UNUSED(openAction);
@@ -437,7 +443,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   blocksDock->setObjectName("blocksDock");managedDocks_.push_back(blocksDock);
   auto *blocksWidget=new QWidget(blocksDock);auto *blocksLayout=new QVBoxLayout(blocksWidget);
   blockTree_=new QTreeWidget(blocksWidget);blockTree_->setObjectName("blocksTree");blockTree_->setHeaderLabel("Projet et blocs");blockTree_->setContextMenuPolicy(Qt::CustomContextMenu);
-  auto *blocksButtons=new QGridLayout;auto *createBlockButton=new QPushButton("Créer depuis la sélection",blocksWidget);auto *importOdbButton=new QPushButton("Importer ODB++…",blocksWidget);auto*cleanOdbButton=new QPushButton("Configurer…",blocksWidget);auto*viewOdbButton=new QPushButton("Voir la carte…",blocksWidget);auto*removeOdbButton=new QPushButton("Détacher ODB++…",blocksWidget);auto*syncPortsButton=new QPushButton("Synchroniser les ports",blocksWidget);blocksButtons->addWidget(createBlockButton,0,0,1,2);blocksButtons->addWidget(importOdbButton,1,0);blocksButtons->addWidget(viewOdbButton,1,1);blocksButtons->addWidget(cleanOdbButton,2,0);blocksButtons->addWidget(syncPortsButton,2,1);blocksButtons->addWidget(removeOdbButton,3,0,1,2);
+  auto *blocksButtons=new QGridLayout;auto *createBlockButton=new QPushButton("Créer depuis la sélection",blocksWidget);auto *importOdbButton=new QPushButton("Importer ODB++…",blocksWidget);auto*cleanOdbButton=new QPushButton("Configurer…",blocksWidget);auto*viewOdbButton=new QPushButton("Voir la carte…",blocksWidget);auto*removeOdbButton=new QPushButton("Détacher ODB++…",blocksWidget);auto*syncPortsButton=new QPushButton("Synchroniser les ports",blocksWidget);blocksButtons->addWidget(createBlockButton,0,0,1,2);  auto *emptyBlockButton = new QToolButton(blocksWidget);
+  emptyBlockButton->setObjectName("createEmptyBlockDockButton");
+  emptyBlockButton->setDefaultAction(emptyBlockAction);
+  emptyBlockButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  emptyBlockButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  blocksButtons->addWidget(emptyBlockButton, 1, 0, 1, 2);
+  blocksButtons->addWidget(importOdbButton, 2, 0);
+  blocksButtons->addWidget(viewOdbButton, 2, 1);
+  blocksButtons->addWidget(cleanOdbButton, 3, 0);
+  blocksButtons->addWidget(syncPortsButton, 3, 1);
+  blocksButtons->addWidget(removeOdbButton, 4, 0, 1, 2);
   blocksLayout->addWidget(blockTree_,1);blocksLayout->addLayout(blocksButtons);blocksDock->setWidget(blocksWidget);addDockWidget(Qt::LeftDockWidgetArea,blocksDock);
   connect(createBlockButton,&QPushButton::clicked,this,[this]{createBlock();});connect(importOdbButton,&QPushButton::clicked,this,[this]{importOdbForSelectedBlock();});
   connect(cleanOdbButton,&QPushButton::clicked,this,[this]{cleanSelectedBlockBoard();});
@@ -447,7 +463,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(blockTree_,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem*item,int){const auto value=item->data(0,Qt::UserRole).toString();openBlockView(value.isEmpty()?std::nullopt:std::optional<BlockId>{BlockId{value.toStdString()}});});
   connect(blockTree_,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem*item,QTreeWidgetItem*){if(!associationBlock_||!item)return;const auto value=item->data(0,Qt::UserRole).toString();if(value.isEmpty())return;BoardAssociationTarget candidate=BlockId{value.toStdString()};const auto preview=service_.previewBoardAssociation(*associationBlock_,associationReference_,candidate);if(preview.operation.accepted){associationCandidate_=candidate;const auto info=service_.describeBoardAssociationTarget(candidate);QString warning=preview.replacedAssociations.empty()?QString{}:QString(" — remplacera %1 association(s) chevauchante(s)").arg(preview.replacedAssociations.size());associationLabel_->setText(QString("Association de %1 — candidat : Bloc · %2%3. Validez pour confirmer.").arg(QString::fromStdString(associationReference_),info?QString::fromStdString(info->path):value,warning));associationValidateButton_->setEnabled(true);}else{associationCandidate_.reset();associationLabel_->setText(QString("Association de %1 — %2").arg(QString::fromStdString(associationReference_),firstDiagnostic(preview.operation)));associationValidateButton_->setEnabled(false);}});
   connect(blockTree_,&QWidget::customContextMenuRequested,this,[this](const QPoint&position){auto*item=blockTree_->itemAt(position);if(!item)return;const auto value=item->data(0,Qt::UserRole).toString();if(value.isEmpty())return;blockTree_->setCurrentItem(item);const BlockId blockId{value.toStdString()};QMenu menu(this);menu.addAction("Ouvrir le bloc",this,[this,blockId]{openBlockView(blockId);});const bool hasBoard=service_.project().blocks.contains(blockId)&&service_.project().blocks.at(blockId).board.has_value();auto*viewBoard=menu.addAction("Voir la carte ODB++…",this,[this,blockId]{openBoardView(blockId);});viewBoard->setEnabled(hasBoard);auto*configureBoard=menu.addAction("Configuration de la carte ODB++…",this,[this,blockId]{openBoardView(blockId);if(boardViewWindow_)boardViewWindow_->openConfiguration();});configureBoard->setEnabled(hasBoard);menu.addAction("Importer ou réimporter ODB++…",this,[this]{importOdbForSelectedBlock();});auto*removeBoard=menu.addAction("Détacher la carte ODB++…",this,[this]{removeOdbFromSelectedBlock();});removeBoard->setEnabled(hasBoard);menu.exec(blockTree_->viewport()->mapToGlobal(position));});
-  Q_UNUSED(blockAction);Q_UNUSED(odbAction);Q_UNUSED(showOdbAction);Q_UNUSED(configureOdbAction);Q_UNUSED(removeOdbAction);
+  Q_UNUSED(odbAction);Q_UNUSED(showOdbAction);Q_UNUSED(configureOdbAction);Q_UNUSED(removeOdbAction);
 
   auto *inspectorDock = new QDockWidget("Propriétés", this);
   inspectorDock->setObjectName("propertiesDock");
@@ -1031,6 +1047,18 @@ void MainWindow::openBlockView(std::optional<BlockId> blockId) {
   schematicTabs_->setCurrentIndex(index);
 }
 
+void MainWindow::updateSchematicSelectionActions() {
+  const auto selected = scene_->selectedItems();
+  const auto canDuplicate = [](const QGraphicsItem *item) {
+    const auto kind = item->data(1).toString();
+    return kind == "component" || kind == "block";
+  };
+  duplicateAction_->setEnabled(selected.size() == 1 && canDuplicate(selected.front()));
+  blockFromSelectionAction_->setEnabled(std::ranges::any_of(selected, [&](const auto *item) {
+    return canDuplicate(item) || item->data(1).toString() == "container";
+  }));
+}
+
 void MainWindow::duplicateSelection() {
   const auto selected = scene_->selectedItems();
   if (selected.size() != 1) return;
@@ -1490,7 +1518,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     else if(blockResult.poweredComponents>0)visual=CardVisualState::Partial;
     const auto type = QString("BLOC • %1/%2 ON • %3").arg(onCount).arg(effectiveMembers.size()).arg(blockSupplySummary(blockResult));
     std::vector<BlockCardPort> cardPorts;for(const auto&p:block.ports)cardPorts.push_back({p.id,QString::fromStdString(p.name),p.direction});
-    auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId]{const auto result=service_.toggleBlockEnabled(blockId,std::nullopt);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();}, blockPowerLimitExceeded);
+    auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId,empty=effectiveMembers.empty()]{if(empty){openBlockView(blockId);return;}const auto result=service_.toggleBlockEnabled(blockId,std::nullopt);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();}, blockPowerLimitExceeded);
     item->setData(0,QString::fromStdString(blockId.value()));item->setData(1,"block");
     const auto layout=service_.project().presentation.blocks.find(blockId);
     if(layout!=service_.project().presentation.blocks.end())item->setPos(layout->second.position.x,layout->second.position.y);else item->setPos(40+blockIndex*300,-180);
@@ -1875,6 +1903,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                        .arg(status)
                        .arg(result.totalSourcePower.value)
                        .arg(result.globalLoss.value));
+  updateSchematicSelectionActions();
   rebuildModesPanel(bundle.modes);
   rebuildProfilesPanel();
   rebuildBlocksPanel();
@@ -3130,6 +3159,24 @@ void MainWindow::synchronizeActiveBlockPorts() {
 }
 
 void MainWindow::rebuildBlocksPanel(){if(!blockTree_)return;const auto projectName=service_.project().name.empty()?QStringLiteral("Projet"):QString::fromStdString(service_.project().name);if(schematicTabs_&&schematicTabs_->count()>0)schematicTabs_->setTabText(0,projectName);const QSignalBlocker blocker(blockTree_);blockTree_->clear();auto*root=new QTreeWidgetItem(blockTree_,{projectName});std::map<BlockId,QTreeWidgetItem*>items;std::function<QTreeWidgetItem*(BlockId)>add=[&](BlockId id){if(items.contains(id))return items.at(id);const auto&block=service_.project().blocks.at(id);auto*parent=block.parent?add(*block.parent):root;auto*item=new QTreeWidgetItem(parent,{QString::fromStdString(block.name)});item->setData(0,Qt::UserRole,QString::fromStdString(id.value()));if(block.board)item->setText(0,item->text(0)+QStringLiteral("  [ODB++]"));items[id]=item;return item;};for(const auto&[id,block]:service_.project().blocks){Q_UNUSED(block);add(id);}root->setExpanded(true);}
+
+void MainWindow::createEmptyBlock() {
+  bool accepted = false;
+  const auto name = QInputDialog::getText(this, "Créer un bloc vide", "Nom du bloc",
+                                         QLineEdit::Normal, {}, &accepted).trimmed();
+  if (!accepted || name.isEmpty())
+    return;
+
+  const HierarchicalBlock block{newId<BlockTag>(), name.toStdString(), activeBlock_};
+  const auto center = view_->visibleSceneRect().center();
+  const auto result = service_.createBlock(block, Point{center.x(), center.y()});
+  if (!result.accepted) {
+    QMessageBox::warning(this, "Bloc", firstDiagnostic(result));
+    return;
+  }
+  entityToReveal_ = std::pair{QString::fromStdString(block.id.value()), QStringLiteral("block")};
+  notifyProjectChanged();
+}
 
 void MainWindow::createBlock(){const auto name=QInputDialog::getText(this,"Nouveau bloc","Nom du bloc").trimmed();if(name.isEmpty())return;std::vector<ComponentId>components;std::vector<ContainerId>containers;std::vector<BlockId>children;for(auto*item:scene_->selectedItems()){const auto kind=item->data(1).toString();const auto id=item->data(0).toString().toStdString();if(kind=="component")components.emplace_back(id);else if(kind=="container")containers.emplace_back(id);else if(kind=="block")children.emplace_back(id);}const auto result=service_.createBlockFromSelection(name.toStdString(),activeBlock_,std::move(components),std::move(containers),std::move(children));if(!result.operation.accepted){QMessageBox::warning(this,"Bloc",firstDiagnostic(result.operation));return;}openBlockView(result.blockId);notifyProjectChanged();QTimer::singleShot(250,this,[this]{view_->fitContent();});statusBar()->showMessage(QString("Bloc créé avec %1 port(s)").arg(result.createdPorts.size()),4000);}
 

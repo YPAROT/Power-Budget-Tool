@@ -1062,7 +1062,18 @@ OperationResult ProjectService::deleteContainer(const ContainerId& id) {
 }
 
 OperationResult ProjectService::setContainerEnabled(const ContainerId& id,bool enabled,std::optional<ModeId> modeId){return mutate([&](Project& project){if(!project.schematic.containers().contains(id))return OperationResult{false,{error("container.missing","Conteneur absent",id.value())}};if(modeId&&!project.modes.contains(*modeId))return OperationResult{false,{error("mode.missing","Mode absent",modeId->value())}};const auto members = containerResultMembers(project, id);for(auto componentId:members){if(modeId)project.modes.at(*modeId).states[componentId]=enabled;else{auto component=project.schematic.components().at(componentId);component.enabled=enabled;auto result=project.schematic.updateComponent(std::move(component));if(!result.accepted)return result;}}return modeId?validateModes(project):OperationResult{};});}
-OperationResult ProjectService::createBlock(HierarchicalBlock block){return mutate([block=std::move(block)](Project&project){if(block.id.empty()||project.blocks.contains(block.id))return OperationResult{false,{error("block.id","Identifiant de bloc invalide",block.id.value())}};const auto id=block.id;project.blocks[id]=block;auto result=validateBlocks(project);if(!result.accepted)project.blocks.erase(id);return result;});}
+OperationResult ProjectService::createBlock(HierarchicalBlock block, std::optional<Point> position) {
+    return mutate([block = std::move(block), position](Project& project) {
+        const auto id = block.id;
+        if (id.empty() || project.blocks.contains(id))
+            return OperationResult{false, {error("block.id", "Identifiant de bloc invalide", id.value())}};
+        project.blocks.emplace(id, block);
+        const auto result = validateBlocks(project);
+        if (result.accepted && position)
+            project.presentation.blocks[id] = {*position};
+        return result;
+    });
+}
 BlockCreationResult ProjectService::createBlockFromSelection(std::string name,std::optional<BlockId>parent,std::vector<ComponentId>components,std::vector<ContainerId>containers,std::vector<BlockId>childBlocks){BlockCreationResult output;const auto blockId=newId<BlockTag>();std::vector<BlockPortId>createdPorts;output.operation=mutate([&](Project&project){
     if(name.empty())return OperationResult{false,{error("block.name","Le nom du bloc est vide")}};if(parent&&!project.blocks.contains(*parent))return OperationResult{false,{error("block.missing","Bloc parent absent",parent->value())}};if(components.empty()&&containers.empty()&&childBlocks.empty())return OperationResult{false,{error("block.selection.empty","Sélection vide")}};
     std::sort(components.begin(),components.end());components.erase(std::unique(components.begin(),components.end()),components.end());std::sort(containers.begin(),containers.end());containers.erase(std::unique(containers.begin(),containers.end()),containers.end());std::sort(childBlocks.begin(),childBlocks.end());childBlocks.erase(std::unique(childBlocks.begin(),childBlocks.end()),childBlocks.end());
