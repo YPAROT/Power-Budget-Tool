@@ -528,6 +528,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     modeActionsButton_->setEnabled(selectedMode_.has_value());
   });
 
+  connect(modeTable_, &QTableWidget::itemDoubleClicked, this, [this](QTableWidgetItem *item) {
+    modeTable_->selectRow(item->row());
+    loadSelectedMode();
+  });
+
   auto *profilesDock = new QDockWidget("Profils d'analyse", this);
   profilesDock->setObjectName("profilesDock");
   managedDocks_.push_back(profilesDock);

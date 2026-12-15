@@ -959,9 +959,10 @@ void PresentationTests::browsesSavedModeWithoutChangingCurrentState() {
   details->click();
   QVERIFY(found);
   QCOMPARE(current->text(), QStringLiteral("État courant · 5 W"));
-  auto *actions = window.findChild<QPushButton *>("savedModeActions");
-  QVERIFY(actions && actions->menu());
-  actions->menu()->actions().front()->trigger();
+  const auto point = table->visualItemRect(table->item(0, 0)).center();
+  QVERIFY(table->viewport()->rect().contains(point));
+  QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+  QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
   QTRY_COMPARE(current->text(), QStringLiteral("État courant · 0 W"));
   QCOMPARE(table->item(0, 1)->text(), QStringLiteral("0 W"));
 }
