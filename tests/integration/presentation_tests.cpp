@@ -88,6 +88,7 @@ private slots:
   void componentCardsKeepStableGeometryAndElideLongNames();
   void componentCardsUseSharedIconsAndDistinctStates();
   void blockCardsAdaptToPortsAndExposeStableAnchors();
+  void blockCardsCombinePartialAndPowerLimitBadges();
   void containerHeadersStayCompactAndExposeWarnings();
   void containerHeaderKeepsFrameInteraction();
   void temporalLabelsAndPensStayInvariantDuringZoom();
@@ -1488,6 +1489,34 @@ void PresentationTests::componentCardsUseSharedIconsAndDistinctStates() {
   for (int first = 0; first < renderings.size(); ++first)
     for (int second = first + 1; second < renderings.size(); ++second)
       QVERIFY(renderings[first] != renderings[second]);
+}
+
+void PresentationTests::blockCardsCombinePartialAndPowerLimitBadges() {
+  const auto render = [](CardVisualState state, bool exceeds) {
+    QGraphicsScene scene;
+    auto *card = new BlockCardItem({"Bloc", "BLOC", {}, state, 5.0, 3.0, 2.0},
+                                   {}, [](QPointF) {}, [] {}, exceeds);
+    scene.addItem(card);
+    QImage image(card->rect().size().toSize(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    scene.render(&painter, card->rect(), card->rect());
+    return image;
+  };
+
+  const auto powered = render(CardVisualState::Powered, false);
+  const auto partial = render(CardVisualState::Partial, false);
+  const auto limit = render(CardVisualState::Powered, true);
+  const auto combined = render(CardVisualState::Partial, true);
+  const QPoint background(30, 55);
+  QCOMPARE(partial.pixelColor(background), powered.pixelColor(background));
+  QCOMPARE(combined.pixelColor(background), limit.pixelColor(background));
+  QVERIFY(combined.pixelColor(background) != partial.pixelColor(background));
+
+  const int badgeX = combined.width() - 20;
+  QCOMPARE(combined.pixelColor(badgeX, 20), limit.pixelColor(badgeX, 20));
+  QCOMPARE(combined.pixelColor(badgeX, 47), partial.pixelColor(badgeX, 20));
+  QVERIFY(combined.pixelColor(badgeX, 47) != limit.pixelColor(badgeX, 47));
 }
 
 void PresentationTests::containerHeadersStayCompactAndExposeWarnings() {

@@ -73,8 +73,8 @@ void drawStateSymbol(QPainter &painter, CardVisualState state,
     break;
   case CardVisualState::Partial:
     painter.drawEllipse(c, 6, 6);
-    painter.drawLine(c + QPointF(0, -6), c + QPointF(0, 6));
-    painter.drawLine(c + QPointF(0, 0), c + QPointF(5, 0));
+    painter.setBrush(painter.pen().color());
+    painter.drawPie(QRectF(c.x() - 6, c.y() - 6, 12, 12), 90 * 16, 180 * 16);
     break;
   case CardVisualState::Off:
     painter.drawArc(QRectF(c.x() - 5, c.y() - 4, 10, 10), 35 * 16,
@@ -335,8 +335,10 @@ void ComponentCardItem::mouseDoubleClickEvent(
 }
 
 BlockCardItem::BlockCardItem(ComponentCardContent content, std::vector<BlockCardPort> ports,
-                             std::function<void(QPointF)> moved, std::function<void()> opened)
-    : content_(std::move(content)), ports_(std::move(ports)), moved_(std::move(moved)), opened_(std::move(opened)) {
+                             std::function<void(QPointF)> moved, std::function<void()> opened,
+                             bool powerLimitExceeded)
+    : content_(std::move(content)), ports_(std::move(ports)),
+      powerLimitExceeded_(powerLimitExceeded), moved_(std::move(moved)), opened_(std::move(opened)) {
   QFontMetrics fm(QApplication::font()); qreal widest=fm.horizontalAdvance(content_.name)+190;
   int inputs=0,outputs=0; for(const auto&p:ports_){widest=std::max<qreal>(widest,fm.horizontalAdvance(p.name)*2+90); p.direction==domain::PortDirection::Input?++inputs:++outputs;}
   const qreal width=std::max<qreal>(300,std::min<qreal>(560,widest+30));const int rows=std::max(inputs,outputs);
@@ -346,10 +348,67 @@ BlockCardItem::BlockCardItem(ComponentCardContent content, std::vector<BlockCard
 }
 QPointF BlockCardItem::portAnchor(const domain::BlockPortId&id)const{auto it=anchors_.find(id);return it==anchors_.end()?rect().center():it->second;}
 void BlockCardItem::paint(QPainter*p,const QStyleOptionGraphicsItem*o,QWidget*){
-  p->setRenderHint(QPainter::Antialiasing);const auto palette=QApplication::palette();const bool dark=palette.window().color().lightness()<128;const auto style=styleFor(content_.state,dark);p->setBrush(style.background);p->setPen(QPen(style.border,o->state.testFlag(QStyle::State_Selected)?3:2));p->drawRoundedRect(rect(),4,4);
-  p->drawPixmap(QRectF(margin,10,iconSize,iconSize).toRect(),content_.icon);QFont nameFont=QApplication::font();nameFont.setBold(true);nameFont.setPointSizeF(std::max(8.0,nameFont.pointSizeF()));p->setFont(nameFont);p->setPen(palette.windowText().color());const QRectF blockNameArea(50,8,rect().width()-50-badgeWidth-16,36);const auto lines=wrapTwoLines(content_.name,nameFont,blockNameArea.width());const QFontMetricsF metrics(nameFont);qreal lineY=blockNameArea.top()+metrics.ascent();for(const auto&line:lines){p->drawText(QPointF(blockNameArea.left(),lineY),line);lineY+=metrics.height();}
-  QFont secondary=QApplication::font();secondary.setPointSizeF(std::max(7.0,secondary.pointSizeF()-1));p->setFont(secondary);p->setPen(palette.windowText().color().lighter(dark?140:80));p->drawText(QRectF(50,45,rect().width()-60,17),Qt::AlignLeft|Qt::AlignVCenter,content_.type);
-  const QRectF badge(rect().width()-margin-badgeWidth,10,badgeWidth,24);p->setPen(Qt::NoPen);p->setBrush(style.badge);p->drawRoundedRect(badge,8,8);p->setPen(style.badgeText);drawStateSymbol(*p,content_.state,QRectF(badge.left()+6,badge.top()+4,16,16));QFont badgeFont=QApplication::font();badgeFont.setBold(true);badgeFont.setPointSizeF(7);p->setFont(badgeFont);p->drawText(badge.adjusted(26,0,-4,0),Qt::AlignLeft|Qt::AlignVCenter,style.label);
+  p->setRenderHint(QPainter::Antialiasing);
+  const auto palette = QApplication::palette();
+  const bool dark = palette.window().color().lightness() < 128;
+  const bool partial = content_.state == CardVisualState::Partial;
+  const bool error = content_.state == CardVisualState::Error;
+  const bool secondBadge = powerLimitExceeded_ && (partial || error);
+  const auto cardState = powerLimitExceeded_ && !error ? CardVisualState::Warning
+                         : partial ? CardVisualState::Powered : content_.state;
+  const auto style = styleFor(cardState, dark);
+  p->setBrush(style.background);
+  p->setPen(QPen(style.border, o->state.testFlag(QStyle::State_Selected) ? 3 : 2));
+  p->drawRoundedRect(rect(), 4, 4);
+
+  const qreal badgeLeft = rect().width() - margin - badgeWidth;
+  p->drawPixmap(QRectF(margin, 10, iconSize, iconSize).toRect(), content_.icon);
+  QFont nameFont = QApplication::font();
+  nameFont.setBold(true);
+  nameFont.setPointSizeF(std::max(8.0, nameFont.pointSizeF()));
+  p->setFont(nameFont);
+  p->setPen(palette.windowText().color());
+  const QRectF blockNameArea(50, 8, badgeLeft - 56, 36);
+  const auto lines = wrapTwoLines(content_.name, nameFont, blockNameArea.width());
+  const QFontMetricsF metrics(nameFont);
+  qreal lineY = blockNameArea.top() + metrics.ascent();
+  for (const auto &line : lines) {
+    p->drawText(QPointF(blockNameArea.left(), lineY), line);
+    lineY += metrics.height();
+  }
+
+  QFont secondary = QApplication::font();
+  secondary.setPointSizeF(std::max(7.0, secondary.pointSizeF() - 1));
+  p->setFont(secondary);
+  p->setPen(palette.windowText().color().lighter(dark ? 140 : 80));
+  const qreal typeWidth = secondBadge ? badgeLeft - 56 : rect().width() - 60;
+  p->drawText(QRectF(50, 45, typeWidth, 17), Qt::AlignLeft | Qt::AlignVCenter,
+              QFontMetricsF(secondary).elidedText(content_.type, Qt::ElideRight, typeWidth));
+
+  const auto drawBadge = [&](CardVisualState state, qreal top, bool limit) {
+    const auto badgeStyle = styleFor(state, dark);
+    const QRectF badge(badgeLeft, top, badgeWidth, 24);
+    p->setPen(Qt::NoPen);
+    p->setBrush(state == CardVisualState::Partial ? QColor("#a94e00") : badgeStyle.badge);
+    p->drawRoundedRect(badge, 8, 8);
+    p->setPen(badgeStyle.badgeText);
+    drawStateSymbol(*p, state, QRectF(badge.left() + 6, badge.top() + 4, 16, 16));
+    QFont badgeFont = QApplication::font();
+    badgeFont.setBold(true);
+    badgeFont.setPointSizeF(7);
+    p->setFont(badgeFont);
+    p->drawText(badge.adjusted(26, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                limit ? QStringLiteral("DÉPASSEMENT") : badgeStyle.label);
+  };
+  if (powerLimitExceeded_ && !error) {
+    drawBadge(CardVisualState::Warning, 10, true);
+    if (partial)
+      drawBadge(CardVisualState::Partial, 37, false);
+  } else {
+    drawBadge(content_.state, 10, false);
+    if (powerLimitExceeded_)
+      drawBadge(CardVisualState::Warning, 37, true);
+  }
   p->setPen(QPen(style.border.lighter(dark?130:150),1));p->drawLine(QPointF(margin,headerBottom),QPointF(rect().width()-margin,headerBottom));const QStringList labels{QStringLiteral("Pin"),QStringLiteral("Pout"),QStringLiteral("Pertes")};const std::array<std::optional<double>,3>values{content_.inputPower,content_.outputPower,content_.lossPower};const qreal columnWidth=(rect().width()-2*margin)/3.0;for(int index=0;index<3;++index){const QRectF column(margin+index*columnWidth,headerBottom+4,columnWidth,52);if(index>0)p->drawLine(QPointF(column.left(),column.top()+5),QPointF(column.left(),column.bottom()-3));p->setPen(palette.windowText().color().lighter(dark?130:90));QFont labelFont=secondary;labelFont.setPointSizeF(7);p->setFont(labelFont);p->drawText(column.adjusted(2,1,-2,-20),Qt::AlignHCenter|Qt::AlignTop,labels[index]);p->setPen(palette.windowText().color());QFont valueFont=QApplication::font();valueFont.setBold(true);valueFont.setPointSizeF(std::max(8.0,valueFont.pointSizeF()));p->setFont(valueFont);p->drawText(column.adjusted(2,20,-2,-1),Qt::AlignHCenter|Qt::AlignVCenter,powerText(values[index]));}
   if(!ports_.empty()){p->setPen(QPen(style.border.lighter(dark?130:150),1));p->drawLine(QPointF(margin,120),QPointF(rect().width()-margin,120));p->setFont(secondary);for(const auto&port:ports_){const auto a=anchors_.at(port.id);p->setPen(QPen(style.border,2));p->setBrush(palette.base());p->drawEllipse(a,5,5);p->setPen(palette.windowText().color());const QRectF area=port.direction==domain::PortDirection::Input?QRectF(12,a.y()-9,rect().width()/2-18,18):QRectF(rect().width()/2+6,a.y()-9,rect().width()/2-18,18);p->drawText(area,port.direction==domain::PortDirection::Input?Qt::AlignLeft|Qt::AlignVCenter:Qt::AlignRight|Qt::AlignVCenter,port.name);}}
 }

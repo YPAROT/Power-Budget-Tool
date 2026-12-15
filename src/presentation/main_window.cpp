@@ -1413,7 +1413,12 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     const BlockResult empty{};
     const auto& blockResult=values==result.blocks.end()?empty:values->second;
     std::set<ComponentId> effectiveMembers;collectBlockMembers(blockId,effectiveMembers);std::size_t onCount=0;for(const auto componentId:effectiveMembers){const bool on=service_.project().schematic.components().at(componentId).enabled;if(on)++onCount;}
-    const bool blockWarning=std::ranges::any_of(result.diagnostics,[&](const auto&diagnostic){return diagnostic.severity==Severity::Warning&&diagnostic.entityId==blockId.value();})||std::ranges::any_of(result.limitViolations,[&](const auto&violation){return violation.entity==LimitEntity::Block&&violation.entityId==blockId.value();});
+    const bool blockWarning = std::ranges::any_of(result.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.severity == Severity::Warning && diagnostic.entityId == blockId.value();
+    });
+    const bool blockPowerLimitExceeded = std::ranges::any_of(result.limitViolations, [&](const auto &violation) {
+      return violation.entity == LimitEntity::Block && violation.entityId == blockId.value();
+    });
     auto visual=CardVisualState::Unpowered;
     if(blockResult.state==EntityState::Error)visual=CardVisualState::Error;
     else if(onCount==0)visual=CardVisualState::Off;
@@ -1421,7 +1426,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     else if(blockResult.poweredComponents>0)visual=CardVisualState::Partial;
     const auto type=QString("BLOC • %1/%2 ON • %3/%4 alimentés").arg(onCount).arg(effectiveMembers.size()).arg(blockResult.poweredComponents).arg(blockResult.totalComponents);
     std::vector<BlockCardPort> cardPorts;for(const auto&p:block.ports)cardPorts.push_back({p.id,QString::fromStdString(p.name),p.direction});
-    auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId]{const auto result=service_.toggleBlockEnabled(blockId,std::nullopt);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();});
+    auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId]{const auto result=service_.toggleBlockEnabled(blockId,std::nullopt);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();}, blockPowerLimitExceeded);
     item->setData(0,QString::fromStdString(blockId.value()));item->setData(1,"block");
     const auto layout=service_.project().presentation.blocks.find(blockId);
     if(layout!=service_.project().presentation.blocks.end())item->setPos(layout->second.position.x,layout->second.position.y);else item->setPos(40+blockIndex*300,-180);

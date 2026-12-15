@@ -72,7 +72,8 @@ struct BlockCardPort { domain::BlockPortId id; QString name; domain::PortDirecti
 class BlockCardItem final : public QGraphicsRectItem {
 public:
   BlockCardItem(ComponentCardContent, std::vector<BlockCardPort>,
-                std::function<void(QPointF)> moved, std::function<void()> opened);
+                std::function<void(QPointF)> moved, std::function<void()> opened,
+                bool powerLimitExceeded = false);
   QPointF portAnchor(const domain::BlockPortId &) const;
   qreal cardWidth() const { return rect().width(); }
 protected:
@@ -82,6 +83,7 @@ protected:
   void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *) override;
 private:
   ComponentCardContent content_; std::vector<BlockCardPort> ports_;
+  bool powerLimitExceeded_{};
   std::map<domain::BlockPortId,QPointF> anchors_;
   std::function<void(QPointF)> moved_; std::function<void()> opened_; QPointF start_;
 };
