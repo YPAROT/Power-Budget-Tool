@@ -71,7 +71,9 @@ table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bf
 
 <h2 id="analysis">Analyse de puissance</h2>
 <div class="figure"><img src="manual-analysis.png" alt="Analyse de puissance"><div class="caption">Sélection des séries, courbes et légende.</div></div>
-<p><b>Affichage &gt; Analyse de puissance</b> ouvre les courbes du scénario. Cochez les entités à afficher puis les mesures Pin, Pout et Pertes. Les sources, rails, connexions et le système utilisent leur mesure naturelle unique.</p>
+<p><b>Affichage &gt; Analyse de puissance</b> ouvre les courbes du scénario. Cochez les blocs, conteneurs ou composants et choisissez <b>Pin</b>, <b>Pout</b> ou <b>Pertes</b>. Pour une source ou le système, la courbe de synthèse indique la puissance fournie.</p>
+<p>Développez un bloc ou un composant, puis <b>Entrées</b> ou <b>Sorties</b>, et cochez les ports à suivre. Dans <b>Mesures des ports</b>, choisissez <b>Puissance (W)</b>, <b>Courant (A)</b> ou les deux. Lorsque les deux unités sont affichées, lisez les watts sur l’axe gauche et les ampères sur l’axe droit. Le nom du rail apparaît au survol du port et peut servir de terme de recherche. Les colonnes de l’export XLSX indiquent leur unité.</p>
+<p>Sur un rail partagé, une sortie de composant indique le total fourni et chaque entrée indique sa part. Un port de bloc indique le flux traversant la frontière du bloc. Développez les sous-blocs pour retrouver le détail. Les anciens choix de courbes de rails ou de connexions peuvent être remplacés en cochant les ports correspondants. Les instantanés antérieurs à cette version restent utilisables pour les mesures qu’ils contiennent.</p>
 <p>La couleur identifie l’objet ; le style de trait identifie la mesure. Une limite compatible apparaît en tirets de la même couleur. La légende se redimensionne avec son séparateur.</p>
 
 <h2 id="snapshots-export">Instantanés et export</h2>

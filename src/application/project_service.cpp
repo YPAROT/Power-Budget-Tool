@@ -525,6 +525,8 @@ OperationResult ProjectService::deleteComponent(const ComponentId& id) {
                 const auto& key = entry.first;
                 if (key.entity == PowerSeriesEntity::Component || key.entity == PowerSeriesEntity::Source)
                     return key.entityId == id.value();
+                if (key.entity == PowerSeriesEntity::Port)
+                    return !project.schematic.ports().contains(PortId{key.entityId});
                 if (key.entity == PowerSeriesEntity::Connection)
                     return removedConnections.contains(ConnectionId{key.entityId});
                 return key.entity == PowerSeriesEntity::Rail &&
@@ -954,8 +956,59 @@ OperationResult ProjectService::dissolveScenarioRepeatBlock(const ScenarioId& id
 
 OperationResult ProjectService::deleteScenario(const ScenarioId& id){return mutate([&](Project& project){if(!project.scenarios.erase(id))return OperationResult{false,{error("scenario.missing","Scénario absent",id.value())}};project.presentation.scenarioCharts.erase(id);return OperationResult{};});}
 
-OperationResult ProjectService::setPowerEntityStyle(const ScenarioId& scenarioId,PowerEntityKey key,PowerEntityStyle style){return mutate([&](Project& project){if(!project.scenarios.contains(scenarioId))return OperationResult{false,{error("scenario.missing","Scénario absent",scenarioId.value())}};auto validEntity=[&]{switch(key.entity){case PowerSeriesEntity::System:return key.entityId.empty();case PowerSeriesEntity::Source:{auto id=ComponentId{key.entityId};return project.schematic.components().contains(id)&&std::holds_alternative<SourceSpec>(project.schematic.components().at(id).spec);}case PowerSeriesEntity::Component:return project.schematic.components().contains(ComponentId{key.entityId});case PowerSeriesEntity::Container:return project.schematic.containers().contains(ContainerId{key.entityId});case PowerSeriesEntity::Block:return project.blocks.contains(BlockId{key.entityId});case PowerSeriesEntity::Rail:return project.schematic.nets().contains(RailId{key.entityId});case PowerSeriesEntity::Connection:for(const auto&[railId,rail]:project.schematic.nets()){(void)railId;for(const auto& connection:rail.connections){const bool hasA=connection.endpointA||connection.blockEndpointA;const bool hasB=connection.endpointB||connection.blockEndpointB;if(connection.id.value()==key.entityId&&hasA&&hasB)return true;}}return false;}return false;};if(!validEntity()||style.color.red<0||style.color.red>255||style.color.green<0||style.color.green>255||style.color.blue<0||style.color.blue>255)return OperationResult{false,{error("chart.entity.invalid","Entité d'analyse invalide",key.entityId)}};project.presentation.scenarioCharts[scenarioId].entities[std::move(key)]=style;return OperationResult{};});}
-OperationResult ProjectService::setPowerMetricVisible(const ScenarioId& scenarioId,PowerSeriesMetric metric,bool visible){return mutate([&](Project& project){if(!project.scenarios.contains(scenarioId))return OperationResult{false,{error("scenario.missing","Scénario absent",scenarioId.value())}};auto& layout=project.presentation.scenarioCharts[scenarioId];switch(metric){case PowerSeriesMetric::Input:layout.showInput=visible;break;case PowerSeriesMetric::Output:layout.showOutput=visible;break;case PowerSeriesMetric::Loss:layout.showLoss=visible;break;case PowerSeriesMetric::Power:return OperationResult{false,{error("chart.metric.invalid","Mesure globale invalide")}};}return OperationResult{};});}
+OperationResult ProjectService::setPowerEntityStyle(const ScenarioId& scenarioId, PowerEntityKey key,
+                                                    PowerEntityStyle style) {
+    return mutate([&](Project& project) {
+        if (!project.scenarios.contains(scenarioId))
+            return OperationResult{false, {error("scenario.missing", "Scénario absent", scenarioId.value())}};
+        const auto validEntity = [&] {
+            const auto& schematic = project.schematic;
+            switch (key.entity) {
+            case PowerSeriesEntity::System: return key.entityId.empty();
+            case PowerSeriesEntity::Source: {
+                const auto source = schematic.components().find(ComponentId{key.entityId});
+                return source != schematic.components().end() && std::holds_alternative<SourceSpec>(source->second.spec);
+            }
+            case PowerSeriesEntity::Component: return schematic.components().contains(ComponentId{key.entityId});
+            case PowerSeriesEntity::Container: return schematic.containers().contains(ContainerId{key.entityId});
+            case PowerSeriesEntity::Block: return project.blocks.contains(BlockId{key.entityId});
+            case PowerSeriesEntity::Rail: return schematic.nets().contains(RailId{key.entityId});
+            case PowerSeriesEntity::Port: return schematic.ports().contains(PortId{key.entityId});
+            case PowerSeriesEntity::BlockPort: return hasBlockPort(project, BlockPortId{key.entityId});
+            case PowerSeriesEntity::Connection:
+                for (const auto& [id, rail] : schematic.nets())
+                    for (const auto& edge : rail.connections)
+                        if (edge.id.value() == key.entityId &&
+                            (edge.endpointA || edge.blockEndpointA) && (edge.endpointB || edge.blockEndpointB))
+                            return true;
+                return false;
+            }
+            return false;
+        };
+        const auto [red, green, blue] = style.color;
+        if (!validEntity() || red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255)
+            return OperationResult{false, {error("chart.entity.invalid", "Entité d’analyse invalide", key.entityId)}};
+        project.presentation.scenarioCharts[scenarioId].entities[std::move(key)] = style;
+        return OperationResult{};
+    });
+}
+
+OperationResult ProjectService::setPowerMetricVisible(const ScenarioId& scenarioId, PowerSeriesMetric metric,
+                                                      bool visible) {
+    return mutate([&](Project& project) {
+        if (!project.scenarios.contains(scenarioId))
+            return OperationResult{false, {error("scenario.missing", "Scénario absent", scenarioId.value())}};
+        auto& layout = project.presentation.scenarioCharts[scenarioId];
+        switch (metric) {
+        case PowerSeriesMetric::Input: layout.showInput = visible; break;
+        case PowerSeriesMetric::Output: layout.showOutput = visible; break;
+        case PowerSeriesMetric::Loss: layout.showLoss = visible; break;
+        case PowerSeriesMetric::Power: layout.showPortPower = visible; break;
+        case PowerSeriesMetric::Current: layout.showPortCurrent = visible; break;
+        }
+        return OperationResult{};
+    });
+}
 
 OperationResult ProjectService::createProfile(ProfileId id,std::string name){return mutate([id=std::move(id),name=std::move(name)](Project& project){if(id.empty()||project.profiles.contains(id))return OperationResult{false,{error("profile.id","Identifiant de profil invalide",id.value())}};project.profiles.emplace(id,AnalysisProfile{id,std::move(name)});return validateProfiles(project);});}
 
@@ -1180,6 +1233,8 @@ OperationResult ProjectService::deleteBlock(const BlockId& id, BlockDeletion del
                 case PowerSeriesEntity::Block: return blocks.contains(BlockId{key.entityId});
                 case PowerSeriesEntity::Rail: return !project.schematic.nets().contains(RailId{key.entityId});
                 case PowerSeriesEntity::Connection: return !remainingConnections.contains(ConnectionId{key.entityId});
+                case PowerSeriesEntity::Port: return !project.schematic.ports().contains(PortId{key.entityId});
+                case PowerSeriesEntity::BlockPort: return removedPorts.contains(BlockPortId{key.entityId});
                 case PowerSeriesEntity::System: return false;
                 }
                 return false;
@@ -1377,6 +1432,8 @@ OperationResult ProjectService::deleteBlockPort(const BlockId& blockId, const Bl
         if (ports.size() == previous) return OperationResult{false, {error("block.port.missing", "Port de bloc absent", portId.value())}};
         for(const auto&[railId,rail]:project.schematic.nets())for(const auto&connection:rail.connections){if(connection.blockEndpointA==portId){auto r=project.schematic.setConnectionBlockEndpoint(railId,connection.id,0,std::nullopt);if(!r.accepted)return r;}if(connection.blockEndpointB==portId){auto r=project.schematic.setConnectionBlockEndpoint(railId,connection.id,1,std::nullopt);if(!r.accepted)return r;}}
         project.presentation.blockPorts.erase(portId);
+        for (auto& [scenario, chart] : project.presentation.scenarioCharts)
+            chart.entities.erase({PowerSeriesEntity::BlockPort, portId.value()});
         return OperationResult{};
     });
 }
@@ -1390,7 +1447,12 @@ OperationResult ProjectService::synchronizeBlockPorts(const BlockId& blockId, bo
         if (!result.accepted) return result;
         for(const auto&[railId,rail]:project.schematic.nets())if(rail.scope==blockId){auto existing=std::ranges::find_if(block.ports,[&](const auto&p){return p.internalRail==railId;});if(existing!=block.ports.end()){boundary[railId]=existing->direction;continue;}bool producer=false,consumer=false;for(const auto&connection:rail.connections)for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint){const auto direction=project.schematic.ports().at(*endpoint).direction;producer|=direction==PortDirection::Output;consumer|=direction==PortDirection::Input;}if(producer!=consumer||consumer)boundary[railId]=producer?PortDirection::Output:PortDirection::Input;}
         if (removeUnused) {
-            for (const auto& port : block.ports) if (!boundary.contains(port.internalRail)) project.presentation.blockPorts.erase(port.id);
+            for (const auto& port : block.ports) {
+                if (boundary.contains(port.internalRail)) continue;
+                project.presentation.blockPorts.erase(port.id);
+                for (auto& [scenario, chart] : project.presentation.scenarioCharts)
+                    chart.entities.erase({PowerSeriesEntity::BlockPort, port.id.value()});
+            }
             std::erase_if(block.ports, [&](const auto& port) { return !boundary.contains(port.internalRail); });
         }
         for (auto& port : block.ports)

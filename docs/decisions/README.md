@@ -33,3 +33,4 @@ Décisions initiales :
 - [0023 — Palette et légende de la vue dissipative](0023-palette-vue-dissipative.md)
 - [0024 — Conteneur projet autonome et archives ODB++](0024-projet-autonome-odb.md)
 - [0025 — Rendu et mesures cuivre par ODBDesign](0025-rendu-mesures-odbdesign.md)
+- [0026 — Analyse hiérarchique par port](0026-analyse-par-port.md)

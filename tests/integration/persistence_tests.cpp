@@ -83,7 +83,7 @@ static Project sample(){
     p.presentation.connections[connectionId].referenceA=Point{175,20};
     p.presentation.rails[n.id].labelPosition=Point{125,12};
     p.presentation.rails[n.id].labelVisible=false;
-    p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::System,""}]={true,{17,34,51}};p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::Connection,connectionId.value()}]={true,{80,90,100}};p.presentation.scenarioCharts[scenarioId].showInput=true;
+    p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::System,""}]={true,{17,34,51}};p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::Connection,connectionId.value()}]={true,{80,90,100}};p.presentation.scenarioCharts[scenarioId].showInput=true;p.presentation.scenarioCharts[scenarioId].showPortCurrent=true;p.presentation.scenarioCharts[scenarioId].entities[{PowerSeriesEntity::Port,so.value()}]={true,{21,22,23}};
     Container container{newId<ContainerTag>(),"Payload box",{}, {load.id}};p.schematic.addContainer(container);p.presentation.containers[container.id]={{0,0},12};
     HierarchicalBlock block{newId<BlockTag>(),"Payload board"};block.components={load.id};block.containers={container.id};BoardAttachment board;board.sourceFileName="payload.zip";board.sourceSha256="abc";board.odbVersion="8.1";board.profile={{0,0},{100,0},{100,50},{0,50}};PhysicalComponent physical;physical.reference="U1";physical.packageName="QFN";physical.included=true;board.components.push_back(physical);BoardLayer layer;layer.name="L1";layer.order=1;layer.type=BoardLayerType::Signal;layer.thicknessMm=0.035;layer.material="Copper";board.layers.push_back(layer);board.associations.push_back({load.id,"U1"});block.board=board;p.blocks[block.id]=block;
     return p;
@@ -150,6 +150,9 @@ void PersistenceTests::roundTrip(){
     QCOMPARE(loaded.presentation.blockPorts.at(blockPortId).position.x,-120.0);
     QCOMPARE(loaded.presentation.blockPorts.at(blockPortId).position.y,44.0);
     QCOMPARE(loaded.snapshots.front().nominal.totalSourcePower.value,12.0);
+    const auto &flows = loaded.snapshots.front().nominal.ports;
+    QVERIFY(!flows.empty());
+    QVERIFY(std::ranges::any_of(flows, [](const auto &entry) { return entry.second.power.value == 12.; }));
     QCOMPARE(loaded.snapshots.front().scenarios.begin()->second.nominalEnergyJ,360.0);
     const auto& repeat=std::get<TimelineRepeatBlock>(loaded.scenarios.begin()->second.timeline.front());QCOMPARE(repeat.repetitions,size_t(3));QCOMPARE(repeat.segments.front().duration.value,10.0);
     QCOMPARE(loaded.profiles.begin()->second.globalLossMax->value,20.0);
@@ -180,7 +183,7 @@ void PersistenceTests::roundTrip(){
     QVERIFY(loaded.schematic.nets().begin()->second.automaticName);
     QCOMPARE(loaded.presentation.rails.begin()->second.labelPosition->x,125.0);
     QVERIFY(!loaded.presentation.rails.begin()->second.labelVisible);
-    const auto& layout=loaded.presentation.scenarioCharts.at(loaded.scenarios.begin()->first);QCOMPARE(layout.entities.size(),size_t(2));QVERIFY(layout.entities.at({PowerSeriesEntity::System,""}).visible);QCOMPARE(layout.entities.at({PowerSeriesEntity::System,""}).color.green,34);QCOMPARE(layout.entities.at({PowerSeriesEntity::Connection,loaded.schematic.nets().begin()->second.connections.front().id.value()}).color.blue,100);QVERIFY(layout.showInput);QVERIFY(layout.showLoss);
+    const auto& layout=loaded.presentation.scenarioCharts.at(loaded.scenarios.begin()->first);QCOMPARE(layout.entities.size(),size_t(3));QVERIFY(layout.showPortCurrent);QVERIFY(layout.entities.at({PowerSeriesEntity::System,""}).visible);QCOMPARE(layout.entities.at({PowerSeriesEntity::System,""}).color.green,34);QCOMPARE(layout.entities.at({PowerSeriesEntity::Connection,loaded.schematic.nets().begin()->second.connections.front().id.value()}).color.blue,100);QVERIFY(layout.showInput);QVERIFY(layout.showLoss);
     bool foundDcDc=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<DcDcConverterSpec>(&component.spec)){foundDcDc=true;QCOMPARE(spec->curve.size(),size_t(2));QCOMPARE(spec->curve.back().efficiency.value,0.9);}}QVERIFY(foundDcDc);
     bool foundCustom=false;for(const auto&[id,component]:loaded.schematic.components()){Q_UNUSED(id);if(const auto* spec=std::get_if<CustomLawComponentSpec>(&component.spec)){foundCustom=true;QCOMPARE(spec->outputVoltage.value,-5.0);QCOMPARE(spec->expression,std::string("Pout / 0.75 + 0.1"));}}QVERIFY(foundCustom);
 }

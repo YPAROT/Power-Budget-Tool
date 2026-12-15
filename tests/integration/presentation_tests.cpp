@@ -81,7 +81,7 @@ private slots:
   void analysisTreeUsesCompactResizableColorColumn();
   void analysisTreeMirrorsBlocksContainersAndSearches();
   void analysisRevealsComponentInNestedBlock();
-  void analysisTreeDeduplicatesRailsAcrossBlockPorts();
+  void analysisTreeShowsPublishedAndComponentPorts();
   void auxiliaryWindowsAreUniqueAndIndependent();
   void graphicsViewsUseTheExpectedZoomAxes();
   void recentFilesMigrateAndDiscardMissingEntries();
@@ -955,6 +955,26 @@ void PresentationTests::analysisTreeUsesCompactResizableColorColumn() {
   QCOMPARE(tree->header()->sectionResizeMode(0), QHeaderView::Interactive);
   QCOMPARE(tree->header()->sectionResizeMode(1), QHeaderView::Interactive);
 
+  const auto find = [&](const QString &name) {
+    return tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+  };
+  QVERIFY(find("Rails").isEmpty());
+  QVERIFY(find("Connexions").isEmpty());
+  const auto inputs = find("Entrées");
+  const auto outputs = find("Sorties");
+  QCOMPARE(inputs.size(), 1);
+  QCOMPARE(outputs.size(), 1);
+  QCOMPARE(inputs.front()->parent()->text(0), QString("Charge"));
+  QCOMPARE(outputs.front()->parent()->text(0), QString("Source"));
+  QCOMPARE(inputs.front()->childCount(), 1);
+  inputs.front()->child(0)->setCheckState(0, Qt::Checked);
+  auto *current = window.findChild<QCheckBox *>("analysisPortCurrent");
+  QVERIFY(current);
+  current->setChecked(true);
+  const auto &layout = service.project().presentation.scenarioCharts.at(scenario);
+  QVERIFY(layout.entities.at({PowerSeriesEntity::Port, loadInput.value()}).visible);
+  QVERIFY(layout.showPortPower && layout.showPortCurrent);
+
   QTreeWidgetItem *coloredItem = nullptr;
   for (int groupIndex = 0; groupIndex < tree->topLevelItemCount();
        ++groupIndex) {
@@ -977,6 +997,13 @@ void PresentationTests::analysisTreeUsesCompactResizableColorColumn() {
   auto *chart = window.findChild<QGraphicsView *>("powerChartView");
   QVERIFY(chart);
   QTRY_VERIFY_WITH_TIMEOUT(chart->scene()->items().size() > 2, 5000);
+  const auto hasUnit = [&](const QString &unit) {
+    return std::ranges::any_of(chart->scene()->items(), [&](auto *item) {
+      return item->toolTip().contains(unit);
+    });
+  };
+  QTRY_VERIFY(hasUnit("Valeur : 0.25 A"));
+  QVERIFY(hasUnit("Valeur : 3 W"));
 }
 
 void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
@@ -1325,7 +1352,7 @@ void PresentationTests::analysisRevealsComponentInNestedBlock() {
               view->scene()->selectedItems().front()->data(0).toString() != QString::fromStdString(source.id.value()));
 }
 
-void PresentationTests::analysisTreeDeduplicatesRailsAcrossBlockPorts() {
+void PresentationTests::analysisTreeShowsPublishedAndComponentPorts() {
   ProjectService service;
   auto source = makeSource("Source", {12});
   auto load = makeLoad("Charge", {2});
@@ -1346,16 +1373,21 @@ void PresentationTests::analysisTreeDeduplicatesRailsAcrossBlockPorts() {
   window.refresh(scenario);
   auto *tree = window.findChild<QTreeWidget *>("analysisEntityTree");
   QVERIFY(tree);
-  QTreeWidgetItem *rails = nullptr;
-  std::function<void(QTreeWidgetItem *)> locate = [&](QTreeWidgetItem *item) {
-    if (item->text(0) == "Rails") rails = item;
-    for (int index = 0; index < item->childCount(); ++index)
-      locate(item->child(index));
+  const auto find = [&](const QString &name) {
+    return tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
   };
-  locate(tree->invisibleRootItem());
-  QVERIFY(rails);
-  QCOMPARE(rails->childCount(), 1);
-  QCOMPARE(rails->child(0)->text(0), QString("12V"));
+  QVERIFY(find("Rails").isEmpty());
+  const auto inputs = find("Entrées");
+  QCOMPARE(inputs.size(), 2);
+  for (auto *group : inputs) {
+    QCOMPARE(group->childCount(), 1);
+    const auto *port = group->child(0);
+    QVERIFY(port->toolTip(0).contains("Rail : 12V"));
+    QVERIFY(port->toolTip(0).contains("Carte /"));
+  }
+  const auto block = find("Carte");
+  QCOMPARE(block.size(), 1);
+  QVERIFY(std::ranges::any_of(inputs, [&](auto *group) { return group->parent() == block.front(); }));
 }
 
 void PresentationTests::auxiliaryWindowsAreUniqueAndIndependent() {

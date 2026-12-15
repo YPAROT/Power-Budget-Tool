@@ -74,6 +74,8 @@ private:
   QCheckBox *inputMeasure_{};
   QCheckBox *outputMeasure_{};
   QCheckBox *lossMeasure_{};
+  QCheckBox *portPowerMeasure_{};
+  QCheckBox *portCurrentMeasure_{};
   QGraphicsScene *chartScene_{};
   NavigableGraphicsView *chartView_{};
   QSplitter *splitter_{};
@@ -82,8 +84,7 @@ private:
   QLineEdit *entitySearch_{};
   QCheckBox *showComponents_{};
   QCheckBox *showContainers_{};
-  QCheckBox *showRails_{};
-  QCheckBox *showConnections_{};
+  QCheckBox *showPorts_{};
   QLabel *violations_{};
   std::vector<std::string> issueTargets_;
   bool canRevealInSchematic_{};

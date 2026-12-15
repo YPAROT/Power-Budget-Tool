@@ -41,6 +41,8 @@ Une sortie alimente deux charges actives de 3 W et 7 W.
 
 Si la sortie appartient à un convertisseur de rendement 80 %, sa puissance d'entrée vaut respectivement 12,5 W puis 3,75 W.
 
+Sous 12 V, si les charges de 3 W et 7 W sont dans deux blocs alimentés par le même rail, les ports d’entrée des blocs indiquent respectivement 3 W et 0,25 A, puis 7 W et environ 0,583 A. La sortie du producteur indique 10 W et environ 0,833 A. Si le producteur est dans un troisième bloc et alimente aussi une charge locale de 2 W, sa propre sortie passe à 12 W et 1 A. Le port de sortie de son bloc reste à 10 W et environ 0,833 A.
+
 ## Courbe de rendement
 
 Un convertisseur possède les points `(0 W, 50 %)`, `(10 W, 80 %)` et `(20 W, 90 %)`. Une charge aval demande 5 W.

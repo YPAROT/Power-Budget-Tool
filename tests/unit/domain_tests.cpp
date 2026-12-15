@@ -165,6 +165,48 @@ void DomainTests::sharedSupplyKeepsBlockInputsSeparate() {
     QCOMPARE(result.totalSourcePower.value, 10.);
     QCOMPARE(result.blocks.at(consumers.at(0)).input.value, 3.);
     QCOMPARE(result.blocks.at(consumers.at(1)).input.value, 7.);
+    QCOMPARE(result.ports.at(*source.output).power.value, 10.);
+    QCOMPARE(result.ports.at(*source.output).current.value, 10. / 12.);
+    for (const auto blockId : consumers) {
+        const auto& block = project.blocks.at(blockId);
+        const auto& load = project.schematic.components().at(block.components.front());
+        const auto power = result.blocks.at(blockId).input.value;
+        QCOMPARE(result.ports.at(*load.input).power.value, power);
+        QCOMPARE(result.blockPorts.at(block.ports.front().id).power.value, power);
+        QCOMPARE(result.blockPorts.at(block.ports.front().id).current.value, power / 12.);
+    }
+
+    // Reverse the topology: the producer is now inside a block, with two
+    // external branches and one local load that stays on the internal rail.
+    HierarchicalBlock supply{newId<BlockTag>(), "Alimentation"};
+    auto local = makeNet("Production");
+    local.scope = supply.id;
+    supply.components.push_back(source.id);
+    const BlockPort output{newId<BlockPortTag>(), "VOUT", PortDirection::Output, local.id};
+    supply.ports.push_back(output);
+    project.blocks.emplace(supply.id, supply);
+    QVERIFY(project.schematic.addNet(local).accepted);
+    const auto localLoad = makeLoad("Charge locale", {2});
+    QVERIFY(project.schematic.addComponent(localLoad).accepted);
+    project.blocks.at(supply.id).components.push_back(localLoad.id);
+    const auto previousFeeds = project.schematic.nets().at(shared.id).connections;
+    for (const auto& feed : previousFeeds)
+        QVERIFY(project.schematic.removeConnection(shared.id, feed.id).accepted);
+    Connection producer{newId<ConnectionTag>()};
+    producer.endpointA = source.output;
+    producer.blockEndpointB = output.id;
+    QVERIFY(project.schematic.addConnection(local.id, producer).accepted);
+    QVERIFY(project.schematic.addConnection(local.id,
+        {newId<ConnectionTag>(), source.output, localLoad.input}).accepted);
+    for (auto feed : previousFeeds) {
+        feed.endpointA.reset();
+        feed.blockEndpointA = output.id;
+        QVERIFY(project.schematic.addConnection(shared.id, feed).accepted);
+    }
+    const auto exported = Calculator{}.calculate(project);
+    QCOMPARE(exported.ports.at(*source.output).power.value, 12.);
+    QCOMPARE(exported.blockPorts.at(output.id).power.value, 10.);
+    QCOMPARE(exported.blockPorts.at(output.id).current.value, 10. / 12.);
 }
 static void join(Project& p,const NetId& rail,const PortId& a,const PortId& b){QVERIFY(p.schematic.addConnection(rail,{newId<ConnectionTag>(),a,b}).accepted);}
 static Project chain(Component converter,VoltageV sourceVoltage,PowerW loadPower){Project p;p.name="test";auto source=makeSource("source",sourceVoltage);auto load=makeLoad("load",loadPower);auto n1=makeNet("input"),n2=makeNet("output");auto so=*source.output,ci=*converter.input,co=*converter.output,li=*load.input;p.schematic.addComponent(source);p.schematic.addComponent(converter);p.schematic.addComponent(load);p.schematic.addNet(n1);p.schematic.addNet(n2);join(p,n1.id,so,ci);join(p,n2.id,li,co);return p;}
@@ -193,6 +235,6 @@ void DomainTests::reportsPowerPerConnectionAndReadableLabels(){Project p;auto so
 void DomainTests::reportsDanglingAndUnpoweredConnections(){Project p;auto source=makeSource("S",{5}),load=makeLoad("L",{2});auto rail=makeNet("");auto complete=newId<ConnectionTag>(),dangling=newId<ConnectionTag>();auto sourceId=source.id,loadId=load.id;p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(rail);p.schematic.addConnection(rail.id,{complete,source.output,load.input});p.schematic.addConnection(rail.id,{dangling,source.output,std::nullopt});OperatingMode mode{newId<ModeTag>(),"Off",{{sourceId,false},{loadId,true}}};p.modes[mode.id]=mode;const auto result=Calculator{}.calculate(p,mode.id);QCOMPARE(result.status,AnalysisStatus::Incomplete);QCOMPARE(result.connections.at(complete).state,EntityState::Unpowered);QCOMPARE(result.connections.at(complete).power.value,0.0);QCOMPARE(result.connections.at(dangling).state,EntityState::Error);QCOMPARE(result.connections.at(dangling).power.value,0.0);QVERIFY(std::ranges::any_of(result.diagnostics,[&](const auto& diagnostic){return diagnostic.entityId==dangling.value();}));}
 void DomainTests::repeatBlockExpandsDeterministically(){Project p;auto source=makeSource("S",{5}),load=makeLoad("L",{2});auto rail=makeNet("");p.schematic.addComponent(source);p.schematic.addComponent(load);p.schematic.addNet(rail);join(p,rail.id,*source.output,*load.input);OperatingMode mode{newId<ModeTag>(),"On",{{source.id,true},{load.id,true}}};p.modes[mode.id]=mode;OperationalScenario scenario{newId<ScenarioTag>(),"Repeated",1};scenario.timeline.push_back(TimelineRepeatBlock{{{mode.id,{2}},{mode.id,{3}}},4});p.scenarios[scenario.id]=scenario;QVERIFY(validateScenarios(p).accepted);const auto expanded=expandedTimeline(scenario);QCOMPARE(expanded.size(),size_t(8));const auto result=Calculator{}.calculateScenarios(p).front();QCOMPARE(result.segments.size(),size_t(8));QCOMPARE(result.nominalEnergyJ,40.0);auto& repeat=std::get<TimelineRepeatBlock>(p.scenarios.at(scenario.id).timeline.front());repeat.repetitions=0;QVERIFY(!validateScenarios(p).accepted);repeat.repetitions=maxTimelineOccurrences+1;QVERIFY(!validateScenarios(p).accepted);}
 void DomainTests::customLawIsSafeAndDeterministic(){auto custom=makeCustomLawComponent("Custom",{5},"Pout / 0.8 + 0.5");auto id=custom.id;auto project=chain(custom,{12},{8});const auto result=Calculator{}.calculate(project);QCOMPARE(result.status,AnalysisStatus::Valid);QCOMPARE(result.components.at(id).input.value,10.5);QCOMPARE(result.components.at(id).loss.value,2.5);Project invalid;QVERIFY(!invalid.schematic.addComponent(makeCustomLawComponent("Bad",{5},"Pout + unknown")).accepted);QVERIFY(!invalid.schematic.addComponent(makeCustomLawComponent("Overflow",{5},"1e999")).accepted);auto runtime=makeCustomLawComponent("Runtime",{5},"Pout - 1");auto runtimeProject=chain(runtime,{12},{8});QCOMPARE(Calculator{}.calculate(runtimeProject).status,AnalysisStatus::Incomplete);auto division=makeCustomLawComponent("Division",{5},"1 / (Pout - Pout)");auto divisionProject=chain(division,{12},{8});QCOMPARE(Calculator{}.calculate(divisionProject).status,AnalysisStatus::Incomplete);}
-void DomainTests::hierarchicalPortsPropagateAcrossSeveralLevels(){Project p;auto source=makeSource("Source",{12}),load=makeLoad("Load",{5});QVERIFY(p.schematic.addComponent(source).accepted);QVERIFY(p.schematic.addComponent(load).accepted);HierarchicalBlock outer{newId<BlockTag>(),"Outer"},inner{newId<BlockTag>(),"Inner",outer.id};inner.components={load.id};auto root=makeNet("12V"),outerRail=makeNet("local-outer"),innerRail=makeNet("local-inner");outerRail.scope=outer.id;innerRail.scope=inner.id;QVERIFY(p.schematic.addNet(root).accepted);QVERIFY(p.schematic.addNet(outerRail).accepted);QVERIFY(p.schematic.addNet(innerRail).accepted);BlockPort outerPort{newId<BlockPortTag>(),"VIN",PortDirection::Input,outerRail.id},innerPort{newId<BlockPortTag>(),"VIN",PortDirection::Input,innerRail.id};outer.ports.push_back(outerPort);inner.ports.push_back(innerPort);p.blocks[outer.id]=outer;p.blocks[inner.id]=inner;Connection first{newId<ConnectionTag>()};first.endpointA=source.output;first.blockEndpointB=outerPort.id;QVERIFY(p.schematic.addConnection(root.id,first).accepted);Connection second{newId<ConnectionTag>()};second.blockEndpointA=outerPort.id;second.blockEndpointB=innerPort.id;QVERIFY(p.schematic.addConnection(outerRail.id,second).accepted);Connection third{newId<ConnectionTag>()};third.blockEndpointA=innerPort.id;third.endpointB=load.input;QVERIFY(p.schematic.addConnection(innerRail.id,third).accepted);Container box{newId<ContainerTag>(),"FPGA",{}, {load.id}};QVERIFY(p.schematic.addContainer(box).accepted);const auto result=Calculator{}.calculate(p);QCOMPARE(result.status,AnalysisStatus::Valid);QCOMPARE(result.components.at(load.id).state,EntityState::Powered);QCOMPARE(result.rails.at(innerRail.id).voltage->value,12.0);QCOMPARE(result.rails.at(innerRail.id).power.value,5.0);QCOMPARE(result.blocks.at(outer.id).input.value,5.0);QCOMPARE(result.blocks.at(inner.id).input.value,5.0);QCOMPARE(result.containers.at(box.id).input.value,5.0);QCOMPARE(result.containers.at(box.id).output.value,0.0);QCOMPARE(result.containers.at(box.id).loss.value,5.0);QCOMPARE(resolvedRailIdentity(p,innerRail.id),std::optional<std::string>{"12V"});}
+void DomainTests::hierarchicalPortsPropagateAcrossSeveralLevels(){Project p;auto source=makeSource("Source",{12}),load=makeLoad("Load",{5});QVERIFY(p.schematic.addComponent(source).accepted);QVERIFY(p.schematic.addComponent(load).accepted);HierarchicalBlock outer{newId<BlockTag>(),"Outer"},inner{newId<BlockTag>(),"Inner",outer.id};inner.components={load.id};auto root=makeNet("12V"),outerRail=makeNet("local-outer"),innerRail=makeNet("local-inner");outerRail.scope=outer.id;innerRail.scope=inner.id;QVERIFY(p.schematic.addNet(root).accepted);QVERIFY(p.schematic.addNet(outerRail).accepted);QVERIFY(p.schematic.addNet(innerRail).accepted);BlockPort outerPort{newId<BlockPortTag>(),"VIN",PortDirection::Input,outerRail.id},innerPort{newId<BlockPortTag>(),"VIN",PortDirection::Input,innerRail.id};outer.ports.push_back(outerPort);inner.ports.push_back(innerPort);p.blocks[outer.id]=outer;p.blocks[inner.id]=inner;Connection first{newId<ConnectionTag>()};first.endpointA=source.output;first.blockEndpointB=outerPort.id;QVERIFY(p.schematic.addConnection(root.id,first).accepted);Connection second{newId<ConnectionTag>()};second.blockEndpointA=outerPort.id;second.blockEndpointB=innerPort.id;QVERIFY(p.schematic.addConnection(outerRail.id,second).accepted);Connection third{newId<ConnectionTag>()};third.blockEndpointA=innerPort.id;third.endpointB=load.input;QVERIFY(p.schematic.addConnection(innerRail.id,third).accepted);Container box{newId<ContainerTag>(),"FPGA",{}, {load.id}};QVERIFY(p.schematic.addContainer(box).accepted);const auto result=Calculator{}.calculate(p);QCOMPARE(result.status,AnalysisStatus::Valid);QCOMPARE(result.components.at(load.id).state,EntityState::Powered);QCOMPARE(result.rails.at(innerRail.id).voltage->value,12.0);QCOMPARE(result.rails.at(innerRail.id).power.value,5.0);QCOMPARE(result.blocks.at(outer.id).input.value,5.0);QCOMPARE(result.blocks.at(inner.id).input.value,5.0);QCOMPARE(result.blockPorts.at(outerPort.id).power.value,5.0);QCOMPARE(result.blockPorts.at(innerPort.id).current.value,5.0/12.0);QCOMPARE(result.containers.at(box.id).input.value,5.0);QCOMPARE(result.containers.at(box.id).output.value,0.0);QCOMPARE(result.containers.at(box.id).loss.value,5.0);QCOMPARE(resolvedRailIdentity(p,innerRail.id),std::optional<std::string>{"12V"});}
 QTEST_APPLESS_MAIN(DomainTests)
 #include "domain_tests.moc"

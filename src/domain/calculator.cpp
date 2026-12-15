@@ -33,6 +33,63 @@ AnalysisResult Calculator::calculate(const Project&p,std::optional<ModeId>mid,st
  auto railForExternalFace=[&](const HierarchicalBlock&block,const BlockPort&port)->std::optional<RailId>{for(const auto&[railId,rail]:s.nets())if(rail.scope==block.parent&&std::ranges::any_of(rail.connections,[&](const auto&connection){return connection.blockEndpointA==port.id||connection.blockEndpointB==port.id;}))return railId;return{};};
  auto demandBeyondPort=[&](RailId start,BlockPortId boundary){double demand=0;std::set<RailId>visited;std::function<void(RailId)>walk=[&](RailId railId){if(!visited.insert(railId).second||!s.nets().contains(railId))return;const auto&rail=s.nets().at(railId);for(const auto&connection:rail.connections){for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint){const auto&componentPort=s.ports().at(*endpoint);if(componentPort.direction==PortDirection::Input)demand+=o.components.at(componentPort.owner).input.value;}for(auto endpoint:{connection.blockEndpointA,connection.blockEndpointB})if(endpoint&&*endpoint!=boundary){const auto[block,port]=blockPortOwner(*endpoint);if(!block||!port)continue;if(port->internalRail!=railId)walk(port->internalRail);else if(const auto external=railForExternalFace(*block,*port))walk(*external);}}};walk(start);return demand;};
  for(const auto&[railId,rail]:s.nets())for(const auto&connection:rail.connections){auto result=o.connections.find(connection.id);if(result==o.connections.end())continue;bool hasComponentConsumer=false;for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint&&s.ports().at(*endpoint).direction==PortDirection::Input)hasComponentConsumer=true;if(hasComponentConsumer)continue;for(auto endpoint:{connection.blockEndpointA,connection.blockEndpointB})if(endpoint){const auto[block,port]=blockPortOwner(*endpoint);if(!block||!port)continue;const bool externalFace=rail.scope==block->parent;const bool internalFace=rail.scope==std::optional<BlockId>{block->id};const bool consumes=externalFace?port->direction==PortDirection::Input:internalFace&&port->direction==PortDirection::Output;if(!consumes)continue;const auto downstream=externalFace?std::optional<RailId>{port->internalRail}:railForExternalFace(*block,*port);if(!downstream||!o.rails.contains(*downstream))continue;auto&value=result->second;value.power.value=demandBeyondPort(*downstream,port->id);value.state=o.rails.at(*downstream).state;if(!value.voltage)value.voltage=o.rails.at(*downstream).voltage;if(value.voltage&&std::abs(value.voltage->value)>0)value.current.value=value.power.value/std::abs(value.voltage->value);break;}}
+ const auto portFlow = [](PowerW power, std::optional<VoltageV> voltage) {
+   const double magnitude = voltage ? std::abs(voltage->value) : 0.0;
+   return PortFlow{power, {magnitude > 0.0 ? power.value / magnitude : 0.0}};
+ };
+ for (const auto& [id, port] : s.ports()) {
+   const auto& component = o.components.at(port.owner);
+   o.ports[id] = port.direction == PortDirection::Input
+       ? portFlow(component.input, component.inputVoltage)
+       : portFlow(component.output, component.outputVoltage);
+ }
+
+ // Follow the receiving side of each published port, counting each input once.
+ std::map<RailId, std::vector<RailId>> downstream;
+ std::map<BlockPortId, RailId> receivingRail;
+ const auto hasCompleteFace = [&](RailId id, BlockPortId port) {
+   const auto found = s.nets().find(id);
+   return found != s.nets().end() && std::ranges::any_of(found->second.connections, [&](const auto& edge) {
+     return (edge.blockEndpointA == port && (edge.endpointB || edge.blockEndpointB)) ||
+            (edge.blockEndpointB == port && (edge.endpointA || edge.blockEndpointA));
+   });
+ };
+ for (const auto& [id, block] : p.blocks) {
+   for (const auto& port : block.ports) {
+     o.blockPorts.try_emplace(port.id);
+     const auto external = railForExternalFace(block, port);
+     if (port.internalNc || port.externalNc || !external ||
+         !hasCompleteFace(*external, port.id) || !hasCompleteFace(port.internalRail, port.id))
+       continue;
+     const bool input = port.direction == PortDirection::Input;
+     const auto from = input ? *external : port.internalRail;
+     const auto to = input ? port.internalRail : *external;
+     if (from != to) {
+       downstream[from].push_back(to);
+       receivingRail.emplace(port.id, to);
+     }
+   }
+ }
+ for (const auto& [id, start] : receivingRail) {
+   std::set<RailId> visited;
+   std::set<PortId> inputs;
+   const auto walk = [&](auto&& recurse, RailId rail) -> void {
+     if (!visited.insert(rail).second) return;
+     for (const auto& edge : s.nets().at(rail).connections) {
+       if ((!edge.endpointA && !edge.blockEndpointA) || (!edge.endpointB && !edge.blockEndpointB))
+         continue;
+       for (const auto& endpoint : {edge.endpointA, edge.endpointB})
+         if (endpoint && s.ports().at(*endpoint).direction == PortDirection::Input)
+           inputs.insert(*endpoint);
+     }
+     if (const auto next = downstream.find(rail); next != downstream.end())
+       for (const auto target : next->second) recurse(recurse, target);
+   };
+   walk(walk, start);
+   PowerW power;
+   for (const auto input : inputs) power.value += o.ports.at(input).power.value;
+   o.blockPorts.at(id) = portFlow(power, o.rails.at(start).voltage);
+ }
  std::function<std::set<ComponentId>(ContainerId)> members=[&](ContainerId cid){std::set<ComponentId> all;auto it=s.containers().find(cid);if(it==s.containers().end())return all;all.insert(it->second.components.begin(),it->second.components.end());for(auto&[childId,child]:s.containers())if(child.parent==cid){auto nested=members(childId);all.insert(nested.begin(),nested.end());}return all;};
  auto connectedRails=[&](RailId start){std::set<RailId>group;std::function<void(RailId)>collect=[&](RailId current){if(!group.insert(current).second||!s.nets().contains(current))return;for(const auto&connection:s.nets().at(current).connections)for(auto endpoint:{connection.blockEndpointA,connection.blockEndpointB})if(endpoint)for(const auto&[otherId,other]:s.nets())if(otherId!=current&&std::ranges::any_of(other.connections,[&](const auto&candidate){return candidate.blockEndpointA==*endpoint||candidate.blockEndpointB==*endpoint;}))collect(otherId);};collect(start);return group;};
  struct RailConsumers {

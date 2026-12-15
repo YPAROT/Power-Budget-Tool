@@ -54,7 +54,22 @@ QString statusName(AnalysisStatus s) {
          : s == AnalysisStatus::Warning  ? "Warning"
                                          : "Valide";
 }
+bool isPort(PowerSeriesEntity entity) {
+  return entity == PowerSeriesEntity::Port || entity == PowerSeriesEntity::BlockPort;
+}
+QString portGroupName(PortDirection direction) {
+  return direction == PortDirection::Input ? "Entrées" : "Sorties";
+}
+QString portDisplayName(const std::string &name) {
+  if (name == "input") return "Entrée";
+  if (name == "output") return "Sortie";
+  return QString::fromStdString(name);
+}
+QString seriesUnit(PowerSeriesMetric metric) {
+  return metric == PowerSeriesMetric::Current ? "A" : "W";
+}
 QString metricName(PowerSeriesMetric m) {
+  if (m == PowerSeriesMetric::Current) return "Courant";
   return m == PowerSeriesMetric::Input    ? "Pin"
          : m == PowerSeriesMetric::Output ? "Pout"
          : m == PowerSeriesMetric::Loss   ? "Pertes"
@@ -81,6 +96,7 @@ QString limitUnit(LimitMetric m) {
   return m == LimitMetric::SourceCurrent ? "A" : "W";
 }
 Qt::PenStyle metricStyle(PowerSeriesMetric m) {
+  if (m == PowerSeriesMetric::Current) return Qt::DashLine;
   return m == PowerSeriesMetric::Output ? Qt::DashDotLine
          : m == PowerSeriesMetric::Loss ? Qt::DotLine
                                         : Qt::SolidLine;
@@ -117,6 +133,7 @@ QGraphicsTextItem *addFixedText(QGraphicsScene *scene, const QString &text,
   return item;
 }
 QString legendPrefix(PowerSeriesMetric metric) {
+  if (metric == PowerSeriesMetric::Current) return QStringLiteral("— —");
   return metric == PowerSeriesMetric::Output ? QStringLiteral("— · —")
          : metric == PowerSeriesMetric::Loss ? QStringLiteral("·····")
                                               : QStringLiteral("━━━━");
@@ -199,10 +216,8 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   auto *entityFilters = new QHBoxLayout;
   showComponents_ = new QCheckBox("Composants", choicesPanel);
   showContainers_ = new QCheckBox("Blocs / conteneurs", choicesPanel);
-  showRails_ = new QCheckBox("Rails", choicesPanel);
-  showConnections_ = new QCheckBox("Connexions", choicesPanel);
-  for (auto *filter : {showComponents_, showContainers_, showRails_,
-                       showConnections_}) {
+  showPorts_ = new QCheckBox("Ports", choicesPanel);
+  for (auto *filter : {showComponents_, showContainers_, showPorts_}) {
     filter->setChecked(true);
     entityFilters->addWidget(filter);
   }
@@ -219,7 +234,7 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   entityTree_->setIconSize({14, 14});
   entityTree_->setMinimumWidth(310);
   choices->addWidget(entityTree_, 1);
-  auto *measures = new QGroupBox("Mesures des composants et conteneurs", this);
+  auto *measures = new QGroupBox("Mesures des blocs, conteneurs et composants", this);
   auto *measureLayout = new QHBoxLayout(measures);
   inputMeasure_ = new QCheckBox("Pin", measures);
   outputMeasure_ = new QCheckBox("Pout", measures);
@@ -228,6 +243,15 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
   measureLayout->addWidget(outputMeasure_);
   measureLayout->addWidget(lossMeasure_);
   choices->addWidget(measures);
+  auto *portMeasures = new QGroupBox("Mesures des ports", this);
+  auto *portLayout = new QHBoxLayout(portMeasures);
+  portPowerMeasure_ = new QCheckBox("Puissance (W)", portMeasures);
+  portCurrentMeasure_ = new QCheckBox("Courant (A)", portMeasures);
+  portPowerMeasure_->setObjectName("analysisPortPower");
+  portCurrentMeasure_->setObjectName("analysisPortCurrent");
+  portLayout->addWidget(portPowerMeasure_);
+  portLayout->addWidget(portCurrentMeasure_);
+  choices->addWidget(portMeasures);
   auto *chartPanel = new QWidget(splitter_);
   auto *chartLayout = new QHBoxLayout(chartPanel);
   chartLayout->setContentsMargins(0, 0, 0, 0);
@@ -334,8 +358,7 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
           });
   connect(entitySearch_, &QLineEdit::textChanged, this,
           [this] { applyEntityFilters(); });
-  for (auto *filter : {showComponents_, showContainers_, showRails_,
-                       showConnections_})
+  for (auto *filter : {showComponents_, showContainers_, showPorts_})
     connect(filter, &QCheckBox::toggled, this,
             [this] { applyEntityFilters(); });
   connect(expandButton, &QPushButton::clicked, entityTree_,
@@ -351,6 +374,8 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
     const auto item = itemKeys_.find(entityTree_->currentItem());
     if (item == itemKeys_.end()) return std::nullopt;
     const auto& key = item->second;
+    if (key.entity == PowerSeriesEntity::Port)
+      return service_.project().schematic.ports().at(PortId{key.entityId}).owner;
     if (key.entity != PowerSeriesEntity::Component && key.entity != PowerSeriesEntity::Source)
       return std::nullopt;
     return ComponentId{key.entityId};
@@ -369,6 +394,10 @@ PowerAnalysisWindow::PowerAnalysisWindow(application::ProjectService &service,
           [this](bool v) { changeMeasure(PowerSeriesMetric::Output, v); });
   connect(lossMeasure_, &QCheckBox::toggled, this,
           [this](bool v) { changeMeasure(PowerSeriesMetric::Loss, v); });
+  connect(portPowerMeasure_, &QCheckBox::toggled, this,
+          [this](bool v) { changeMeasure(PowerSeriesMetric::Power, v); });
+  connect(portCurrentMeasure_, &QCheckBox::toggled, this,
+          [this](bool v) { changeMeasure(PowerSeriesMetric::Current, v); });
   connect(createSnapshotButton, &QPushButton::clicked, this,
           [this] { createSnapshot(); });
   connect(deleteSnapshotButton, &QPushButton::clicked, this,
@@ -488,6 +517,23 @@ void PowerAnalysisWindow::rebuildEntities() {
   add(project, {PowerSeriesEntity::System, ""}, "Puissance totale", "system");
 
   const auto &schematic = service_.project().schematic;
+  std::map<PortId, RailId> railByPort;
+  for (const auto &[id, rail] : schematic.nets())
+    for (const auto &connection : rail.connections)
+      for (const auto &port : {connection.endpointA, connection.endpointB})
+        if (port) railByPort.emplace(*port, id);
+
+  std::map<std::pair<QTreeWidgetItem *, PortDirection>, QTreeWidgetItem *> portGroups;
+  const auto addPort = [&](QTreeWidgetItem *owner, PowerEntityKey key,
+                           const std::string &name, PortDirection direction,
+                           std::optional<RailId> rail) {
+    auto &parent = portGroups[{owner, direction}];
+    if (!parent) parent = group(owner, portGroupName(direction), "ports");
+    auto *item = add(parent, std::move(key), portDisplayName(name), "port");
+    if (rail)
+      if (const auto label = resolvedRailIdentity(service_.project(), *rail))
+        item->setToolTip(0, item->toolTip(0) + "\nRail : " + QString::fromStdString(*label));
+  };
   std::map<BlockId, QTreeWidgetItem *> blockItems;
   std::function<QTreeWidgetItem *(BlockId)> addBlock =
       [&](BlockId id) -> QTreeWidgetItem * {
@@ -495,6 +541,9 @@ void PowerAnalysisWindow::rebuildEntities() {
     const auto&block=service_.project().blocks.at(id);
     auto*parent=block.parent?addBlock(*block.parent):project;
     auto*item=add(parent,{PowerSeriesEntity::Block,id.value()},QString::fromStdString(block.name),"block");
+    for (const auto &port : block.ports)
+      addPort(item, {PowerSeriesEntity::BlockPort, port.id.value()}, port.name,
+              port.direction, port.internalRail);
     item->setExpanded(false);blockItems[id]=item;return item;
   };
   for(const auto&[id,block]:service_.project().blocks){(void)block;addBlock(id);}
@@ -538,43 +587,17 @@ void PowerAnalysisWindow::rebuildEntities() {
     const auto type = std::holds_alternative<SourceSpec>(component.spec)
                           ? PowerSeriesEntity::Source
                           : PowerSeriesEntity::Component;
-    add(parent, {type, id.value()}, QString::fromStdString(component.name),
-        "component");
+    auto *item = add(parent, {type, id.value()}, QString::fromStdString(component.name),
+                     "component");
+    for (const auto &id : {component.input, component.output}) {
+      if (!id) continue;
+      const auto &port = schematic.ports().at(*id);
+      const auto rail = railByPort.find(*id);
+      addPort(item, {PowerSeriesEntity::Port, id->value()}, port.name, port.direction,
+              rail == railByPort.end() ? std::nullopt : std::optional{rail->second});
+    }
   }
-  auto *rails = group(project, "Rails", "rails");
-  std::set<RailId> processedRails;
-  for (const auto &[id, rail] : service_.project().schematic.nets()) {
-    if (processedRails.contains(id)) continue;
-    const auto electricalGroup = connectedRailGroup(service_.project(), id);
-    processedRails.insert(electricalGroup.begin(), electricalGroup.end());
-    const auto canonical = std::min_element(
-        electricalGroup.begin(), electricalGroup.end(), [&](RailId left, RailId right) {
-          const auto &leftRail = service_.project().schematic.nets().at(left);
-          const auto &rightRail = service_.project().schematic.nets().at(right);
-          if (leftRail.scope.has_value() != rightRail.scope.has_value())
-            return !leftRail.scope.has_value();
-          return left.value() < right.value();
-        });
-    const auto representative = canonical == electricalGroup.end() ? id : *canonical;
-    const auto &representativeRail = service_.project().schematic.nets().at(representative);
-    add(rails, {PowerSeriesEntity::Rail, representative.value()},
-        QString::fromStdString(resolvedRailIdentity(service_.project(), representative)
-                                    .value_or(representativeRail.name)),
-        "rail");
-    (void)rail;
-  }
-  auto *connections = group(project, "Connexions", "connections");
-  for (const auto &[railId, rail] : service_.project().schematic.nets()) {
-    (void)railId;
-    for (const auto &connection : rail.connections)
-      if ((connection.endpointA||connection.blockEndpointA) && (connection.endpointB||connection.blockEndpointB))
-        add(connections, {PowerSeriesEntity::Connection, connection.id.value()},
-            QString::fromStdString(
-                connectionDisplayName(service_.project(), connection.id)),
-            "connection");
-  }
-  rails->setExpanded(false);
-  connections->setExpanded(false);
+
   for(const auto&[scope,item]:uncontained){(void)scope;item->setExpanded(false);}
   applyEntityFilters();
   rebuilding_ = false;
@@ -594,10 +617,8 @@ void PowerAnalysisWindow::applyEntityFilters() {
       typeVisible = showComponents_->isChecked();
     else if (kind == "container" || kind == "block")
       typeVisible = showContainers_->isChecked();
-    else if (kind == "rail" || kind == "rails")
-      typeVisible = showRails_->isChecked();
-    else if (kind == "connection" || kind == "connections")
-      typeVisible = showConnections_->isChecked();
+    else if (kind == "port" || kind == "ports")
+      typeVisible = showPorts_->isChecked();
     const bool matches = query.isEmpty() ||
                          item->text(0).contains(query, Qt::CaseInsensitive) ||
                          item->toolTip(0).contains(query, Qt::CaseInsensitive);
@@ -624,7 +645,7 @@ void PowerAnalysisWindow::revealCurrentEntity() {
 }
 void PowerAnalysisWindow::rebuildMeasures() {
   rebuilding_ = true;
-  const QSignalBlocker a(inputMeasure_), b(outputMeasure_), c(lossMeasure_);
+  const QSignalBlocker a(inputMeasure_), b(outputMeasure_), c(lossMeasure_), d(portPowerMeasure_), e(portCurrentMeasure_);
   ScenarioChartLayout layout;
   if (scenario_) {
     const auto found =
@@ -635,10 +656,14 @@ void PowerAnalysisWindow::rebuildMeasures() {
   inputMeasure_->setChecked(layout.showInput);
   outputMeasure_->setChecked(layout.showOutput);
   lossMeasure_->setChecked(layout.showLoss);
+  portPowerMeasure_->setChecked(layout.showPortPower);
+  portCurrentMeasure_->setChecked(layout.showPortCurrent);
   const bool enabled = scenario_.has_value();
   inputMeasure_->setEnabled(enabled);
   outputMeasure_->setEnabled(enabled);
   lossMeasure_->setEnabled(enabled);
+  portPowerMeasure_->setEnabled(enabled);
+  portCurrentMeasure_->setEnabled(enabled);
   rebuilding_ = false;
 }
 void PowerAnalysisWindow::changeEntity(QTreeWidgetItem *item, int column) {
@@ -658,6 +683,7 @@ void PowerAnalysisWindow::changeEntity(QTreeWidgetItem *item, int column) {
 
 void PowerAnalysisWindow::scheduleCalculation() {
   ++calculationGeneration_;
+  scenarioResults_.clear();
   calculationTimer_->start();
   chartScene_->clear();
   chartScene_->addText("Calcul…");
@@ -700,7 +726,12 @@ std::vector<PowerSeriesKey> PowerAnalysisWindow::visibleSeries() const {
   std::vector<PowerSeriesKey> result;
   for (const auto &[item, entity] : itemKeys_)
     if (item->checkState(0) == Qt::Checked) {
-      if (entity.entity == PowerSeriesEntity::Component ||
+      if (isPort(entity.entity)) {
+        if (portPowerMeasure_->isChecked())
+          result.push_back({entity.entity, entity.entityId, PowerSeriesMetric::Power});
+        if (portCurrentMeasure_->isChecked())
+          result.push_back({entity.entity, entity.entityId, PowerSeriesMetric::Current});
+      } else if (entity.entity == PowerSeriesEntity::Component ||
           entity.entity == PowerSeriesEntity::Container ||
           entity.entity == PowerSeriesEntity::Block) {
         if (inputMeasure_->isChecked())
@@ -740,25 +771,27 @@ QString PowerAnalysisWindow::seriesName(const PowerSeriesKey &key) const {
     const auto found=service_.project().blocks.find(BlockId{key.entityId});
     return found==service_.project().blocks.end()?"Bloc absent":QString("%1 — %2").arg(entityPath({key.entity,key.entityId}),metricName(key.metric));
   }
-  if (key.entity == PowerSeriesEntity::Connection)
-    return QString::fromStdString(connectionDisplayName(
-               service_.project(), ConnectionId{key.entityId})) +
-           " — Puissance";
-  const auto found =
-      service_.project().schematic.nets().find(RailId{key.entityId});
-  return found == service_.project().schematic.nets().end()
-             ? "Rail absent"
-             : QString("%1 — Puissance")
-                   .arg(QString::fromStdString(resolvedRailIdentity(service_.project(),found->first).value_or(found->second.name)));
+  return QString("%1 — %2").arg(entityPath({key.entity, key.entityId}), metricName(key.metric));
 }
+
 QString PowerAnalysisWindow::entityPath(const PowerEntityKey&key)const{
   const auto projectName=service_.project().name.empty()?QStringLiteral("Projet"):QString::fromStdString(service_.project().name);
   auto blockPath=[&](BlockId id){QStringList parts;std::optional<BlockId>current=id;while(current&&service_.project().blocks.contains(*current)){const auto&block=service_.project().blocks.at(*current);parts.prepend(QString::fromStdString(block.name));current=block.parent;}parts.prepend(projectName);return parts;};
   if(key.entity==PowerSeriesEntity::Block)return blockPath(BlockId{key.entityId}).join(" / ");
   if(key.entity==PowerSeriesEntity::Container){const auto id=ContainerId{key.entityId};QStringList parts;std::optional<ContainerId>current=id;while(current&&service_.project().schematic.containers().contains(*current)){const auto&container=service_.project().schematic.containers().at(*current);parts.prepend(QString::fromStdString(container.name));current=container.parent;}for(const auto&[blockId,block]:service_.project().blocks)if(std::ranges::find(block.containers,id)!=block.containers.end()){auto prefix=blockPath(blockId);for(const auto&part:parts)prefix<<part;return prefix.join(" / ");}parts.prepend(projectName);return parts.join(" / ");}
   if(key.entity==PowerSeriesEntity::Component||key.entity==PowerSeriesEntity::Source){const auto id=ComponentId{key.entityId};const auto found=service_.project().schematic.components().find(id);if(found==service_.project().schematic.components().end())return QStringLiteral("Composant absent");for(const auto&[containerId,container]:service_.project().schematic.containers())if(std::ranges::find(container.components,id)!=container.components.end())return entityPath({PowerSeriesEntity::Container,containerId.value()})+" / "+QString::fromStdString(found->second.name);for(const auto&[blockId,block]:service_.project().blocks)if(std::ranges::find(block.components,id)!=block.components.end())return blockPath(blockId).join(" / ")+" / "+QString::fromStdString(found->second.name);return projectName+" / "+QString::fromStdString(found->second.name);}
-  if(key.entity==PowerSeriesEntity::Rail){const auto found=service_.project().schematic.nets().find(RailId{key.entityId});return projectName+" / Rails / "+(found==service_.project().schematic.nets().end()?QStringLiteral("Rail absent"):QString::fromStdString(resolvedRailIdentity(service_.project(),found->first).value_or(found->second.name)));}
-  if(key.entity==PowerSeriesEntity::Connection)return projectName+" / Connexions / "+QString::fromStdString(connectionDisplayName(service_.project(),ConnectionId{key.entityId}));
+  const auto portPath = [](const QString &owner, const auto &port) {
+    return owner + " / " + portGroupName(port.direction) + " / " + portDisplayName(port.name);
+  };
+  if (key.entity == PowerSeriesEntity::Port) {
+    const auto &port = service_.project().schematic.ports().at(PortId{key.entityId});
+    return portPath(entityPath({PowerSeriesEntity::Component, port.owner.value()}), port);
+  }
+  if (key.entity == PowerSeriesEntity::BlockPort)
+    for (const auto &[id, block] : service_.project().blocks)
+      for (const auto &port : block.ports)
+        if (port.id.value() == key.entityId) return portPath(blockPath(id).join(" / "), port);
+
   return projectName;
 }
 double PowerAnalysisWindow::seriesValue(const PowerSeriesKey &key,
@@ -780,9 +813,10 @@ double PowerAnalysisWindow::seriesValue(const PowerSeriesKey &key,
                                                      : v.loss.value;
   }
   if(key.entity==PowerSeriesEntity::Block){const auto&v=analysis.blocks.at(BlockId{key.entityId});return key.metric==PowerSeriesMetric::Input?v.input.value:key.metric==PowerSeriesMetric::Output?v.output.value:v.loss.value;}
-  if (key.entity == PowerSeriesEntity::Connection)
-    return analysis.connections.at(ConnectionId{key.entityId}).power.value;
-  return analysis.rails.at(RailId{key.entityId}).power.value;
+  const auto &flow = key.entity == PowerSeriesEntity::Port
+                        ? analysis.ports.at(PortId{key.entityId})
+                        : analysis.blockPorts.at(BlockPortId{key.entityId});
+  return key.metric == PowerSeriesMetric::Current ? flow.current.value : flow.power.value;
 }
 std::optional<double>
 PowerAnalysisWindow::seriesLimit(const PowerSeriesKey &key) const {
@@ -796,6 +830,16 @@ PowerAnalysisWindow::seriesLimit(const PowerSeriesKey &key) const {
     const auto f = p.sourcePowerMax.find(ComponentId{key.entityId});
     if (f != p.sourcePowerMax.end())
       return f->second.value;
+  }
+  if (key.entity == PowerSeriesEntity::Port) {
+    const auto &port = service_.project().schematic.ports().at(PortId{key.entityId});
+    if (port.direction == PortDirection::Output) {
+      if (key.metric == PowerSeriesMetric::Current) {
+        if (const auto limit = p.sourceCurrentMax.find(port.owner); limit != p.sourceCurrentMax.end())
+          return limit->second.value;
+      } else if (const auto limit = p.sourcePowerMax.find(port.owner); limit != p.sourcePowerMax.end())
+        return limit->second.value;
+    }
   }
   if (key.entity == PowerSeriesEntity::Component &&
       key.metric == PowerSeriesMetric::Loss) {
@@ -826,21 +870,34 @@ void PowerAnalysisWindow::rebuildChart() {
   const auto &results = scenarioResults_;
   const auto found = std::ranges::find_if(
       results, [&](const auto &r) { return r.scenario == *scenario_; });
-  if (found == results.end())
+  if (found == results.end()) {
+    addFixedText(chartScene_, "Calcul…", {10, 10});
     return;
+  }
   const auto visible = visibleSeries();
-  double duration = 0, maxValue = 0;
+  const bool showCurrent = std::ranges::any_of(visible, [](const auto &key) {
+    return key.metric == PowerSeriesMetric::Current;
+  });
+  const bool showPower = visible.empty() || std::ranges::any_of(visible, [](const auto &key) {
+    return key.metric != PowerSeriesMetric::Current;
+  });
+  const bool dualAxis = showPower && showCurrent;
+  double duration = 0, maxPower = 0, maxCurrent = 0;
+  const auto maximum = [&](PowerSeriesMetric metric) -> double & {
+    return metric == PowerSeriesMetric::Current ? maxCurrent : maxPower;
+  };
   for (const auto &segment : found->segments) {
     duration += segment.duration.value;
     for (const auto &key : visible)
-      maxValue = std::max(maxValue, seriesValue(key, segment.analysis));
+      maximum(key.metric) = std::max(maximum(key.metric), seriesValue(key, segment.analysis));
   }
   for (const auto &key : visible)
     if (const auto limit = seriesLimit(key))
-      maxValue = std::max(maxValue, *limit);
-  const double yMax = niceCeiling(maxValue), left = 65, top = 25, bottom = 365,
+      maximum(key.metric) = std::max(maximum(key.metric), *limit);
+  const double powerMax = niceCeiling(maxPower), currentMax = niceCeiling(maxCurrent);
+  const double left = 65, top = 25, bottom = 365,
                width = std::max(800.0, duration * 4.0), height = bottom - top;
-  chartScene_->setSceneRect(0, 0, left + width + 20, bottom + 45);
+  chartScene_->setSceneRect(0, 0, left + width + (dualAxis ? 75 : 20), bottom + 45);
   const double scale = std::max(0.0001, chartView_->transform().m11());
   const QRectF viewportRect = chartView_->visibleSceneRect();
   const double axisX = fitOnNextChart_
@@ -851,12 +908,22 @@ void PowerAnalysisWindow::rebuildChart() {
                        cosmeticPen(Qt::black));
   chartScene_->addLine(left, bottom, left + width, bottom,
                        cosmeticPen(Qt::black));
+  const double rightAxis = fitOnNextChart_
+                               ? left + width
+                               : std::clamp(viewportRect.right() - 65.0 / scale, axisX, left + width);
+  if (dualAxis)
+    chartScene_->addLine(rightAxis, top, rightAxis, bottom, cosmeticPen(Qt::black));
+  const auto leftUnit = showPower ? PowerSeriesMetric::Power : PowerSeriesMetric::Current;
+  const double leftMax = showPower ? powerMax : currentMax;
   for (int tick = 0; tick <= 5; ++tick) {
-    const double value = yMax * tick / 5.0, y = bottom - height * tick / 5.0;
+    const double value = leftMax * tick / 5.0, y = bottom - height * tick / 5.0;
     chartScene_->addLine(axisX - 4.0 / scale, y, left + width, y,
                          cosmeticPen(QColor("#dddddd")));
-    addFixedText(chartScene_, QString("%1 W").arg(value, 0, 'g', 5),
+    addFixedText(chartScene_, QString("%1 %2").arg(value, 0, 'g', 5).arg(seriesUnit(leftUnit)),
                  {axisX - 55.0 / scale, y - 10});
+    if (dualAxis)
+      addFixedText(chartScene_, QString("%1 A").arg(currentMax * tick / 5.0, 0, 'g', 5),
+                   {rightAxis + 5.0 / scale, y - 10});
   }
   double visibleStart = 0;
   double visibleEnd = duration;
@@ -879,6 +946,8 @@ void PowerAnalysisWindow::rebuildChart() {
   }
   for (const auto &key : visible) {
     const QColor color = toColor(styleFor({key.entity, key.entityId}).color);
+    const double yMax = key.metric == PowerSeriesMetric::Current ? currentMax : powerMax;
+    const auto unit = seriesUnit(key.metric);
     QPainterPath path;
     double time = 0;
     bool first = true;
@@ -904,11 +973,12 @@ void PowerAnalysisWindow::rebuildChart() {
           chartScene_->addRect(x1, y - 5, std::max(2.0, x2 - x1), 10,
                                QPen(Qt::NoPen), QBrush(QColor(0, 0, 0, 1)));
       hit->setToolTip(
-          QString("%1\nMode : %2\n%3–%4 s\nValeur : %5 W\nStatut : %6")
+          QString("%1\nMode : %2\n%3–%4 s\nValeur : %5 %6\nStatut : %7")
               .arg(seriesName(key), modeName)
               .arg(time, 0, 'g', 8)
               .arg(time + segment.duration.value, 0, 'g', 8)
               .arg(value, 0, 'g', 8)
+              .arg(unit)
               .arg(statusName(segment.analysis.status)));
       time += segment.duration.value;
     }
@@ -918,9 +988,9 @@ void PowerAnalysisWindow::rebuildChart() {
       chartScene_->addLine(left, y, left + width, y,
                            cosmeticPen(color, 1.5, Qt::DashLine));
       addFixedText(chartScene_,
-                   QString("%1 — limite %2 W")
+                   QString("%1 — limite %2 %3")
                        .arg(seriesName(key))
-                       .arg(*limit, 0, 'g', 8),
+                       .arg(*limit, 0, 'g', 8).arg(unit),
                    {axisX + 5.0 / scale, y - 20}, color);
     }
     auto *legendItem = new QListWidgetItem(
@@ -930,7 +1000,7 @@ void PowerAnalysisWindow::rebuildChart() {
     legendItem->setForeground(color);
     if (const auto limit = seriesLimit(key))
       legendItem->setToolTip(
-          QStringLiteral("Limite : %1 W").arg(*limit, 0, 'g', 8));
+          QStringLiteral("Limite : %1 %2").arg(*limit, 0, 'g', 8).arg(unit));
   }
   const auto& project = service_.project();
   const auto hasSchematicTarget = [&](const std::string& id) {
@@ -1000,8 +1070,10 @@ void PowerAnalysisWindow::exportXlsx() {
   const auto &results = scenarioResults_;
   const auto found = std::ranges::find_if(
       results, [&](const auto &r) { return r.scenario == *scenario_; });
-  if (found == results.end())
+  if (found == results.end()) {
+    addFixedText(chartScene_, "Calcul…", {10, 10});
     return;
+  }
   const auto visible = visibleSeries();
   persistence::XlsxSheet summary{"Résumé"};
   const auto &scenario = service_.project().scenarios.at(*scenario_);
@@ -1036,8 +1108,8 @@ void PowerAnalysisWindow::exportXlsx() {
       QString("Début (s)"), QString("Fin (s)"), QString("Durée (s)"),
       QString("Mode"), QString("Statut")};
   for (const auto &key : visible) {
-    header.push_back(seriesName(key) + " (W)");
-    header.push_back(seriesName(key) + " — limite (W)");
+    header.push_back(seriesName(key) + " (" + seriesUnit(key.metric) + ")");
+    header.push_back(seriesName(key) + " — limite (" + seriesUnit(key.metric) + ")");
   }
   data.rows.push_back(std::move(header));
   double start = 0;
@@ -1061,7 +1133,7 @@ void PowerAnalysisWindow::exportXlsx() {
   }
   persistence::XlsxSheet entities{"Entités"};
   entities.rows.push_back({QString("Type"),QString("UUID"),QString("Chemin hiérarchique"),QString("Mesure")});
-  for(const auto&key:visible){QString type;switch(key.entity){case PowerSeriesEntity::System:type="Système";break;case PowerSeriesEntity::Source:type="Source";break;case PowerSeriesEntity::Component:type="Composant";break;case PowerSeriesEntity::Container:type="Conteneur";break;case PowerSeriesEntity::Block:type="Bloc";break;case PowerSeriesEntity::Rail:type="Rail";break;case PowerSeriesEntity::Connection:type="Connexion";break;}entities.rows.push_back({type,QString::fromStdString(key.entityId),entityPath({key.entity,key.entityId}),metricName(key.metric)});}
+  for(const auto&key:visible){QString type;switch(key.entity){case PowerSeriesEntity::System:type="Système";break;case PowerSeriesEntity::Source:type="Source";break;case PowerSeriesEntity::Component:type="Composant";break;case PowerSeriesEntity::Container:type="Conteneur";break;case PowerSeriesEntity::Block:type="Bloc";break;case PowerSeriesEntity::Rail:type="Rail";break;case PowerSeriesEntity::Connection:type="Connexion";break;case PowerSeriesEntity::Port:type="Port de composant";break;case PowerSeriesEntity::BlockPort:type="Port de bloc";break;}entities.rows.push_back({type,QString::fromStdString(key.entityId),entityPath({key.entity,key.entityId}),metricName(key.metric)});}
   QString error;
   if (!persistence::XlsxExporter::save(path, {summary, data,entities}, &error))
     QMessageBox::critical(this, "Export XLSX", error);
@@ -1116,12 +1188,13 @@ void PowerAnalysisWindow::rebuildTrends() {
         break;
       }
     }
-    lines << (available ? QString("%1 : pic %2 W, référence %3 W, Δ %4")
+    lines << (available ? QString("%1 : pic %2 %3, référence %4 %3, Δ %5")
                               .arg(seriesName(key))
                               .arg(currentPeak, 0, 'g', 8)
+                              .arg(seriesUnit(key.metric))
                               .arg(baselinePeak, 0, 'g', 8)
                               .arg(delta(currentPeak, baselinePeak))
-                        : QString("%1 : nouvelle entité").arg(seriesName(key)));
+                        : QString("%1 : mesure absente de la référence").arg(seriesName(key)));
   }
   trends_->setText(QString("Comparaison à « %1 » (%2)\n• %3")
                        .arg(QString::fromStdString(snapshot->name),

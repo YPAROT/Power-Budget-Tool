@@ -77,6 +77,12 @@ Le calcul échoue avec diagnostics dans les cas suivants :
 
 Un port de sortie sans consommateur est autorisé et porte une puissance nulle. Un composant actif sans alimentation prend l'état `Unpowered`, contribue pour zéro, ne produit pas d'erreur et conserve son état explicite ON/OFF. Une erreur locale rend le résultat global `Incomplete` mais n'empêche pas le calcul des branches indépendantes.
 
+## Flux aux ports
+
+Un port de composant reprend la puissance d’entrée ou de sortie calculée pour son propriétaire. Le courant vaut la puissance divisée par le module de la tension du port. Une sortie de convertisseur utilise donc sa tension de sortie, même si sa tension d’entrée est différente.
+
+Pour un port de bloc raccordé sur ses deux faces, le moteur suit les rails du côté receveur et les autres ports de bloc dans le sens du transfert. Il additionne une seule fois la demande de chaque entrée atteinte sur ce réseau électrique. Une entrée de bloc mesure ce qui est livré à l’intérieur. Une sortie de bloc mesure ce qui est distribué à l’extérieur, même si le producteur alimente aussi des charges locales. Un port NC ou sans transfert mesurable contribue pour zéro. Les agrégats des blocs et conteneurs continuent à être calculés à leur frontière.
+
 ## Cycles
 
 La V2 ne résout pas les boucles par itération numérique dans son premier moteur. Tout cycle entre composants actifs est une erreur. Cette limitation garantit un calcul déterministe et explicable.
