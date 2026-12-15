@@ -57,7 +57,7 @@ StateStyle styleFor(CardVisualState state, bool dark) {
 }
 
 void drawStateSymbol(QPainter &painter, CardVisualState state,
-                     const QRectF &area) {
+                     const QRectF &area, QColor partialFill = {}) {
   painter.save();
   QPen pen(painter.pen());
   pen.setWidthF(1.8);
@@ -73,7 +73,7 @@ void drawStateSymbol(QPainter &painter, CardVisualState state,
     break;
   case CardVisualState::Partial:
     painter.drawEllipse(c, 6, 6);
-    painter.setBrush(painter.pen().color());
+    painter.setBrush(partialFill.isValid() ? partialFill : painter.pen().color());
     painter.drawPie(QRectF(c.x() - 6, c.y() - 6, 12, 12), 90 * 16, 180 * 16);
     break;
   case CardVisualState::Off:
@@ -389,10 +389,12 @@ void BlockCardItem::paint(QPainter*p,const QStyleOptionGraphicsItem*o,QWidget*){
     const auto badgeStyle = styleFor(state, dark);
     const QRectF badge(badgeLeft, top, badgeWidth, 24);
     p->setPen(Qt::NoPen);
-    p->setBrush(state == CardVisualState::Partial ? QColor("#a94e00") : badgeStyle.badge);
+    const bool partialBadge = state == CardVisualState::Partial;
+    p->setBrush(partialBadge ? styleFor(CardVisualState::Off, dark).badge : badgeStyle.badge);
     p->drawRoundedRect(badge, 8, 8);
     p->setPen(badgeStyle.badgeText);
-    drawStateSymbol(*p, state, QRectF(badge.left() + 6, badge.top() + 4, 16, 16));
+    drawStateSymbol(*p, state, QRectF(badge.left() + 6, badge.top() + 4, 16, 16),
+                    partialBadge ? QColor("#72e09e") : QColor{});
     QFont badgeFont = QApplication::font();
     badgeFont.setBold(true);
     badgeFont.setPointSizeF(7);

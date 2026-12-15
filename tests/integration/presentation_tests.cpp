@@ -1507,6 +1507,7 @@ void PresentationTests::blockCardsCombinePartialAndPowerLimitBadges() {
 
   const auto powered = render(CardVisualState::Powered, false);
   const auto partial = render(CardVisualState::Partial, false);
+  const auto off = render(CardVisualState::Off, false);
   const auto limit = render(CardVisualState::Powered, true);
   const auto combined = render(CardVisualState::Partial, true);
   const QPoint background(30, 55);
@@ -1515,6 +1516,9 @@ void PresentationTests::blockCardsCombinePartialAndPowerLimitBadges() {
   QVERIFY(combined.pixelColor(background) != partial.pixelColor(background));
 
   const int badgeX = combined.width() - 20;
+  QCOMPARE(partial.pixelColor(badgeX, 20), off.pixelColor(badgeX, 20));
+  const auto iconFill = partial.pixelColor(partial.width() - 111, 22);
+  QVERIFY(iconFill.green() > iconFill.red() && iconFill.green() > iconFill.blue());
   QCOMPARE(combined.pixelColor(badgeX, 20), limit.pixelColor(badgeX, 20));
   QCOMPARE(combined.pixelColor(badgeX, 47), partial.pixelColor(badgeX, 20));
   QVERIFY(combined.pixelColor(badgeX, 47) != limit.pixelColor(badgeX, 47));
