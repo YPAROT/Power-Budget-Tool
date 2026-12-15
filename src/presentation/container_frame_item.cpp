@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace pbt::presentation {
 namespace {
@@ -47,9 +48,10 @@ void drawWarningSymbol(QPainter &painter, const QRectF &area) {
 
 ContainerFrameItem::ContainerFrameItem(const QRectF &bounds,
                                        ContainerFrameContent content,
-                                       std::function<void()> toggled)
+                                       std::function<void()> toggled,
+                                       std::function<void(QPointF)> moved)
     : QGraphicsRectItem(bounds), content_(std::move(content)),
-      toggled_(std::move(toggled)) {
+      toggled_(std::move(toggled)), moved_(std::move(moved)) {
   setFlag(ItemIsSelectable);
   setPen(Qt::NoPen);
   QString tooltip = content_.name;
@@ -168,6 +170,29 @@ void ContainerFrameItem::paint(QPainter *painter,
                       Qt::AlignLeft | Qt::AlignVCenter,
                       QStringLiteral("AVERTISSEMENT"));
   }
+}
+
+void ContainerFrameItem::mousePressEvent(QGraphicsSceneMouseEvent *event) {
+  dragStart_ = pos();
+  dragging_ = moved_ && event->button() == Qt::LeftButton &&
+              headerRect().contains(event->pos());
+  QGraphicsRectItem::mousePressEvent(event);
+}
+
+void ContainerFrameItem::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {
+  if (dragging_) {
+    setPos(dragStart_ + event->scenePos() - event->buttonDownScenePos(Qt::LeftButton));
+    event->accept();
+    return;
+  }
+  QGraphicsRectItem::mouseMoveEvent(event);
+}
+
+void ContainerFrameItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
+  QGraphicsRectItem::mouseReleaseEvent(event);
+  const auto delta = pos() - dragStart_;
+  if (std::exchange(dragging_, false) && !delta.isNull())
+    moved_(delta);
 }
 
 void ContainerFrameItem::mouseDoubleClickEvent(

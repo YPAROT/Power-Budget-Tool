@@ -71,6 +71,7 @@ private slots:
   void mainWindowCompletesBackgroundCalculation();
   void fileMenuExposesNewProjectAction();
   void schematicSelectionAndRailLabelVisibility();
+  void rendersContainerBlocksAndMarksPortNc();
   void projectNameIsSharedByRootTabAndBlockTree();
   void profileEditorExposesBlockLossLimits();
   void containerEditorLivesInPropertiesInspector();
@@ -888,6 +889,65 @@ void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
   auto*blockItem=find("Carte FPGA");auto*parentItem=find("Alimentation");auto*childItem=find("Charges");auto*loadItem=find("Charge interne");QVERIFY(blockItem);QVERIFY(parentItem);QVERIFY(childItem);QVERIFY(loadItem);QCOMPARE(parentItem->parent(),blockItem);QCOMPARE(childItem->parent(),parentItem);QCOMPARE(loadItem->parent(),childItem);QVERIFY(!blockItem->isExpanded());
   auto*search=window.findChild<QLineEdit*>("analysisEntitySearch");QVERIFY(search);search->setText("Charge interne");QVERIFY(!loadItem->isHidden());QVERIFY(childItem->isExpanded());QCOMPARE(tree->findItems("Convertisseur",Qt::MatchExactly|Qt::MatchRecursive).size(),1);
   Q_UNUSED(sourceId);
+}
+
+void PresentationTests::rendersContainerBlocksAndMarksPortNc() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("grouped.pbt");
+  ProjectService service;
+  const auto a = HierarchicalBlock{newId<BlockTag>(), "Alimentation"};
+  const auto b = HierarchicalBlock{newId<BlockTag>(), "Charge"};
+  QVERIFY(service.createBlock(a).accepted);
+  QVERIFY(service.createBlock(b).accepted);
+  const auto source = makeSource("Source", {12});
+  QVERIFY(service.addComponent(source, {0, 0}, a.id).accepted);
+  QVERIFY(service.dropConnection(*source.output, std::nullopt, {300, 0}).accepted);
+  const auto rail = service.project().schematic.nets().begin()->first;
+  QVERIFY(service.addBlockPort(a.id, rail, PortDirection::Output, "Sortie").accepted);
+  QVERIFY(service.createContainer({newId<ContainerTag>(), "Groupe", {}, {}, {a.id, b.id}}).accepted);
+  QString error;
+  QVERIFY2(ProjectBundle::save(service.project(), {}, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+
+  MainWindow window;
+  window.show();
+  auto *recent = window.findChild<QMenu *>("recentFilesMenu");
+  auto *view = window.findChild<QGraphicsView *>("schematicView");
+  QVERIFY(recent && !recent->actions().isEmpty() && view);
+  recent->actions().front()->trigger();
+  const auto itemOfKind = [view](const QString &kind) -> QGraphicsItem * {
+    for (auto *item : view->scene()->items())
+      if (item->data(1).toString() == kind)
+        return item;
+    return nullptr;
+  };
+  QTRY_VERIFY(itemOfKind("container") && itemOfKind("block-port"));
+  const auto frame = itemOfKind("container")->sceneBoundingRect();
+  for (auto *item : view->scene()->items())
+    if (item->data(1).toString() == "block")
+      QVERIFY(frame.contains(item->sceneBoundingRect()));
+
+  view->centerOn(itemOfKind("block-port"));
+  const auto portPoint = view->mapFromScene(itemOfKind("block-port")->scenePos());
+  bool actionTriggered = false;
+  QTimer::singleShot(0, &window, [&] {
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    if (!menu)
+      return;
+    for (auto *action : menu->actions()) {
+      if (action->text() == "Marquer comme non connecté (NC)" && action->isEnabled()) {
+        action->trigger();
+        actionTriggered = true;
+        break;
+      }
+    }
+    menu->close();
+  });
+  view->customContextMenuRequested(portPoint);
+  QVERIFY(actionTriggered);
+  QTRY_VERIFY(itemOfKind("block-port") && itemOfKind("block-port")->toolTip().contains("NC"));
 }
 
 void PresentationTests::schematicSelectionAndRailLabelVisibility() {

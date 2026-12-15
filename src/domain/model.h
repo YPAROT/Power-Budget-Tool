@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -21,8 +22,8 @@ enum class PortDirection{Input,Output};struct Port{PortId id;ComponentId owner;P
 struct SourceSpec{VoltageV outputVoltage;};struct ConstantPowerLoadSpec{PowerW requestedPower;};struct LinearConverterSpec{VoltageV outputVoltage;};struct EfficiencyPoint{PowerW outputPower;Efficiency efficiency;};struct DcDcConverterSpec{VoltageV outputVoltage;std::vector<EfficiencyPoint> curve;};struct CustomLawComponentSpec{VoltageV outputVoltage;std::string expression;};using ComponentSpec=std::variant<SourceSpec,ConstantPowerLoadSpec,LinearConverterSpec,DcDcConverterSpec,CustomLawComponentSpec>;
 struct Component{ComponentId id;std::string name;bool enabled{true};ComponentSpec spec;std::optional<PortId> input,output;};
 struct Connection{ConnectionId id;std::optional<PortId> endpointA,endpointB;std::optional<BlockPortId> blockEndpointA,blockEndpointB;};struct Net{RailId id;std::string name;std::vector<Connection> connections;bool automaticName{false};std::optional<BlockId> scope;};
-struct Container{ContainerId id;std::string name;std::optional<ContainerId> parent;std::vector<ComponentId> components;};
-struct BlockPort{BlockPortId id;std::string name;PortDirection direction{PortDirection::Input};RailId internalRail;};
+struct Container{ContainerId id;std::string name;std::optional<ContainerId> parent;std::vector<ComponentId> components;std::vector<BlockId> blocks;};
+struct BlockPort{BlockPortId id;std::string name;PortDirection direction{PortDirection::Input};RailId internalRail;bool internalNc{};bool externalNc{};};
 enum class PhysicalComponentCategory{Electrical,Mechanical,Fiducial,Marking,Drawing,Other};
 struct BoardPoint{double xMm{},yMm{};};
 enum class BoardRenderKind{PackageOutline};
@@ -86,5 +87,8 @@ struct Project{std::string name;Schematic schematic;std::map<BlockId,Hierarchica
 OperationResult validateModes(const Project&);
 OperationResult validateScenarios(const Project&);
 OperationResult validateProfiles(const Project&);
+bool blockPortFaceConnected(const Project&, const HierarchicalBlock&, const BlockPort&, bool internal);
+OperationResult validateBlockPortNoConnect(const Project&);
+std::set<ComponentId> containerResultMembers(const Project&, ContainerId);
 OperationResult validateBlocks(const Project&);
 }

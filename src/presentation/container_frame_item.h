@@ -29,7 +29,8 @@ public:
   static constexpr qreal MaximumHeaderWidth = 380.0;
 
   ContainerFrameItem(const QRectF &bounds, ContainerFrameContent content,
-                     std::function<void()> toggled);
+                     std::function<void()> toggled,
+                     std::function<void(QPointF)> moved = {});
 
   QRectF headerRect() const;
   QString displayedName() const;
@@ -38,6 +39,9 @@ public:
 protected:
   void paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
              QWidget *widget) override;
+  void mousePressEvent(QGraphicsSceneMouseEvent *) override;
+  void mouseMoveEvent(QGraphicsSceneMouseEvent *) override;
+  void mouseReleaseEvent(QGraphicsSceneMouseEvent *) override;
   void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override;
 
 private:
@@ -46,6 +50,9 @@ private:
 
   ContainerFrameContent content_;
   std::function<void()> toggled_;
+  std::function<void(QPointF)> moved_;
+  QPointF dragStart_;
+  bool dragging_{};
 };
 
 } // namespace pbt::presentation

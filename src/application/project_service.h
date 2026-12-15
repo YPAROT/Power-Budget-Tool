@@ -197,6 +197,7 @@ public:
                                                   std::optional<domain::BlockId> parent = std::nullopt);
     domain::OperationResult addBlockPort(const domain::BlockId&, const domain::RailId&,
                                          domain::PortDirection, std::string name);
+    domain::OperationResult setBlockPortNoConnect(const domain::BlockId&, const domain::BlockPortId&, bool internal, bool marked);
     domain::OperationResult updateBlockPort(const domain::BlockId&, domain::BlockPort);
     domain::OperationResult moveBlockPort(const domain::BlockId&, const domain::BlockPortId&, bool up);
     domain::OperationResult setBlockPortPosition(const domain::BlockId&, const domain::BlockPortId&, domain::Point);

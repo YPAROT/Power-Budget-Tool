@@ -45,10 +45,64 @@ OperationResult validateModes(const Project&p){OperationResult r;for(const auto&
 std::vector<TimelineSegment> expandedTimeline(const OperationalScenario& scenario){std::vector<TimelineSegment> result;for(const auto& item:scenario.timeline)std::visit([&](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>)result.push_back(value);else for(std::size_t repetition=0;repetition<value.repetitions;++repetition)result.insert(result.end(),value.segments.begin(),value.segments.end());},item);return result;}
 OperationResult validateScenarios(const Project&p){OperationResult r;for(const auto&[scenarioId,scenario]:p.scenarios){if(scenario.id.empty()||!fin(scenario.marginFactor)||scenario.marginFactor<1){r.accepted=false;r.diagnostics.push_back(err("scenario.margin","Facteur de marge invalide",scenarioId.value()));}std::size_t occurrences=0;auto validateSegment=[&](const TimelineSegment& segment){if(!p.modes.contains(segment.mode)){r.accepted=false;r.diagnostics.push_back(err("scenario.mode.missing","Mode référencé absent",scenarioId.value()));}if(!fin(segment.duration.value)||segment.duration.value<=0){r.accepted=false;r.diagnostics.push_back(err("scenario.duration","Durée de segment invalide",scenarioId.value()));}};for(const auto&item:scenario.timeline)std::visit([&](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>){++occurrences;validateSegment(value);}else{if(value.segments.empty()||value.repetitions==0||value.repetitions>maxTimelineOccurrences||value.segments.size()>maxTimelineOccurrences/value.repetitions){r.accepted=false;r.diagnostics.push_back(err("scenario.repeat.invalid","Bloc répété invalide",scenarioId.value()));}else occurrences+=value.segments.size()*value.repetitions;for(const auto& segment:value.segments)validateSegment(segment);}},item);if(occurrences>maxTimelineOccurrences){r.accepted=false;r.diagnostics.push_back(err("scenario.timeline.too_large","Chronologie développée trop grande",scenarioId.value()));}}return r;}
 OperationResult validateProfiles(const Project&p){OperationResult r;auto invalid=[&](double value){return!fin(value)||value<0;};for(const auto&[profileId,profile]:p.profiles){if(profile.id.empty()){r.accepted=false;r.diagnostics.push_back(err("profile.id","Identifiant de profil invalide",profileId.value()));}for(const auto&[id,value]:profile.sourceCurrentMax)if(!p.schematic.components().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.source.current","Seuil de courant source invalide",id.value()));}for(const auto&[id,value]:profile.sourcePowerMax)if(!p.schematic.components().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.source.power","Seuil de puissance source invalide",id.value()));}for(const auto&[id,value]:profile.componentLossMax)if(!p.schematic.components().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.component.loss","Seuil de dissipation composant invalide",id.value()));}for(const auto&[id,value]:profile.containerLossMax)if(!p.schematic.containers().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.container.loss","Seuil de dissipation conteneur invalide",id.value()));}for(const auto&[id,value]:profile.blockLossMax)if(!p.blocks.contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.block.loss","Seuil de dissipation bloc invalide",id.value()));}if(profile.globalLossMax&&invalid(profile.globalLossMax->value)){r.accepted=false;r.diagnostics.push_back(err("profile.global.loss","Seuil de dissipation globale invalide",profileId.value()));}}return r;}
+bool blockPortFaceConnected(const Project& project, const HierarchicalBlock& block,
+                            const BlockPort& port, bool internal) {
+    const auto scope = internal ? std::optional<BlockId>{block.id} : block.parent;
+    return std::ranges::any_of(project.schematic.nets(), [&](const auto& entry) {
+        const auto& rail = entry.second;
+        return rail.scope == scope && std::ranges::any_of(rail.connections, [&](const auto& connection) {
+            return connection.blockEndpointA == port.id || connection.blockEndpointB == port.id;
+        });
+    });
+}
+
+OperationResult validateBlockPortNoConnect(const Project& project) {
+    for (const auto& [id, block] : project.blocks)
+        for (const auto& port : block.ports)
+            if ((port.internalNc && blockPortFaceConnected(project, block, port, true)) ||
+                (port.externalNc && blockPortFaceConnected(project, block, port, false)))
+                return {false, {err("block.port.nc.connected", "Retirez le marquage NC avant de raccorder cette face", port.id.value())}};
+    return {};
+}
+
+std::set<ComponentId> containerResultMembers(const Project& project, ContainerId root) {
+    std::set<ComponentId> members;
+    std::set<ContainerId> visitedContainers;
+    std::set<BlockId> visitedBlocks;
+    std::function<void(BlockId)> collectBlock;
+    const auto collectContainer = [&](auto&& recurse, ContainerId id, bool includeBlocks) -> void {
+        const auto found = project.schematic.containers().find(id);
+        if (found == project.schematic.containers().end() || !visitedContainers.insert(id).second)
+            return;
+        const auto& container = found->second;
+        members.insert(container.components.begin(), container.components.end());
+        if (includeBlocks)
+            for (const auto& block : container.blocks)
+                collectBlock(block);
+        for (const auto& [childId, child] : project.schematic.containers())
+            if (child.parent == id)
+                recurse(recurse, childId, includeBlocks);
+    };
+    collectBlock = [&](BlockId id) {
+        const auto found = project.blocks.find(id);
+        if (found == project.blocks.end() || !visitedBlocks.insert(id).second)
+            return;
+        const auto& block = found->second;
+        members.insert(block.components.begin(), block.components.end());
+        for (const auto& container : block.containers)
+            collectContainer(collectContainer, container, false);
+        for (const auto& [childId, child] : project.blocks)
+            if (child.parent == id)
+                collectBlock(childId);
+    };
+    collectContainer(collectContainer, root, true);
+    return members;
+}
+
 OperationResult validateBlocks(const Project&p){
-  OperationResult r;std::map<ComponentId,BlockId>ownedComponents;std::set<ContainerId>ownedContainers;
+  OperationResult r = validateBlockPortNoConnect(p);std::map<ComponentId,BlockId>ownedComponents;std::set<ContainerId>ownedContainers;std::map<ContainerId,BlockId> containerScopes;
   auto claimComponent=[&](ComponentId component,const BlockId&blockId){if(!p.schematic.components().contains(component)||(ownedComponents.contains(component)&&ownedComponents.at(component)!=blockId)){r.accepted=false;r.diagnostics.push_back(err("block.component.invalid","Composant de bloc invalide ou déjà affecté",component.value()));}else ownedComponents[component]=blockId;};
-  std::function<void(ContainerId,const BlockId&)>claimContainer=[&](ContainerId container,const BlockId&blockId){if(!p.schematic.containers().contains(container)||!ownedContainers.insert(container).second){r.accepted=false;r.diagnostics.push_back(err("block.container.invalid","Conteneur invalide ou présent dans plusieurs blocs",container.value()));return;}const auto&value=p.schematic.containers().at(container);for(auto component:value.components)claimComponent(component,blockId);for(const auto&[childId,child]:p.schematic.containers())if(child.parent==container)claimContainer(childId,blockId);};
+  std::function<void(ContainerId,const BlockId&)>claimContainer=[&](ContainerId container,const BlockId&blockId){if(!p.schematic.containers().contains(container)||!ownedContainers.insert(container).second){r.accepted=false;r.diagnostics.push_back(err("block.container.invalid","Conteneur invalide ou présent dans plusieurs blocs",container.value()));return;}containerScopes.emplace(container, blockId);const auto&value=p.schematic.containers().at(container);for(auto component:value.components)claimComponent(component,blockId);for(const auto&[childId,child]:p.schematic.containers())if(child.parent==container)claimContainer(childId,blockId);};
   auto containerMembers=[&](ContainerId root){std::set<ComponentId>members;std::function<void(ContainerId)>collect=[&](ContainerId current){if(!p.schematic.containers().contains(current))return;const auto&container=p.schematic.containers().at(current);members.insert(container.components.begin(),container.components.end());for(const auto&[childId,child]:p.schematic.containers())if(child.parent==current)collect(childId);};collect(root);return members;};
   auto effectiveMembers=[&](BlockId root){std::set<ComponentId>members;std::function<void(BlockId)>collect=[&](BlockId current){if(!p.blocks.contains(current))return;const auto&value=p.blocks.at(current);members.insert(value.components.begin(),value.components.end());for(const auto container:value.containers){const auto values=containerMembers(container);members.insert(values.begin(),values.end());}for(const auto&[childId,child]:p.blocks)if(child.parent==current)collect(childId);};collect(root);return members;};
   auto strictDescendant=[&](BlockId candidate,BlockId root){if(candidate==root||!p.blocks.contains(candidate))return false;auto parent=p.blocks.at(candidate).parent;while(parent){if(*parent==root)return true;if(!p.blocks.contains(*parent))return false;parent=p.blocks.at(*parent).parent;}return false;};
@@ -63,12 +117,24 @@ OperationResult validateBlocks(const Project&p){
     const auto branchMembers=effectiveMembers(id);std::set<std::string>mappedPhysical;std::set<BoardAssociationTarget>mappedTargets;std::set<ComponentId>claimedMembers;
     for(const auto&association:block.board->associations){
       std::string key=association.reference;std::ranges::transform(key,key.begin(),[](unsigned char c){return char(std::toupper(c));});const auto physical=refs.find(key);
-      auto members=std::visit([&](const auto&target)->std::set<ComponentId>{using T=std::decay_t<decltype(target)>;if constexpr(std::is_same_v<T,ComponentId>)return p.schematic.components().contains(target)?std::set<ComponentId>{target}:std::set<ComponentId>{};else if constexpr(std::is_same_v<T,ContainerId>)return containerMembers(target);else return effectiveMembers(target);},association.target);
+      auto members=std::visit([&](const auto&target)->std::set<ComponentId>{using T=std::decay_t<decltype(target)>;if constexpr(std::is_same_v<T,ComponentId>)return p.schematic.components().contains(target)?std::set<ComponentId>{target}:std::set<ComponentId>{};else if constexpr(std::is_same_v<T,ContainerId>)return containerResultMembers(p,target);else return effectiveMembers(target);},association.target);
       bool scopeValid=!members.empty()&&std::ranges::all_of(members,[&](ComponentId component){return branchMembers.contains(component);});
       if(const auto*targetBlock=std::get_if<BlockId>(&association.target))scopeValid=strictDescendant(*targetBlock,id)&&!p.blocks.at(*targetBlock).board.has_value()&&!members.empty();
       const bool overlap=std::ranges::any_of(members,[&](ComponentId component){return claimedMembers.contains(component);});
       if(!scopeValid||physical==refs.end()||!physical->second->included||physical->second->category!=PhysicalComponentCategory::Electrical||!mappedPhysical.insert(key).second||!mappedTargets.insert(association.target).second||overlap){r.accepted=false;r.diagnostics.push_back(err("board.mapping.invalid","Association ODB++ invalide ou chevauchante",association.reference));continue;}
       claimedMembers.insert(members.begin(),members.end());
+    }
+  }
+  for (const auto& [id, container] : p.schematic.containers()) {
+    const auto owner = containerScopes.find(id);
+    const auto scope = owner == containerScopes.end() ? std::nullopt : std::optional<BlockId>{owner->second};
+    std::set<BlockId> unique;
+    for (const auto& member : container.blocks) {
+      const auto block = p.blocks.find(member);
+      if (block == p.blocks.end() || block->second.parent != scope || !unique.insert(member).second) {
+        r.accepted = false;
+        r.diagnostics.push_back(err("container.block.scope", "Le bloc doit être un membre unique du même schéma", member.value()));
+      }
     }
   }
   return r;

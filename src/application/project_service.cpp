@@ -111,7 +111,7 @@ double boardProfileArea(const BoardAttachment& board) {
     return std::max(0.0, area);
 }
 PhysicalComponent* physicalComponent(BoardAttachment&board,const std::string&reference){return const_cast<PhysicalComponent*>(physicalComponent(std::as_const(board),reference));}
-std::set<ComponentId> associationMembers(const Project&project,const BoardAssociationTarget&target){return std::visit([&](const auto&id)->std::set<ComponentId>{using T=std::decay_t<decltype(id)>;if constexpr(std::is_same_v<T,ComponentId>)return project.schematic.components().contains(id)?std::set<ComponentId>{id}:std::set<ComponentId>{};else if constexpr(std::is_same_v<T,ContainerId>)return project.schematic.containers().contains(id)?containerMembers(project,id):std::set<ComponentId>{};else return project.blocks.contains(id)?blockMembers(project,id):std::set<ComponentId>{};},target);}
+std::set<ComponentId> associationMembers(const Project&project,const BoardAssociationTarget&target){return std::visit([&](const auto&id)->std::set<ComponentId>{using T=std::decay_t<decltype(id)>;if constexpr(std::is_same_v<T,ComponentId>)return project.schematic.components().contains(id)?std::set<ComponentId>{id}:std::set<ComponentId>{};else if constexpr(std::is_same_v<T,ContainerId>)return containerResultMembers(project,id);else return project.blocks.contains(id)?blockMembers(project,id):std::set<ComponentId>{};},target);}
 bool strictBlockDescendant(const Project&project,BlockId candidate,BlockId root){if(candidate==root||!project.blocks.contains(candidate))return false;auto parent=project.blocks.at(candidate).parent;while(parent){if(*parent==root)return true;if(!project.blocks.contains(*parent))return false;parent=project.blocks.at(*parent).parent;}return false;}
 bool targetInBoardBranch(const Project&project,BlockId owner,const BoardAssociationTarget&target){if(!project.blocks.contains(owner))return false;return std::visit([&](const auto&id){using T=std::decay_t<decltype(id)>;const auto members=associationMembers(project,target);if(members.empty())return false;if constexpr(std::is_same_v<T,BlockId>)return strictBlockDescendant(project,id,owner)&&!project.blocks.at(id).board.has_value();else{const auto branch=blockMembers(project,owner);return std::ranges::all_of(members,[&](ComponentId component){return branch.contains(component);});}},target);}
 const BoardDissipationAssociation* associationForPhysical(const BoardAttachment&board,const std::string&reference){const auto key=normalizedReference(reference);const auto found=std::ranges::find_if(board.associations,[&](const auto&association){return normalizedReference(association.reference)==key;});return found==board.associations.end()?nullptr:&*found;}
@@ -122,6 +122,30 @@ std::string blockPath(const Project&project,BlockId id){std::vector<std::string>
 std::string containerPath(const Project&project,ContainerId id){if(!project.schematic.containers().contains(id))return id.value();std::vector<std::string>parts;auto current=id;while(project.schematic.containers().contains(current)){const auto&container=project.schematic.containers().at(current);parts.push_back(container.name);if(!container.parent)break;current=*container.parent;}const auto root=current;std::ranges::reverse(parts);std::string path;for(const auto&[blockId,block]:project.blocks)if(std::ranges::find(block.containers,root)!=block.containers.end()){path=blockPath(project,blockId);break;}for(const auto&part:parts){if(!path.empty())path+=" / ";path+=part;}return path;}
 std::string componentPath(const Project&project,ComponentId id){if(!project.schematic.components().contains(id))return id.value();for(const auto&[containerId,container]:project.schematic.containers())if(std::ranges::find(container.components,id)!=container.components.end()){auto path=containerPath(project,containerId);return path.empty()?project.schematic.components().at(id).name:path+" / "+project.schematic.components().at(id).name;}for(const auto&[blockId,block]:project.blocks)if(std::ranges::find(block.components,id)!=block.components.end()){auto path=blockPath(project,blockId);return path.empty()?project.schematic.components().at(id).name:path+" / "+project.schematic.components().at(id).name;}return project.schematic.components().at(id).name;}
 std::string targetPath(const Project&project,const BoardAssociationTarget&target){return std::visit([&](const auto&id){using T=std::decay_t<decltype(id)>;if constexpr(std::is_same_v<T,ComponentId>)return componentPath(project,id);else if constexpr(std::is_same_v<T,ContainerId>)return containerPath(project,id);else return blockPath(project,id);},target);}
+
+std::optional<BlockId> containerScope(const Project& project, ContainerId id) {
+    for (const auto& [owner, block] : project.blocks)
+        for (const auto& root : block.containers)
+            if (containerSubtree(project, root).contains(id))
+                return owner;
+    return std::nullopt;
+}
+
+OperationResult pruneContainerBlockReferences(Project& project) {
+    for (const auto& [id, container] : project.schematic.containers()) {
+        if (container.blocks.empty()) continue;
+        const auto scope = containerScope(project, id);
+        auto updated = container;
+        if (std::erase_if(updated.blocks, [&](const auto& member) {
+                const auto block = project.blocks.find(member);
+                return block == project.blocks.end() || block->second.parent != scope;
+            })) {
+            const auto result = project.schematic.updateContainer(std::move(updated));
+            if (!result.accepted) return result;
+        }
+    }
+    return {};
+}
 
 std::optional<BlockId> componentScope(const Project&project,ComponentId component){std::optional<BlockId>best;int bestDepth=-1;for(const auto&[blockId,block]:project.blocks){(void)block;if(!blockMembers(project,blockId).contains(component))continue;int depth=0;auto parent=project.blocks.at(blockId).parent;while(parent){++depth;parent=project.blocks.at(*parent).parent;}if(depth>bestDepth){best=blockId;bestDepth=depth;}}return best;}
 
@@ -292,6 +316,10 @@ void ProjectService::replaceProject(Project project,bool modified) {
 OperationResult ProjectService::mutate(const std::function<OperationResult(Project&)>& mutation) {
     auto next = project_;
     auto result = mutation(next);
+    if (result.accepted) {
+        const auto validation = validateBlockPortNoConnect(next);
+        if (!validation.accepted) return validation;
+    }
     if (!result.accepted) return result;
     return execute(std::make_unique<StateCommand>(project_, std::move(next)));
 }
@@ -356,6 +384,7 @@ OperationResult ProjectService::duplicateBlock(const BlockId& id, BlockId* copy)
             container.id = newId<ContainerTag>();
             container.parent = parent;
             remapComponents(container.components);
+            for (auto& member : container.blocks) member = blocks.at(member);
             auto added = project.schematic.addContainer(container);
             if (!added.accepted) return added;
             containers.emplace(source, container.id);
@@ -900,7 +929,7 @@ OperationResult ProjectService::createSnapshot(SnapshotId id,std::string name,st
 
 OperationResult ProjectService::deleteSnapshot(const SnapshotId& id){return mutate([&](Project& project){const auto count=std::erase_if(project.snapshots,[&](const auto& snapshot){return snapshot.id==id;});return count?OperationResult{}:OperationResult{false,{error("snapshot.missing","Instantané absent",id.value())}};});}
 
-OperationResult ProjectService::createContainer(Container container,std::vector<ContainerId> children,double extraMargin,std::optional<BlockId>owner){return mutate([container=std::move(container),children=std::move(children),extraMargin,owner](Project& project){if(container.components.empty()&&children.empty())return OperationResult{false,{error("container.empty","Le conteneur doit avoir au moins un membre",container.id.value())}};if(owner&&!project.blocks.contains(*owner))return OperationResult{false,{error("block.missing","Bloc absent",owner->value())}};for(auto child:children)if(!project.schematic.containers().contains(child)||child==container.id)return OperationResult{false,{error("container.child.missing","Sous-conteneur absent",child.value())}};if(owner)for(const auto&[blockId,block]:project.blocks)if(blockId!=*owner&&std::ranges::any_of(children,[&](ContainerId child){return std::ranges::find(block.containers,child)!=block.containers.end();}))return OperationResult{false,{error("container.block.scope","Un sous-conteneur appartient à un autre bloc",blockId.value())}};auto id=container.id;for(const auto&[otherId,other]:project.schematic.containers()){auto updated=other;std::erase_if(updated.components,[&](auto component){return std::ranges::find(container.components,component)!=container.components.end();});if(updated.components!=other.components){auto result=project.schematic.updateContainer(updated);if(!result.accepted)return result;}}auto result=project.schematic.addContainer(container);if(!result.accepted)return result;for(auto child:children){auto updated=project.schematic.containers().at(child);updated.parent=id;result=project.schematic.updateContainer(std::move(updated));if(!result.accepted)return result;}if(owner){auto&block=project.blocks.at(*owner);for(const auto child:children)std::erase(block.containers,child);const auto grouped=containerMembers(project,id);std::erase_if(block.components,[&](ComponentId component){return grouped.contains(component);});if(std::ranges::find(block.containers,id)==block.containers.end())block.containers.push_back(id);}project.presentation.containers[id]={{},extraMargin};return validateBlocks(project);});}
+OperationResult ProjectService::createContainer(Container container,std::vector<ContainerId> children,double extraMargin,std::optional<BlockId>owner){return mutate([container=std::move(container),children=std::move(children),extraMargin,owner](Project& project){if(container.components.empty()&&container.blocks.empty()&&children.empty())return OperationResult{false,{error("container.empty","Le conteneur doit avoir au moins un membre",container.id.value())}};if(owner&&!project.blocks.contains(*owner))return OperationResult{false,{error("block.missing","Bloc absent",owner->value())}};for(auto child:children)if(!project.schematic.containers().contains(child)||child==container.id)return OperationResult{false,{error("container.child.missing","Sous-conteneur absent",child.value())}};if(owner)for(const auto&[blockId,block]:project.blocks)if(blockId!=*owner&&std::ranges::any_of(children,[&](ContainerId child){return std::ranges::find(block.containers,child)!=block.containers.end();}))return OperationResult{false,{error("container.block.scope","Un sous-conteneur appartient à un autre bloc",blockId.value())}};auto id=container.id;for(const auto&[otherId,other]:project.schematic.containers()){auto updated=other;std::erase_if(updated.components,[&](auto component){return std::ranges::find(container.components,component)!=container.components.end();});if(updated.components!=other.components){auto result=project.schematic.updateContainer(updated);if(!result.accepted)return result;}}auto result=project.schematic.addContainer(container);if(!result.accepted)return result;for(auto child:children){auto updated=project.schematic.containers().at(child);updated.parent=id;result=project.schematic.updateContainer(std::move(updated));if(!result.accepted)return result;}if(owner){auto&block=project.blocks.at(*owner);for(const auto child:children)std::erase(block.containers,child);const auto grouped=containerMembers(project,id);std::erase_if(block.components,[&](ComponentId component){return grouped.contains(component);});if(std::ranges::find(block.containers,id)==block.containers.end())block.containers.push_back(id);}project.presentation.containers[id]={{},extraMargin};return validateBlocks(project);});}
 
 OperationResult ProjectService::updateContainer(Container container,double extraMargin){return mutate([container=std::move(container),extraMargin](Project& project){auto id=container.id;for(const auto&[otherId,other]:project.schematic.containers())if(otherId!=id){auto updated=other;std::erase_if(updated.components,[&](auto component){return std::ranges::find(container.components,component)!=container.components.end();});if(updated.components!=other.components){auto result=project.schematic.updateContainer(updated);if(!result.accepted)return result;}}auto result=project.schematic.updateContainer(container);if(!result.accepted)return result;project.presentation.containers[id].extraMargin=extraMargin;return validateBlocks(project);});}
 
@@ -916,6 +945,9 @@ OperationResult ProjectService::deleteContainer(const ContainerId& id) {
         if (removed.parent) {
             auto parent = project.schematic.containers().at(*removed.parent);
             parent.components.insert(parent.components.end(), removed.components.begin(), removed.components.end());
+            for (const auto& block : removed.blocks)
+                if (std::ranges::find(parent.blocks, block) == parent.blocks.end())
+                    parent.blocks.push_back(block);
             result = project.schematic.updateContainer(std::move(parent));
             if (!result.accepted) return result;
         }
@@ -938,16 +970,21 @@ OperationResult ProjectService::deleteContainer(const ContainerId& id) {
     });
 }
 
-OperationResult ProjectService::setContainerEnabled(const ContainerId& id,bool enabled,std::optional<ModeId> modeId){return mutate([&](Project& project){if(!project.schematic.containers().contains(id))return OperationResult{false,{error("container.missing","Conteneur absent",id.value())}};if(modeId&&!project.modes.contains(*modeId))return OperationResult{false,{error("mode.missing","Mode absent",modeId->value())}};std::vector<ComponentId> members;std::function<void(ContainerId)>collect=[&](ContainerId current){const auto& container=project.schematic.containers().at(current);members.insert(members.end(),container.components.begin(),container.components.end());for(const auto&[childId,child]:project.schematic.containers())if(child.parent==current)collect(childId);};collect(id);for(auto componentId:members){if(modeId)project.modes.at(*modeId).states[componentId]=enabled;else{auto component=project.schematic.components().at(componentId);component.enabled=enabled;auto result=project.schematic.updateComponent(std::move(component));if(!result.accepted)return result;}}return modeId?validateModes(project):OperationResult{};});}
+OperationResult ProjectService::setContainerEnabled(const ContainerId& id,bool enabled,std::optional<ModeId> modeId){return mutate([&](Project& project){if(!project.schematic.containers().contains(id))return OperationResult{false,{error("container.missing","Conteneur absent",id.value())}};if(modeId&&!project.modes.contains(*modeId))return OperationResult{false,{error("mode.missing","Mode absent",modeId->value())}};const auto members = containerResultMembers(project, id);for(auto componentId:members){if(modeId)project.modes.at(*modeId).states[componentId]=enabled;else{auto component=project.schematic.components().at(componentId);component.enabled=enabled;auto result=project.schematic.updateComponent(std::move(component));if(!result.accepted)return result;}}return modeId?validateModes(project):OperationResult{};});}
 OperationResult ProjectService::createBlock(HierarchicalBlock block){return mutate([block=std::move(block)](Project&project){if(block.id.empty()||project.blocks.contains(block.id))return OperationResult{false,{error("block.id","Identifiant de bloc invalide",block.id.value())}};const auto id=block.id;project.blocks[id]=block;auto result=validateBlocks(project);if(!result.accepted)project.blocks.erase(id);return result;});}
 BlockCreationResult ProjectService::createBlockFromSelection(std::string name,std::optional<BlockId>parent,std::vector<ComponentId>components,std::vector<ContainerId>containers,std::vector<BlockId>childBlocks){BlockCreationResult output;const auto blockId=newId<BlockTag>();std::vector<BlockPortId>createdPorts;output.operation=mutate([&](Project&project){
     if(name.empty())return OperationResult{false,{error("block.name","Le nom du bloc est vide")}};if(parent&&!project.blocks.contains(*parent))return OperationResult{false,{error("block.missing","Bloc parent absent",parent->value())}};if(components.empty()&&containers.empty()&&childBlocks.empty())return OperationResult{false,{error("block.selection.empty","Sélection vide")}};
     std::sort(components.begin(),components.end());components.erase(std::unique(components.begin(),components.end()),components.end());std::sort(containers.begin(),containers.end());containers.erase(std::unique(containers.begin(),containers.end()),containers.end());std::sort(childBlocks.begin(),childBlocks.end());childBlocks.erase(std::unique(childBlocks.begin(),childBlocks.end()),childBlocks.end());
     for(const auto id:components)if(!project.schematic.components().contains(id)||componentScope(project,id)!=parent)return OperationResult{false,{error("block.selection.scope","Composant hors du schéma actif",id.value())}};
     for(const auto id:childBlocks)if(!project.blocks.contains(id)||project.blocks.at(id).parent!=parent)return OperationResult{false,{error("block.selection.scope","Bloc enfant hors du schéma actif",id.value())}};
-    auto containerOwner=[&](ContainerId id)->std::optional<BlockId>{for(const auto&[candidateId,candidate]:project.blocks)for(const auto root:candidate.containers)if(containerSubtree(project,root).contains(id))return candidateId;return std::nullopt;};
-    for(const auto id:containers)if(!project.schematic.containers().contains(id))return OperationResult{false,{error("block.selection.container","Conteneur absent",id.value())}};else if(containerOwner(id)!=parent)return OperationResult{false,{error("block.selection.scope","Conteneur hors du schéma actif",id.value())}};
+
+    for(const auto id:containers)if(!project.schematic.containers().contains(id))return OperationResult{false,{error("block.selection.container","Conteneur absent",id.value())}};else if(containerScope(project,id)!=parent)return OperationResult{false,{error("block.selection.scope","Conteneur hors du schéma actif",id.value())}};
     std::set<ContainerId>selectedContainers(containers.begin(),containers.end());std::vector<ContainerId>containerRoots;for(const auto id:containers){auto ancestor=project.schematic.containers().at(id).parent;bool nested=false;while(ancestor){if(selectedContainers.contains(*ancestor)){nested=true;break;}ancestor=project.schematic.containers().at(*ancestor).parent;}if(!nested)containerRoots.push_back(id);}
+    for (const auto& root : containerRoots)
+        for (const auto& member : containerSubtree(project, root))
+            for (const auto& block : project.schematic.containers().at(member).blocks)
+                if (std::ranges::find(childBlocks, block) == childBlocks.end())
+                    childBlocks.push_back(block);
     std::set<BlockId>insideBlocks;std::function<void(BlockId)>collectBlocks=[&](BlockId id){if(!insideBlocks.insert(id).second)return;for(const auto&[childId,child]:project.blocks)if(child.parent==id)collectBlocks(childId);};for(const auto id:childBlocks)collectBlocks(id);
     std::set<ComponentId>inside(components.begin(),components.end());for(const auto id:containerRoots){auto members=containerMembers(project,id);inside.insert(members.begin(),members.end());}for(const auto id:childBlocks){auto members=blockMembers(project,id);inside.insert(members.begin(),members.end());}
     std::erase_if(components,[&](ComponentId id){for(const auto container:containerRoots)if(containerMembers(project,container).contains(id))return true;for(const auto child:childBlocks)if(blockMembers(project,child).contains(id))return true;return false;});
@@ -956,9 +993,10 @@ BlockCreationResult ProjectService::createBlockFromSelection(std::string name,st
     if(parent){auto&owner=project.blocks.at(*parent);for(const auto id:components)std::erase(owner.components,id);for(const auto id:containerRoots)std::erase(owner.containers,id);}
     HierarchicalBlock block{blockId,std::move(name),parent};block.components=components;block.containers=containerRoots;project.blocks.emplace(blockId,std::move(block));for(const auto id:childBlocks)project.blocks.at(id).parent=blockId;
     const auto bounds=memberBounds(project,inside,insideBlocks);project.presentation.blocks[blockId]={{bounds.valid?bounds.left-30.0:0.0,bounds.valid?bounds.top-80.0:0.0}};
+    if (const auto result = pruneContainerBlockReferences(project); !result.accepted) return result;
     auto result=partitionBoundary(project,blockId,inside,insideBlocks,&createdPorts);if(!result.accepted)return result;return validateBlocks(project);
 });if(output.operation.accepted){output.blockId=blockId;output.createdPorts=std::move(createdPorts);}return output;}
-OperationResult ProjectService::updateBlock(HierarchicalBlock block){return mutate([block=std::move(block)](Project&project)mutable{if(!project.blocks.contains(block.id))return OperationResult{false,{error("block.missing","Bloc absent",block.id.value())}};for(auto&port:block.ports){if(!project.schematic.nets().contains(port.internalRail))return OperationResult{false,{error("rail.missing","Rail interne absent",port.internalRail.value())}};auto renamed=project.schematic.renameNet(port.internalRail,port.name);if(!renamed.accepted)return renamed;port.name=project.schematic.nets().at(port.internalRail).name;}project.blocks[block.id]=std::move(block);return validateBlocks(project);});}
+OperationResult ProjectService::updateBlock(HierarchicalBlock block){return mutate([block=std::move(block)](Project&project)mutable{if(!project.blocks.contains(block.id))return OperationResult{false,{error("block.missing","Bloc absent",block.id.value())}};for(auto&port:block.ports){if(!project.schematic.nets().contains(port.internalRail))return OperationResult{false,{error("rail.missing","Rail interne absent",port.internalRail.value())}};auto renamed=project.schematic.renameNet(port.internalRail,port.name);if(!renamed.accepted)return renamed;port.name=project.schematic.nets().at(port.internalRail).name;}project.blocks[block.id]=std::move(block);if(const auto result=pruneContainerBlockReferences(project);!result.accepted)return result;return validateBlocks(project);});}
 OperationResult ProjectService::deleteBlock(const BlockId& id, BlockDeletion deletion) {
     return mutate([&](Project& project) -> OperationResult {
         const auto found = project_.blocks.find(id);
@@ -1015,6 +1053,8 @@ OperationResult ProjectService::deleteBlock(const BlockId& id, BlockDeletion del
             auto result = removeContainer(removeContainer, container);
             if (!result.accepted) return result;
         }
+
+        if (const auto result = pruneContainerBlockReferences(project); !result.accepted) return result;
 
         std::set<ConnectionId> remainingConnections;
         for (const auto& [railId, original] : project_.schematic.nets()) {
@@ -1145,7 +1185,17 @@ BlockPromotionResult ProjectService::promoteContainerToBlock(const ContainerId& 
 
         const auto source = found->second;
         const auto subtree = containerSubtree(project, containerId);
-        const auto inside = containerMembers(project, containerId);
+        const auto inside = containerResultMembers(project, containerId);
+        std::set<BlockId> groupedBlocks;
+        std::set<BlockId> insideBlocks;
+        for (const auto& member : subtree)
+            for (const auto& block : project.schematic.containers().at(member).blocks)
+                groupedBlocks.insert(block);
+        for (const auto& [id, block] : project.blocks)
+            if (std::ranges::any_of(groupedBlocks, [&](const auto& root) {
+                    return id == root || strictBlockDescendant(project, id, root);
+                }))
+                insideBlocks.insert(id);
         std::optional<BlockId> owner;
         for (const auto& [candidateId, block] : project.blocks)
             if (std::ranges::any_of(block.containers, [&](ContainerId id) { return subtree.contains(id); })) {
@@ -1159,9 +1209,10 @@ BlockPromotionResult ProjectService::promoteContainerToBlock(const ContainerId& 
         for (const auto& [childId, child] : project.schematic.containers())
             if (child.parent == containerId) block.containers.push_back(childId);
 
+        const auto directMembers = containerMembers(project, containerId);
         for (auto& [otherId, other] : project.blocks) {
             (void)otherId;
-            std::erase_if(other.components, [&](ComponentId id) { return inside.contains(id); });
+            std::erase_if(other.components, [&](ComponentId id) { return directMembers.contains(id); });
             std::erase_if(other.containers, [&](ContainerId id) { return subtree.contains(id); });
         }
         std::vector<Container> children;
@@ -1206,8 +1257,11 @@ BlockPromotionResult ProjectService::promoteContainerToBlock(const ContainerId& 
             }
         }
         project.blocks.emplace(blockId, std::move(block));
+        for (const auto& child : groupedBlocks)
+            project.blocks.at(child).parent = blockId;
+        if (const auto result = pruneContainerBlockReferences(project); !result.accepted) return result;
         for(auto&[ownerId,ownerBlock]:project.blocks){(void)ownerId;if(!ownerBlock.board)continue;for(auto&association:ownerBlock.board->associations)if(const auto*target=std::get_if<ContainerId>(&association.target);target&&*target==containerId)association.target=blockId;}
-        auto partition=partitionBoundary(project,blockId,inside,{},&createdPorts);if(!partition.accepted)return partition;return validateBlocks(project);
+        auto partition=partitionBoundary(project,blockId,inside,insideBlocks,&createdPorts);if(!partition.accepted)return partition;return validateBlocks(project);
     });
     if (output.operation.accepted) {
         output.blockId = blockId;
@@ -1245,6 +1299,21 @@ OperationResult ProjectService::addBlockPort(const BlockId& blockId, const RailI
         }
         if(!attached&&direction==PortDirection::Output){std::optional<PortId>producer;for(const auto&connection:project.schematic.nets().at(railId).connections)for(auto endpoint:{connection.endpointA,connection.endpointB})if(endpoint&&project.schematic.ports().at(*endpoint).direction==PortDirection::Output)producer=endpoint;if(!producer)return OperationResult{false,{error("block.port.source.missing","Aucun producteur interne sur ce rail",railId.value())}};Connection branch{newId<ConnectionTag>()};branch.endpointA=producer;branch.blockEndpointB=portId;auto r=project.schematic.addConnection(railId,branch);if(!r.accepted)return r;}
         return validateBlocks(project);
+    });
+}
+
+OperationResult ProjectService::setBlockPortNoConnect(const BlockId& blockId, const BlockPortId& portId,
+                                                     bool internal, bool marked) {
+    return mutate([&](Project& project) {
+        const auto block = project.blocks.find(blockId);
+        if (block != project.blocks.end()) {
+            auto port = std::ranges::find(block->second.ports, portId, &BlockPort::id);
+            if (port != block->second.ports.end()) {
+                (internal ? port->internalNc : port->externalNc) = marked;
+                return OperationResult{};
+            }
+        }
+        return OperationResult{false, {error("block.port.missing", "Port de bloc absent", portId.value())}};
     });
 }
 

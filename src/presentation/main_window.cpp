@@ -115,7 +115,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   connect(view_, &QWidget::customContextMenuRequested, this,
           [this](const QPoint &position) {
             QMenu menu(this);
-            addRailReferenceActions(menu, view_->itemAt(position));
+            auto *target = view_->itemAt(position);
+            addBlockPortNoConnectAction(menu, target);
+            addRailReferenceActions(menu, target);
             auto *clicked=view_->itemAt(position);while(clicked&&clicked->data(1).toString()!="block")clicked=clicked->parentItem();
             if(clicked&&clicked->data(1).toString()=="block"){
               const BlockId blockId{clicked->data(0).toString().toStdString()};clicked->setSelected(true);
@@ -427,7 +429,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   containerLayout->addLayout(containerForm);
   containerMembers_ = new QTableWidget(0, 2, containerInspectorPanel_);
   containerMembers_->setObjectName("containerInspectorMembers");
-  containerMembers_->setHorizontalHeaderLabels({"Composant", "Membre"});
+  containerMembers_->setHorizontalHeaderLabels({"Élément", "Membre"});
   containerMembers_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
   containerMembers_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
   containerLayout->addWidget(containerMembers_);
@@ -1377,6 +1379,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       symbol->setData(0,QString::fromStdString(model.id.value()));symbol->setData(1,"hierarchical-port");symbol->setData(2,QString::fromStdString(activeBlock_->value()));
       const auto internalDirection=model.direction==PortDirection::Input?PortDirection::Output:PortDirection::Input;
       auto*connector=new PortGraphicsItem(internalDirection,[this,b=*activeBlock_,p=model.id](QPointF point){dropInternalBlockPort(b,p,point);},[](bool){});connector->setParentItem(symbol);connector->setPos(0,0);connector->setData(0,QString::fromStdString(model.id.value()));connector->setData(1,"hierarchical-port");connector->setData(2,QString::fromStdString(activeBlock_->value()));
+      connector->setNoConnect(model.internalNc);
+      if (model.internalNc)
+        connector->setToolTip("Face interne volontairement non connectée (NC)");
       const auto saved=service_.project().presentation.blockPorts.find(model.id);
       if(saved!=service_.project().presentation.blockPorts.end())symbol->setPos(saved->second.position.x,saved->second.position.y);
       else {const int index=model.direction==PortDirection::Input?in++:out++;symbol->setPos(model.direction==PortDirection::Input?-180.0:520.0,40.0+index*64.0);}
@@ -1412,7 +1417,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       port->setParentItem(item);
       const int index=portModel.direction==PortDirection::Input?inputIndex++:outputIndex++;(void)index;
       port->setPos(item->portAnchor(portModel.id));
-      port->setToolTip(QString::fromStdString(portModel.name));
+      port->setNoConnect(portModel.externalNc);
+      port->setToolTip(QString::fromStdString(portModel.name) +
+                       (portModel.externalNc ? " — Non connecté (NC)" : ""));
       port->setData(0,QString::fromStdString(portModel.id.value()));port->setData(1,"block-port");port->setData(2,QString::fromStdString(blockId.value()));
     }
     blockItems[blockId]=item;
@@ -1429,6 +1436,12 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     for (auto componentId : container.components)
       if (items.contains(componentId)) {
         auto rect = items[componentId]->sceneBoundingRect();
+        bounds = initialized ? bounds.united(rect) : rect;
+        initialized = true;
+      }
+    for (const auto &blockId : container.blocks)
+      if (const auto card = blockItems.find(blockId); card != blockItems.end()) {
+        const auto rect = card->second->sceneBoundingRect();
         bounds = initialized ? bounds.united(rect) : rect;
         initialized = true;
       }
@@ -1472,20 +1485,24 @@ void MainWindow::renderScene(CalculationBundle bundle) {
         themedIcon(":/icons/resources/container.svg", palette()).pixmap(24, 24),
         containerResult.input.value, containerResult.output.value,
         containerResult.loss.value, lossLimit};
+    std::map<ComponentId, QGraphicsItem *> groupedComponents;
+    std::map<BlockId, QGraphicsItem *> groupedBlocks;
+    const auto collectCards = [&](auto &&recurse, const ContainerId &current) -> void {
+      const auto &group = service_.project().schematic.containers().at(current);
+      for (const auto &component : group.components)
+        if (items.contains(component))
+          groupedComponents.emplace(component, items.at(component));
+      for (const auto &block : group.blocks)
+        if (blockItems.contains(block))
+          groupedBlocks.emplace(block, blockItems.at(block));
+      for (const auto &[childId, child] : service_.project().schematic.containers())
+        if (child.parent == current)
+          recurse(recurse, childId);
+    };
+    collectCards(collectCards, id);
     auto *frame = new ContainerFrameItem(bounds, std::move(frameContent),
                                           [this, id] {
-      std::vector<ComponentId> members;
-      std::function<void(ContainerId)> collect = [&](ContainerId current) {
-        const auto &value =
-            service_.project().schematic.containers().at(current);
-        members.insert(members.end(), value.components.begin(),
-                       value.components.end());
-        for (const auto &[childId, child] :
-             service_.project().schematic.containers())
-          if (child.parent == current)
-            collect(childId);
-      };
-      collect(id);
+      const auto members = containerResultMembers(service_.project(), id);
       bool allOn = !members.empty();
       for (auto componentId : members) {
         const auto &component =
@@ -1498,6 +1515,20 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       auto command = service_.setContainerEnabled(id, !allOn, activeMode_);
       if (!command.accepted)
         QMessageBox::warning(this, "Conteneur", firstDiagnostic(command));
+      refreshScene();
+    }, [this, groupedComponents = std::move(groupedComponents),
+         groupedBlocks = std::move(groupedBlocks)](QPointF delta) {
+      service_.mutate([&](Project &project) {
+        for (const auto &[component, card] : groupedComponents) {
+          const auto position = card->pos() + delta;
+          project.presentation.components[component] = {{position.x(), position.y()}};
+        }
+        for (const auto &[block, card] : groupedBlocks) {
+          const auto position = card->pos() + delta;
+          project.presentation.blocks[block] = {{position.x(), position.y()}};
+        }
+        return OperationResult{};
+      });
       refreshScene();
     });
     frame->setData(0, QString::fromStdString(id.value()));
@@ -1845,7 +1876,7 @@ void MainWindow::rebuildBlockInspector(){
   blockParentEdit_->clear();blockParentEdit_->addItem("Projet",QString{});for(const auto&[candidateId,candidate]:service_.project().blocks){if(candidateId==id)continue;bool descendant=false;auto parent=candidate.parent;while(parent){if(*parent==id){descendant=true;break;}parent=service_.project().blocks.at(*parent).parent;}if(!descendant)blockParentEdit_->addItem(QString::fromStdString(candidate.name),QString::fromStdString(candidateId.value()));}const auto parentValue=block.parent?QString::fromStdString(block.parent->value()):QString{};blockParentEdit_->setCurrentIndex(std::max(0,blockParentEdit_->findData(parentValue)));
   blockMembersTable_->setRowCount(0);auto addMember=[&](QString name,QString type,QString value,bool checked,bool editable=true){const int row=blockMembersTable_->rowCount();blockMembersTable_->insertRow(row);auto*n=new QTableWidgetItem(name);n->setData(Qt::UserRole,type);n->setData(Qt::UserRole+1,value);blockMembersTable_->setItem(row,0,n);auto*c=new QTableWidgetItem;c->setFlags(editable?(c->flags()|Qt::ItemIsUserCheckable):(c->flags()&~Qt::ItemIsEnabled));c->setCheckState(checked?Qt::Checked:Qt::Unchecked);blockMembersTable_->setItem(row,1,c);};
   for(const auto&[cid,c]:service_.project().schematic.components())addMember(QString::fromStdString(c.name),"component",QString::fromStdString(cid.value()),std::ranges::find(block.components,cid)!=block.components.end());for(const auto&[cid,c]:service_.project().schematic.containers())addMember(QString::fromStdString(c.name),"container",QString::fromStdString(cid.value()),std::ranges::find(block.containers,cid)!=block.containers.end());for(const auto&[childId,child]:service_.project().blocks)if(child.parent==id)addMember(QString("Bloc enfant : %1").arg(QString::fromStdString(child.name)),"child",QString::fromStdString(childId.value()),true,false);
-  blockPortsTable_->setRowCount(int(block.ports.size()));for(int row=0;row<int(block.ports.size());++row){const auto&p=block.ports[std::size_t(row)];auto*n=new QTableWidgetItem(QString::fromStdString(p.name));n->setData(Qt::UserRole,QString::fromStdString(p.id.value()));blockPortsTable_->setItem(row,0,n);auto*d=new QTableWidgetItem(p.direction==PortDirection::Input?"Entrée":"Sortie");blockPortsTable_->setItem(row,1,d);const auto rail=service_.project().schematic.nets().find(p.internalRail);const auto identity=rail==service_.project().schematic.nets().end()?std::optional<std::string>{}:resolvedRailIdentity(service_.project(),p.internalRail);auto*r=new QTableWidgetItem(rail==service_.project().schematic.nets().end()?"?":QString::fromStdString(identity.value_or(rail->second.name)));r->setData(Qt::UserRole,QString::fromStdString(p.internalRail.value()));r->setFlags(r->flags()&~Qt::ItemIsEditable);blockPortsTable_->setItem(row,2,r);QString state="OK";if(latestAnalysis_)for(const auto&diag:latestAnalysis_->diagnostics)if(diag.entityId==p.id.value()){state=diag.code=="block.port.unused"?"Inutilisé":diag.code=="block.port.direction"?"Direction incompatible":"Attention";break;}auto*s=new QTableWidgetItem(state);s->setFlags(s->flags()&~Qt::ItemIsEditable);blockPortsTable_->setItem(row,3,s);}
+  blockPortsTable_->setRowCount(int(block.ports.size()));for(int row=0;row<int(block.ports.size());++row){const auto&p=block.ports[std::size_t(row)];auto*n=new QTableWidgetItem(QString::fromStdString(p.name));n->setData(Qt::UserRole,QString::fromStdString(p.id.value()));blockPortsTable_->setItem(row,0,n);auto*d=new QTableWidgetItem(p.direction==PortDirection::Input?"Entrée":"Sortie");blockPortsTable_->setItem(row,1,d);const auto rail=service_.project().schematic.nets().find(p.internalRail);const auto identity=rail==service_.project().schematic.nets().end()?std::optional<std::string>{}:resolvedRailIdentity(service_.project(),p.internalRail);auto*r=new QTableWidgetItem(rail==service_.project().schematic.nets().end()?"?":QString::fromStdString(identity.value_or(rail->second.name)));r->setData(Qt::UserRole,QString::fromStdString(p.internalRail.value()));r->setFlags(r->flags()&~Qt::ItemIsEditable);blockPortsTable_->setItem(row,2,r);QString state=p.internalNc&&p.externalNc?"NC interne et externe":p.internalNc?"NC interne":p.externalNc?"NC externe":"OK";if(latestAnalysis_)for(const auto&diag:latestAnalysis_->diagnostics)if(diag.entityId==p.id.value()){state=diag.code=="block.port.unused"?"Inutilisé":diag.code=="block.port.direction"?"Direction incompatible":"Attention";break;}auto*s=new QTableWidgetItem(state);s->setFlags(s->flags()&~Qt::ItemIsEditable);blockPortsTable_->setItem(row,3,s);}
   const auto selected = std::ranges::find(block.ports, selectedPort.toStdString(),
       [](const BlockPort& port) { return port.id.value(); });
   const int row = selected == block.ports.end() ? -1
@@ -2086,6 +2117,35 @@ void MainWindow::updateRailLabelPosition(const RailId &id, double x, double y) {
   if (!result.accepted)
     QMessageBox::warning(this, "Rail", firstDiagnostic(result));
   QTimer::singleShot(0, this, [this] { refreshScene(); });
+}
+
+void MainWindow::addBlockPortNoConnectAction(QMenu &menu, QGraphicsItem *item) {
+  if (!item)
+    return;
+  const auto kind = item->data(1).toString();
+  const bool internal = kind == "hierarchical-port";
+  if (!internal && kind != "block-port")
+    return;
+  const BlockId blockId{item->data(2).toString().toStdString()};
+  const BlockPortId portId{item->data(0).toString().toStdString()};
+  const auto &project = service_.project();
+  const auto block = project.blocks.find(blockId);
+  if (block == project.blocks.end())
+    return;
+  const auto port = std::ranges::find(block->second.ports, portId, &BlockPort::id);
+  if (port == block->second.ports.end())
+    return;
+  const bool marked = internal ? port->internalNc : port->externalNc;
+  auto *action = menu.addAction(marked ? "Retirer le marquage NC" : "Marquer comme non connecté (NC)",
+                                this, [this, blockId, portId, internal, marked] {
+    const auto result = service_.setBlockPortNoConnect(blockId, portId, internal, !marked);
+    if (result.accepted)
+      notifyProjectChanged();
+    else
+      QMessageBox::warning(this, "Port de bloc", firstDiagnostic(result));
+  });
+  action->setEnabled(marked || !blockPortFaceConnected(project, block->second, *port, internal));
+  menu.addSeparator();
 }
 
 void MainWindow::addRailReferenceActions(QMenu &menu, QGraphicsItem *item) {
@@ -2617,16 +2677,19 @@ void MainWindow::updateBlockProfileThreshold(QTableWidgetItem *item) {
 void MainWindow::createContainer() {
   std::vector<ComponentId> members;
   std::vector<ContainerId> children;
+  std::vector<BlockId> blocks;
   for (auto *item : scene_->selectedItems()) {
     if (item->data(1).toString() == "component")
       members.emplace_back(item->data(0).toString().toStdString());
     else if (item->data(1).toString() == "container")
       children.emplace_back(item->data(0).toString().toStdString());
+    else if (item->data(1).toString() == "block")
+      blocks.emplace_back(item->data(0).toString().toStdString());
   }
-  if (members.empty() && children.empty()) {
+  if (members.empty() && children.empty() && blocks.empty()) {
     QMessageBox::information(
         this, "Conteneur",
-        "Sélectionnez au moins un composant ou un conteneur.");
+        "Sélectionnez au moins un composant, un bloc ou un conteneur.");
     return;
   }
   bool accepted = false;
@@ -2635,7 +2698,7 @@ void MainWindow::createContainer() {
   if (!accepted)
     return;
   Container container{
-      newId<ContainerTag>(), name.toStdString(), {}, std::move(members)};
+      newId<ContainerTag>(), name.toStdString(), {}, std::move(members), std::move(blocks)};
   auto id = container.id;
   auto result =
       service_.createContainer(std::move(container), std::move(children), 0.0,
@@ -2720,17 +2783,23 @@ void MainWindow::showContainerInInspector(const ContainerId &id) {
     containerMembers_->setItem(row, 0, name);
     containerMembers_->setItem(row, 1, member);
   }
-  std::vector<ComponentId> descendants;
-  std::function<void(ContainerId)> collect = [&](ContainerId current) {
-    const auto &value = service_.project().schematic.containers().at(current);
-    descendants.insert(descendants.end(), value.components.begin(),
-                       value.components.end());
-    for (const auto &[childId, child] :
-         service_.project().schematic.containers())
-      if (child.parent == current)
-        collect(childId);
-  };
-  collect(*inspectedContainer_);
+  for (const auto &[id, block] : service_.project().blocks) {
+    if (block.parent != activeBlock_)
+      continue;
+    const auto row = containerMembers_->rowCount();
+    containerMembers_->insertRow(row);
+    auto *name = new QTableWidgetItem(QString("Bloc · %1").arg(QString::fromStdString(block.name)));
+    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+    auto *member = new QTableWidgetItem;
+    member->setData(Qt::UserRole, QString::fromStdString(id.value()));
+    member->setData(Qt::UserRole + 1, true);
+    member->setFlags((member->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
+    member->setCheckState(std::ranges::find(container.blocks, id) != container.blocks.end()
+                              ? Qt::Checked : Qt::Unchecked);
+    containerMembers_->setItem(row, 0, name);
+    containerMembers_->setItem(row, 1, member);
+  }
+  const auto descendants = containerResultMembers(service_.project(), *inspectedContainer_);
   int onCount = 0;
   for (auto id : descendants) {
     const auto &component = service_.project().schematic.components().at(id);
@@ -2764,11 +2833,16 @@ void MainWindow::applyContainer() {
           ? std::optional<ContainerId>{}
           : std::optional<ContainerId>{ContainerId{parent.toStdString()}};
   container.components.clear();
+  container.blocks.clear();
   for (int row = 0; row < containerMembers_->rowCount(); ++row) {
-    auto *item = containerMembers_->item(row, 1);
-    if (item && item->checkState() == Qt::Checked)
-      container.components.emplace_back(
-          item->data(Qt::UserRole).toString().toStdString());
+    const auto *item = containerMembers_->item(row, 1);
+    if (!item || item->checkState() != Qt::Checked)
+      continue;
+    const auto id = item->data(Qt::UserRole).toString().toStdString();
+    if (item->data(Qt::UserRole + 1).toBool())
+      container.blocks.emplace_back(id);
+    else
+      container.components.emplace_back(id);
   }
   auto result =
       service_.updateContainer(std::move(container), containerMargin_->value());

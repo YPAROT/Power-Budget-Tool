@@ -219,7 +219,7 @@ QJsonObject projectToJson(const Project& project) {
     for (const auto& [id, container] : project.schematic.containers()) {
         QJsonObject object{{"id", toQString(id.value())},
                            {"name", toQString(container.name)},
-                           {"components", idsToJson(container.components)}};
+                           {"components", idsToJson(container.components)}}; if (!container.blocks.empty()) object["blocks"] = idsToJson(container.blocks);
         if (container.parent) {
             object["parent"] = toQString(container.parent->value());
         }
@@ -235,7 +235,7 @@ QJsonObject projectToJson(const Project& project) {
         QJsonObject object{{"id",toQString(id.value())},{"name",toQString(block.name)},
                            {"components",idsToJson(block.components)},{"containers",idsToJson(block.containers)}};
         if(block.parent)object["parent"]=toQString(block.parent->value());
-        QJsonArray ports;for(const auto&port:block.ports)ports.append(QJsonObject{{"id",toQString(port.id.value())},{"name",toQString(port.name)},{"direction",int(port.direction)},{"internalRail",toQString(port.internalRail.value())}});object["ports"]=ports;
+        QJsonArray ports;for(const auto&port:block.ports)ports.append(QJsonObject{{"id",toQString(port.id.value())},{"name",toQString(port.name)},{"direction",int(port.direction)},{"internalRail",toQString(port.internalRail.value())},{"internalNc",port.internalNc},{"externalNc",port.externalNc}});object["ports"]=ports;
         if(block.board)object["board"]=boardToJson(*block.board);
         blocks.append(object);
     }
@@ -379,6 +379,8 @@ LoadResult loadProject(const QJsonObject& root) {
         for (const auto& component : object["components"].toArray()) {
             container.components.emplace_back(toString(component));
         }
+        for (const auto& block : object["blocks"].toArray())
+            container.blocks.emplace_back(toString(block));
         pendingContainers.push_back(std::move(container));
     }
     while (!pendingContainers.empty()) {
@@ -396,7 +398,7 @@ LoadResult loadProject(const QJsonObject& root) {
         if(object.contains("parent"))block.parent=BlockId{toString(object["parent"])};
         for(const auto&component:object["components"].toArray())block.components.emplace_back(toString(component));
         for(const auto&container:object["containers"].toArray())block.containers.emplace_back(toString(container));
-        for(const auto&entry:object["ports"].toArray()){const auto port=entry.toObject();block.ports.push_back({BlockPortId{toString(port["id"])},toString(port["name"]),PortDirection(port["direction"].toInt()),RailId{toString(port["internalRail"])}});}
+        for(const auto&entry:object["ports"].toArray()){const auto port=entry.toObject();block.ports.push_back({BlockPortId{toString(port["id"])},toString(port["name"]),PortDirection(port["direction"].toInt()),RailId{toString(port["internalRail"])},port["internalNc"].toBool(),port["externalNc"].toBool()});}
         if(object.contains("board"))block.board=boardFromJson(object["board"].toObject());project.blocks[block.id]=std::move(block);
     }
     if(const auto validation=validateBlocks(project);!validation.accepted)return{{},QString::fromStdString(validation.diagnostics.front().message)};

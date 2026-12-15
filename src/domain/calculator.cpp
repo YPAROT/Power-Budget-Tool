@@ -68,7 +68,7 @@ AnalysisResult Calculator::calculate(const Project&p,std::optional<ModeId>mid,st
    }
  };
  for (const auto& [id, container] : s.containers()) {
-   const auto inside = members(id);
+   const auto inside = containerResultMembers(p, id);
    auto& result = o.containers[id];
    for (const auto& component : inside) result.loss.value += o.components.at(component).loss.value;
    boundaryFlows(inside, result);
@@ -91,7 +91,7 @@ AnalysisResult Calculator::calculate(const Project&p,std::optional<ModeId>mid,st
    else if (result.poweredComponents == result.totalComponents) result.state = EntityState::Powered;
    boundaryFlows(inside, result);
    for (const auto& port : block.ports) {
-     if (railForExternalFace(block, port)) continue;
+     if (port.externalNc || railForExternalFace(block, port)) continue;
      if (port.direction == PortDirection::Input) {
        result.state = EntityState::Error;
        o.status = AnalysisStatus::Incomplete;

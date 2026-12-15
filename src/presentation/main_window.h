@@ -113,6 +113,7 @@ private:
   void updateRailLabelPosition(const domain::RailId &, double, double);
   void clearInspector();
   void clearSchematicSelection();
+  void addBlockPortNoConnectAction(QMenu &, QGraphicsItem *);
   void addRailReferenceActions(QMenu &, QGraphicsItem *);
   std::optional<domain::RailId> pendingRailReference_;
   void updateRailLabelVisibility();

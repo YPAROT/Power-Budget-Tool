@@ -31,6 +31,8 @@ private slots:
     void deletesComponentAndReferencesAtomically();
     void editsRailLabelAndPositionWithUndo();
     void reusesRailThroughReferences();
+    void reportsGroupedBlocksWithoutChangingHierarchy();
+    void marksBlockPortFacesNoConnect();
     void createsParentFromComponentsAndContainers();
     void editsPowerEntityStyleWithUndo();
     void capturesAndDeletesDetailedSnapshots();
@@ -570,6 +572,63 @@ void ApplicationTests::editsAnalysisProfileWithUndo(){ProjectService service;aut
 void ApplicationTests::editsAndSwitchesOffNestedContainers(){ProjectService service;auto first=makeLoad("A",{1}),second=makeLoad("B",{2});auto firstId=first.id,secondId=second.id;QVERIFY(service.addComponent(first,{0,0}).accepted);QVERIFY(service.addComponent(second,{100,0}).accepted);Container child{newId<ContainerTag>(),"Child",{}, {firstId}};auto childId=child.id;QVERIFY(service.createContainer(child).accepted);Container parent{newId<ContainerTag>(),"Parent",{}, {secondId}};auto parentId=parent.id;QVERIFY(service.createContainer(parent).accepted);child.parent=parentId;QVERIFY(service.updateContainer(child,10).accepted);QVERIFY(service.setContainerEnabled(parentId,false).accepted);QVERIFY(!service.project().schematic.components().at(firstId).enabled);QVERIFY(!service.project().schematic.components().at(secondId).enabled);QVERIFY(service.undo());QVERIFY(service.project().schematic.components().at(firstId).enabled);QVERIFY(service.project().schematic.components().at(secondId).enabled);auto modeId=newId<ModeTag>();QVERIFY(service.createMode(modeId,"Mode").accepted);QVERIFY(service.setContainerEnabled(parentId,false,modeId).accepted);QVERIFY(!service.project().modes.at(modeId).states.at(firstId));QVERIFY(!service.project().modes.at(modeId).states.at(secondId));parent.components={firstId};QVERIFY(service.updateContainer(parent,0).accepted);QVERIFY(service.project().schematic.containers().at(childId).components.empty());}
 
 void ApplicationTests::deletesComponentAndReferencesAtomically(){ProjectService service;auto source=makeSource("Source",{12}),load=makeLoad("Load",{3});auto sourceId=source.id,loadId=load.id;QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(load,{200,0}).accepted);QVERIFY(service.dropConnection(*source.output,*load.input,{200,0}).accepted);auto connectionId=service.project().schematic.nets().begin()->second.connections.front().id;QVERIFY(service.setConnectionWaypoints(connectionId,{{50,20}}).accepted);auto modeId=newId<ModeTag>();QVERIFY(service.createMode(modeId,"Mode").accepted);Container container{newId<ContainerTag>(),"Box",{}, {loadId}};auto containerId=container.id;QVERIFY(service.createContainer(container).accepted);auto profileId=newId<ProfileTag>();QVERIFY(service.createProfile(profileId,"Limits").accepted);auto profile=service.project().profiles.at(profileId);profile.componentLossMax[loadId]={2};QVERIFY(service.updateProfile(profile).accepted);QVERIFY(service.deleteComponent(loadId).accepted);QVERIFY(!service.project().schematic.components().contains(loadId));QVERIFY(service.project().schematic.nets().empty());QVERIFY(!service.project().presentation.connections.contains(connectionId));QVERIFY(!service.project().modes.at(modeId).states.contains(loadId));QVERIFY(service.project().schematic.containers().at(containerId).components.empty());QVERIFY(!service.project().profiles.at(profileId).componentLossMax.contains(loadId));QVERIFY(service.undo());QVERIFY(service.project().schematic.components().contains(loadId));QVERIFY(!service.project().schematic.nets().empty());QVERIFY(service.project().presentation.connections.contains(connectionId));QVERIFY(service.project().modes.at(modeId).states.contains(loadId));}
+
+void ApplicationTests::reportsGroupedBlocksWithoutChangingHierarchy() {
+    ProjectService service;
+    const auto source = makeSource("Source", {12});
+    const auto converter = makeDcDcConverter("Convertisseur", {5}, {{{0}, {0.5}}});
+    const auto load = makeLoad("Charge", {5});
+    QVERIFY(service.addComponent(source, {0, 0}).accepted);
+    QVERIFY(service.addComponent(converter, {300, 0}).accepted);
+    QVERIFY(service.addComponent(load, {600, 0}).accepted);
+    QVERIFY(service.dropConnection(*source.output, *converter.input, {}).accepted);
+    QVERIFY(service.dropConnection(*converter.output, *load.input, {}).accepted);
+    const auto first = service.createBlockFromSelection("Alimentation", {}, {converter.id}, {}, {});
+    const auto second = service.createBlockFromSelection("Charge", {}, {load.id}, {}, {});
+    QVERIFY(first.operation.accepted);
+    QVERIFY(second.operation.accepted);
+    const Container group{newId<ContainerTag>(), "Groupe", {}, {}, {*first.blockId, *second.blockId}};
+    QVERIFY(service.createContainer(group).accepted);
+    QCOMPARE(service.project().blocks.at(*first.blockId).parent, std::optional<BlockId>{});
+    QCOMPARE(service.project().blocks.at(*second.blockId).parent, std::optional<BlockId>{});
+    const auto result = service.analyze().containers.at(group.id);
+    QCOMPARE(result.input.value, 10.0);
+    QCOMPARE(result.output.value, 0.0);
+    QCOMPARE(result.loss.value, 10.0);
+    QVERIFY(service.deleteContainer(group.id).accepted);
+    QVERIFY(service.project().blocks.contains(*first.blockId));
+    QVERIFY(service.project().blocks.contains(*second.blockId));
+    QVERIFY(service.undo());
+    QVERIFY(service.deleteBlock(*second.blockId, ProjectService::BlockDeletion::DeleteContents).accepted);
+    QCOMPARE(service.project().schematic.containers().at(group.id).blocks,
+             std::vector<BlockId>{*first.blockId});
+}
+
+void ApplicationTests::marksBlockPortFacesNoConnect() {
+    ProjectService service;
+    const auto source = makeSource("Source", {12});
+    const auto load = makeLoad("Charge", {5});
+    const HierarchicalBlock block{newId<BlockTag>(), "Bloc"};
+    QVERIFY(service.createBlock(block).accepted);
+    QVERIFY(service.addComponent(source, {0, 0}).accepted);
+    QVERIFY(service.addComponent(load, {300, 0}, block.id).accepted);
+    QVERIFY(service.dropConnection(*load.input, std::nullopt, {}).accepted);
+    const auto rail = service.project().schematic.nets().begin()->first;
+    QVERIFY(service.addBlockPort(block.id, rail, PortDirection::Input, "VIN").accepted);
+    const auto port = service.project().blocks.at(block.id).ports.front().id;
+
+    QVERIFY(!service.setBlockPortNoConnect(block.id, port, true, true).accepted);
+    QVERIFY(service.setBlockPortNoConnect(block.id, port, false, true).accepted);
+    const auto analysis = service.analyze();
+    QVERIFY(std::ranges::none_of(analysis.diagnostics, [](const auto& diagnostic) {
+        return diagnostic.code == "block.port.input.unconnected";
+    }));
+    QVERIFY(analysis.components.at(load.id).state != EntityState::Powered);
+    QVERIFY(!service.connectToBlockPort(block.id, port, *source.output).accepted);
+    QVERIFY(service.setBlockPortNoConnect(block.id, port, false, false).accepted);
+    QVERIFY(service.connectToBlockPort(block.id, port, *source.output).accepted);
+    QCOMPARE(service.analyze().components.at(load.id).state, EntityState::Powered);
+}
 
 void ApplicationTests::reusesRailThroughReferences() {
     ProjectService service;

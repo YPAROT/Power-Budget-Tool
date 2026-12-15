@@ -107,10 +107,23 @@ PortGraphicsItem::PortGraphicsItem(
   setZValue(3);
 }
 
-QRectF PortGraphicsItem::boundingRect() const { return {-8, -8, 16, 16}; }
+QRectF PortGraphicsItem::boundingRect() const {
+  if (!noConnect_)
+    return {-8, -8, 16, 16};
+  return direction_ == domain::PortDirection::Output
+             ? QRectF{-8, -9, 40, 18} : QRectF{-32, -9, 40, 18};
+}
+void PortGraphicsItem::setNoConnect(bool marked) {
+  prepareGeometryChange();
+  noConnect_ = marked;
+  update();
+}
 QPainterPath PortGraphicsItem::shape() const {
   QPainterPath path;
-  path.addEllipse(boundingRect());
+  if (noConnect_)
+    path.addRect(boundingRect());
+  else
+    path.addEllipse(QRectF{-8, -8, 16, 16});
   return path;
 }
 void PortGraphicsItem::setCompatible(bool compatible) {
@@ -125,6 +138,18 @@ void PortGraphicsItem::paint(QPainter *painter,
                                           : QApplication::palette().text().color(),
                                 compatible_ ? 3 : 2));
   painter->drawEllipse(QRectF(-6, -6, 12, 12));
+  if (noConnect_) {
+    painter->drawLine(QPointF(-3, -3), QPointF(3, 3));
+    painter->drawLine(QPointF(-3, 3), QPointF(3, -3));
+    auto font = painter->font();
+    font.setPixelSize(10);
+    font.setBold(true);
+    painter->setFont(font);
+    const auto textBounds = direction_ == domain::PortDirection::Output
+        ? QRectF{8, -8, 24, 16} : QRectF{-32, -8, 24, 16};
+    painter->drawText(textBounds, Qt::AlignCenter, QStringLiteral("NC"));
+    return;
+  }
   QPainterPath chevron;
   const qreal offset = direction_ == domain::PortDirection::Input ? -1 : 1;
   chevron.moveTo(offset - 2, -3);
@@ -135,6 +160,7 @@ void PortGraphicsItem::paint(QPainter *painter,
                                               1.5));
 }
 void PortGraphicsItem::mousePressEvent(QGraphicsSceneMouseEvent *event) {
+  if (noConnect_) { event->accept(); return; }
   start_ = scenePos();
   setFocus();
   preview_ = scene()->addPath(QPainterPath(start_),
@@ -149,6 +175,7 @@ void PortGraphicsItem::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {
   event->accept();
 }
 void PortGraphicsItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
+  if (noConnect_) { event->accept(); return; }
   if (preview_) {
     scene()->removeItem(preview_);
     delete preview_;

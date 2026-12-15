@@ -45,6 +45,7 @@ public:
   QRectF boundingRect() const override;
   QPainterPath shape() const override;
   void setCompatible(bool);
+  void setNoConnect(bool);
 
 protected:
   void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget *) override;
@@ -56,6 +57,7 @@ protected:
 private:
   domain::PortDirection direction_;
   bool compatible_{};
+  bool noConnect_{};
   std::function<void(QPointF)> dropped_;
   std::function<void(bool)> dragStateChanged_;
   QPointF start_;

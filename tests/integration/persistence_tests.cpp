@@ -37,6 +37,7 @@ class PersistenceTests : public QObject {
     Q_OBJECT
 private slots:
     void roundTrip();
+    void roundTripsGroupedBlocksAndNc();
     void rejectsFutureMajor();
     void autosaveLifecycle();
     void bundlesSharedArchivesAndRejectsChangedBytes();
@@ -87,6 +88,30 @@ static Project sample(){
     HierarchicalBlock block{newId<BlockTag>(),"Payload board"};block.components={load.id};block.containers={container.id};BoardAttachment board;board.sourceFileName="payload.zip";board.sourceSha256="abc";board.odbVersion="8.1";board.profile={{0,0},{100,0},{100,50},{0,50}};PhysicalComponent physical;physical.reference="U1";physical.packageName="QFN";physical.included=true;board.components.push_back(physical);BoardLayer layer;layer.name="L1";layer.order=1;layer.type=BoardLayerType::Signal;layer.thicknessMm=0.035;layer.material="Copper";board.layers.push_back(layer);board.associations.push_back({load.id,"U1"});block.board=board;p.blocks[block.id]=block;
     return p;
 }
+void PersistenceTests::roundTripsGroupedBlocksAndNc() {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Project project;
+    HierarchicalBlock block{newId<BlockTag>(), "Bloc"};
+    auto rail = makeNet("Réserve");
+    rail.scope = block.id;
+    QVERIFY(project.schematic.addNet(rail).accepted);
+    block.ports.push_back({newId<BlockPortTag>(), "Réserve", PortDirection::Output,
+                           rail.id, true, true});
+    project.blocks.emplace(block.id, block);
+    const Container group{newId<ContainerTag>(), "Groupe", {}, {}, {block.id}};
+    QVERIFY(project.schematic.addContainer(group).accepted);
+    const auto path = directory.filePath("group.json");
+    QString error;
+    QVERIFY2(JsonFixture::save(project, path, &error), qPrintable(error));
+    const auto loaded = JsonFixture::load(path);
+    QVERIFY2(loaded.project, qPrintable(loaded.error));
+    QCOMPARE(loaded.project->schematic.containers().at(group.id).blocks, group.blocks);
+    const auto& port = loaded.project->blocks.at(block.id).ports.front();
+    QVERIFY(port.internalNc);
+    QVERIFY(port.externalNc);
+}
+
 void PersistenceTests::roundTrip(){
     QTemporaryDir d;auto path=d.filePath("x.pbt.json");auto p=sample();
     BoardLayer dielectric;
