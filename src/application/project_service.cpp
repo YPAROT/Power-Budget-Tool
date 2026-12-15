@@ -834,6 +834,49 @@ OperationResult ProjectService::createMode(ModeId id, std::string name, std::opt
     });
 }
 
+OperationResult ProjectService::loadModeIntoCurrentState(const ModeId& id) {
+    return mutate([&](Project& project) {
+        const auto mode = project.modes.find(id);
+        if (mode == project.modes.end())
+            return OperationResult{false, {error("mode.missing", "Mode absent", id.value())}};
+        const auto validation = validateModes(project);
+        if (!validation.accepted) return validation;
+        for (const auto& [componentId, enabled] : mode->second.states) {
+            auto component = project.schematic.components().at(componentId);
+            if (component.enabled == enabled) continue;
+            component.enabled = enabled;
+            const auto result = project.schematic.updateComponent(std::move(component));
+            if (!result.accepted) return result;
+        }
+        return OperationResult{};
+    });
+}
+
+OperationResult ProjectService::saveCurrentStateIntoMode(const ModeId& id) {
+    return mutate([&](Project& project) {
+        const auto mode = project.modes.find(id);
+        if (mode == project.modes.end())
+            return OperationResult{false, {error("mode.missing", "Mode absent", id.value())}};
+        for (const auto& [componentId, component] : project.schematic.components())
+            mode->second.states.insert_or_assign(componentId, component.enabled);
+        return validateModes(project);
+    });
+}
+
+std::vector<ScenarioId> ProjectService::scenariosUsingMode(const ModeId& id) const {
+    std::vector<ScenarioId> references;
+    const auto usesMode = [&](const TimelineSegment& segment) { return segment.mode == id; };
+    for (const auto& [scenarioId, scenario] : project_.scenarios) {
+        const bool uses = std::ranges::any_of(scenario.timeline, [&](const auto& item) {
+            if (const auto* segment = std::get_if<TimelineSegment>(&item))
+                return usesMode(*segment);
+            return std::ranges::any_of(std::get<TimelineRepeatBlock>(item).segments, usesMode);
+        });
+        if (uses) references.push_back(scenarioId);
+    }
+    return references;
+}
+
 OperationResult ProjectService::renameMode(const ModeId& id, std::string name) {
     return mutate([&](Project& project) {
         const auto mode = project.modes.find(id);
@@ -874,12 +917,7 @@ OperationResult ProjectService::deleteMode(const ModeId& id, bool deleteReferenc
         if (!project.modes.contains(id)) {
             return OperationResult{false, {error("mode.missing", "Mode absent", id.value())}};
         }
-        std::vector<ScenarioId> referencedBy;
-        for (const auto& [scenarioId, scenario] : project.scenarios) {
-            if (std::ranges::any_of(scenario.timeline, [&](const auto& item) { return std::visit([&](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>)return value.mode==id;else return std::ranges::any_of(value.segments,[&](const auto& segment){return segment.mode==id;});},item); })) {
-                referencedBy.push_back(scenarioId);
-            }
-        }
+        const auto referencedBy = scenariosUsingMode(id);
         if (!referencedBy.empty() && !deleteReferencingScenarios) {
             return OperationResult{false, {error("mode.referenced", "Mode référencé par un scénario", id.value())}};
         }

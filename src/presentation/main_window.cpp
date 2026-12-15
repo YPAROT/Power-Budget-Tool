@@ -45,6 +45,8 @@
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -465,7 +467,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
             if (!inspectedContainer_ || state == Qt::PartiallyChecked)
               return;
             const auto result = service_.setContainerEnabled(
-                *inspectedContainer_, state == Qt::Checked, activeMode_);
+                *inspectedContainer_, state == Qt::Checked, std::nullopt);
             if (!result.accepted)
               QMessageBox::warning(this, "Conteneur", firstDiagnostic(result));
             refreshScene();
@@ -477,46 +479,54 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   managedDocks_.push_back(modesDock);
   auto *modesWidget = new QWidget(modesDock);
   auto *modesLayout = new QVBoxLayout(modesWidget);
-  modeSelector_ = new QComboBox(modesWidget);
+  auto *currentState = new QHBoxLayout;
+  currentModePower_ = new QLabel("État courant", modesWidget);
+  currentModePower_->setObjectName("currentStatePower");
+  auto *currentDetails = new QPushButton("Détails…", modesWidget);
+  currentDetails->setObjectName("currentStateDetails");
+  currentState->addWidget(currentModePower_, 1);
+  currentState->addWidget(currentDetails);
+  connect(currentDetails, &QPushButton::clicked, this, [this] { showModeDetails(std::nullopt); });
+
   auto *modeButtons = new QHBoxLayout;
-  auto *createModeButton = new QPushButton("Créer", modesWidget);
-  renameModeButton_ = new QPushButton("Renommer", modesWidget);
-  deleteModeButton_ = new QPushButton("Supprimer", modesWidget);
+  auto *createModeButton = new QPushButton("Créer depuis l’état courant…", modesWidget);
+  createModeButton->setObjectName("createModeFromCurrentAction");
+  modeActionsButton_ = new QPushButton("Actions du mode", modesWidget);
+  modeActionsButton_->setObjectName("savedModeActions");
+  modeActionsButton_->setEnabled(false);
+  auto *actions = new QMenu(modeActionsButton_);
+  actions->addAction("Charger dans l’état courant", this, &MainWindow::loadSelectedMode);
+  actions->addAction("Enregistrer l’état courant dans ce mode…", this, &MainWindow::saveSelectedMode);
+  actions->addSeparator();
+  actions->addAction("Renommer…", this, &MainWindow::renameMode);
+  actions->addAction("Supprimer…", this, &MainWindow::deleteMode);
+  modeActionsButton_->setMenu(actions);
   modeButtons->addWidget(createModeButton);
-  modeButtons->addWidget(renameModeButton_);
-  modeButtons->addWidget(deleteModeButton_);
-  modeTable_ = new QTableWidget(0, 2, modesWidget);
-  modeTable_->setHorizontalHeaderLabels({"Composant", "ON"});
-  modeTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
-  modeTable_->horizontalHeader()->setSectionResizeMode(
-      1, QHeaderView::Interactive);
-  modeTable_->setColumnWidth(0, 210);
-  modeTable_->setColumnWidth(1, 55);
-  modesLayout->addWidget(modeSelector_);
-  modesLayout->addLayout(modeButtons);
+  modeButtons->addWidget(modeActionsButton_);
+
+  modeTable_ = new QTableWidget(0, 3, modesWidget);
+  modeTable_->setObjectName("savedModesTable");
+  modeTable_->setHorizontalHeaderLabels({"Mode enregistré", "Puissance système", ""});
+  modeTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+  modeTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+  modeTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  modeTable_->verticalHeader()->hide();
+  modeTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+  modeTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  modeTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  modesLayout->addLayout(currentState);
   modesLayout->addWidget(modeTable_);
+  modesLayout->addLayout(modeButtons);
   modesDock->setWidget(modesWidget);
   addDockWidget(Qt::LeftDockWidgetArea, modesDock);
-  connect(modeSelector_, &QComboBox::currentIndexChanged, this,
-          [this](int index) { selectMode(index); });
-  connect(createModeButton, &QPushButton::clicked, this,
-          [this] { createMode(); });
-  connect(renameModeButton_, &QPushButton::clicked, this,
-          [this] { renameMode(); });
-  connect(deleteModeButton_, &QPushButton::clicked, this,
-          [this] { deleteMode(); });
-  connect(modeTable_, &QTableWidget::itemChanged, this,
-          [this](QTableWidgetItem *item) {
-            if (item->column() != 1)
-              return;
-            const auto id =
-                ComponentId{item->data(Qt::UserRole).toString().toStdString()};
-            const auto result = service_.setComponentEnabled(
-                id, item->checkState() == Qt::Checked, activeMode_);
-            if (!result.accepted)
-              QMessageBox::warning(this, "Modes", firstDiagnostic(result));
-            refreshScene();
-          });
+  connect(createModeButton, &QPushButton::clicked, this, &MainWindow::createMode);
+  connect(modeTable_, &QTableWidget::itemSelectionChanged, this, [this] {
+    selectedMode_.reset();
+    const auto selected = modeTable_->selectionModel()->selectedRows();
+    if (!selected.isEmpty())
+      selectedMode_ = ModeId{selected.front().data(Qt::UserRole).toString().toStdString()};
+    modeActionsButton_->setEnabled(selectedMode_.has_value());
+  });
 
   auto *profilesDock = new QDockWidget("Profils d'analyse", this);
   profilesDock->setObjectName("profilesDock");
@@ -1255,7 +1265,6 @@ void MainWindow::refreshScene() {
 void MainWindow::startRecalculation() {
   const auto generation = calculationGeneration_;
   auto project = makeCalculationSnapshot(service_.project());
-  const auto mode = activeMode_;
   const auto profile = activeProfile_;
   auto *watcher = new QFutureWatcher<CalculationBundle>(this);
   connect(watcher, &QFutureWatcher<CalculationBundle>::finished, this,
@@ -1266,9 +1275,16 @@ void MainWindow::startRecalculation() {
               return;
             renderScene(std::move(result));
           });
-  watcher->setFuture(QtConcurrent::run([project = std::move(project), mode, profile] {
+  watcher->setFuture(QtConcurrent::run([project = std::move(project), profile] {
     Calculator calculator;
-    return CalculationBundle{calculator.calculate(project, mode, profile)};
+    CalculationBundle bundle;
+    bundle.analysis = calculator.calculate(project, std::nullopt, profile);
+    // Compare the same project revision and profile without switching the schematic.
+    for (const auto &[id, mode] : project.modes) {
+      const auto result = calculator.calculate(project, id, profile);
+      bundle.modes.emplace(id, result.totalSourcePower);
+    }
+    return bundle;
   }));
 }
 
@@ -1277,8 +1293,6 @@ void MainWindow::renderScene(CalculationBundle bundle) {
   const auto &result = *latestAnalysis_;
   globalLossEnabled_->setText("Puissance système max.");
   const QSignalBlocker sceneBlocker(scene_);
-  if (activeMode_ && !service_.project().modes.contains(*activeMode_))
-    activeMode_.reset();
   const auto selectedId = inspectedComponent_;
   scene_->clear();
   std::map<ComponentId, QGraphicsItem *> items;
@@ -1398,7 +1412,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     const auto values=result.blocks.find(blockId);
     const BlockResult empty{};
     const auto& blockResult=values==result.blocks.end()?empty:values->second;
-    std::set<ComponentId> effectiveMembers;collectBlockMembers(blockId,effectiveMembers);std::size_t onCount=0;for(const auto componentId:effectiveMembers){const bool on=activeMode_?service_.project().modes.at(*activeMode_).states.at(componentId):service_.project().schematic.components().at(componentId).enabled;if(on)++onCount;}
+    std::set<ComponentId> effectiveMembers;collectBlockMembers(blockId,effectiveMembers);std::size_t onCount=0;for(const auto componentId:effectiveMembers){const bool on=service_.project().schematic.components().at(componentId).enabled;if(on)++onCount;}
     const bool blockWarning=std::ranges::any_of(result.diagnostics,[&](const auto&diagnostic){return diagnostic.severity==Severity::Warning&&diagnostic.entityId==blockId.value();})||std::ranges::any_of(result.limitViolations,[&](const auto&violation){return violation.entity==LimitEntity::Block&&violation.entityId==blockId.value();});
     auto visual=CardVisualState::Unpowered;
     if(blockResult.state==EntityState::Error)visual=CardVisualState::Error;
@@ -1407,7 +1421,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
     else if(blockResult.poweredComponents>0)visual=CardVisualState::Partial;
     const auto type=QString("BLOC • %1/%2 ON • %3/%4 alimentés").arg(onCount).arg(effectiveMembers.size()).arg(blockResult.poweredComponents).arg(blockResult.totalComponents);
     std::vector<BlockCardPort> cardPorts;for(const auto&p:block.ports)cardPorts.push_back({p.id,QString::fromStdString(p.name),p.direction});
-    auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId]{const auto result=service_.toggleBlockEnabled(blockId,activeMode_);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();});
+    auto*item=new BlockCardItem({QString::fromStdString(block.name),type,themedIcon(":/icons/resources/block.svg",palette()).pixmap(32,32),visual,blockResult.input.value,blockResult.output.value,blockResult.loss.value},std::move(cardPorts),[this,blockId](QPointF position){updateBlockPosition(blockId,position.x(),position.y());},[this,blockId]{const auto result=service_.toggleBlockEnabled(blockId,std::nullopt);if(!result.accepted)QMessageBox::warning(this,"Bloc",firstDiagnostic(result));else notifyProjectChanged();});
     item->setData(0,QString::fromStdString(blockId.value()));item->setData(1,"block");
     const auto layout=service_.project().presentation.blocks.find(blockId);
     if(layout!=service_.project().presentation.blocks.end())item->setPos(layout->second.position.x,layout->second.position.y);else item->setPos(40+blockIndex*300,-180);
@@ -1507,12 +1521,9 @@ void MainWindow::renderScene(CalculationBundle bundle) {
       for (auto componentId : members) {
         const auto &component =
             service_.project().schematic.components().at(componentId);
-        allOn &= activeMode_ ? service_.project()
-                                   .modes.at(*activeMode_)
-                                   .states.at(componentId)
-                             : component.enabled;
+        allOn &= component.enabled;
       }
-      auto command = service_.setContainerEnabled(id, !allOn, activeMode_);
+      auto command = service_.setContainerEnabled(id, !allOn, std::nullopt);
       if (!command.accepted)
         QMessageBox::warning(this, "Conteneur", firstDiagnostic(command));
       refreshScene();
@@ -1795,7 +1806,7 @@ void MainWindow::renderScene(CalculationBundle bundle) {
                        .arg(status)
                        .arg(result.totalSourcePower.value)
                        .arg(result.globalLoss.value));
-  rebuildModesPanel();
+  rebuildModesPanel(bundle.modes);
   rebuildProfilesPanel();
   rebuildBlocksPanel();
   if (scenarioEditorWindow_)
@@ -1914,12 +1925,8 @@ void MainWindow::showComponentInInspector(const ComponentId &id) {
   const auto &value = component->second;
   inspectorTitle_->setText(componentTypeName(value.spec));
   nameEdit_->setText(QString::fromStdString(value.name));
-  const bool contextualEnabled =
-      activeMode_ ? service_.project().modes.at(*activeMode_).states.at(id)
-                  : value.enabled;
-  enabledEdit_->setText(activeMode_ ? "Actif dans ce mode"
-                                    : "Actif par défaut");
-  enabledEdit_->setChecked(contextualEnabled);
+  enabledEdit_->setText("Actif dans l’état courant");
+  enabledEdit_->setChecked(value.enabled);
   primaryEdit_->setRange(-1.0e9, 1.0e9);
   secondaryEdit_->setRange(-1.0e9, 1.0e9);
   secondaryLabel_->show();
@@ -2229,8 +2236,7 @@ void MainWindow::clearInspector() {
   inspectorTitle_->setText("Aucun composant sélectionné");
   nameEdit_->clear();
   enabledEdit_->setChecked(false);
-  enabledEdit_->setText(activeMode_ ? "Actif dans ce mode"
-                                    : "Actif par défaut");
+  enabledEdit_->setText("Actif dans l’état courant");
   enabledEdit_->show();
   primaryLabel_->show();
   primaryEdit_->show();
@@ -2272,8 +2278,7 @@ void MainWindow::applyInspector() {
     return;
   auto component = found->second;
   component.name = nameEdit_->text().toStdString();
-  if (!activeMode_)
-    component.enabled = enabledEdit_->isChecked();
+  component.enabled = enabledEdit_->isChecked();
   std::visit(
       [&](auto &spec) {
         using T = std::decay_t<decltype(spec)>;
@@ -2311,7 +2316,7 @@ void MainWindow::applyInspector() {
       },
       component.spec);
   const auto result = service_.updateComponent(
-      std::move(component), activeMode_, enabledEdit_->isChecked());
+      std::move(component), std::nullopt, enabledEdit_->isChecked());
   if (!result.accepted) {
     QMessageBox::warning(this, "Propriétés", firstDiagnostic(result));
     return;
@@ -2319,51 +2324,228 @@ void MainWindow::applyInspector() {
   refreshScene();
 }
 
-void MainWindow::rebuildModesPanel() {
-  const QSignalBlocker selectorBlocker(modeSelector_);
-  const QSignalBlocker tableBlocker(modeTable_);
-  modeSelector_->clear();
-  modeSelector_->addItem("État nominal", QString{});
-  int selectedIndex = 0;
-  for (const auto &[id, mode] : service_.project().modes) {
-    modeSelector_->addItem(QString::fromStdString(mode.name),
-                           QString::fromStdString(id.value()));
-    if (activeMode_ && id == *activeMode_)
-      selectedIndex = modeSelector_->count() - 1;
-  }
-  modeSelector_->setCurrentIndex(selectedIndex);
-  renameModeButton_->setEnabled(activeMode_.has_value());
-  deleteModeButton_->setEnabled(activeMode_.has_value());
+void MainWindow::rebuildModesPanel(const std::map<ModeId, PowerW> &powers) {
+  const auto powerText = [this](PowerW power) {
+    return tr("%1 W").arg(QLocale().toString(power.value, 'g', 6));
+  };
 
+  currentModePower_->setText(tr("État courant · %1").arg(
+      powerText(latestAnalysis_->totalSourcePower)));
+  const QSignalBlocker blocker(modeTable_);
   modeTable_->setRowCount(0);
-  for (const auto &[id, component] :
-       service_.project().schematic.components()) {
+  int selectedRow = -1;
+  for (const auto &[id, mode] : service_.project().modes) {
     const auto row = modeTable_->rowCount();
     modeTable_->insertRow(row);
-    auto *name = new QTableWidgetItem(
-        QString("%1 — %2").arg(QString::fromStdString(component.name),
-                               componentTypeName(component.spec)));
-    name->setFlags(name->flags() & ~Qt::ItemIsEditable);
-    auto *state = new QTableWidgetItem;
-    state->setFlags((state->flags() | Qt::ItemIsUserCheckable) &
-                    ~Qt::ItemIsEditable);
-    state->setData(Qt::UserRole, QString::fromStdString(id.value()));
-    const bool enabled =
-        activeMode_ ? service_.project().modes.at(*activeMode_).states.at(id)
-                    : component.enabled;
-    state->setCheckState(enabled ? Qt::Checked : Qt::Unchecked);
+    auto *name = new QTableWidgetItem(QString::fromStdString(mode.name));
+    name->setData(Qt::UserRole, QString::fromStdString(id.value()));
     modeTable_->setItem(row, 0, name);
-    modeTable_->setItem(row, 1, state);
+    const auto power = powers.find(id);
+    modeTable_->setItem(row, 1, new QTableWidgetItem(
+        power == powers.end() ? QStringLiteral("—")
+                              : powerText(power->second)));
+    auto *details = new QPushButton(tr("Détails…"), modeTable_);
+    details->setObjectName("savedModeDetails");
+    connect(details, &QPushButton::clicked, this, [this, id] { showModeDetails(id); });
+    modeTable_->setCellWidget(row, 2, details);
+    if (selectedMode_ == id)
+      selectedRow = row;
   }
+  if (selectedRow >= 0)
+    modeTable_->selectRow(selectedRow);
+  else
+    selectedMode_.reset();
+  modeActionsButton_->setEnabled(selectedMode_.has_value());
 }
 
-void MainWindow::selectMode(int index) {
-  if (index < 0)
+void MainWindow::showModeDetails(std::optional<ModeId> id) {
+  const auto &project = service_.project();
+  const auto mode = id ? project.modes.find(*id) : project.modes.end();
+  if (id && mode == project.modes.end())
     return;
-  const auto id = modeSelector_->itemData(index).toString();
-  activeMode_ = id.isEmpty() ? std::optional<ModeId>{}
-                             : std::optional<ModeId>{ModeId{id.toStdString()}};
-  refreshScene();
+  const auto analysis = service_.analyze(id, activeProfile_);
+  QDialog dialog(this);
+  dialog.setObjectName("modeStateDetails");
+  dialog.setWindowTitle(mode == project.modes.end() ? tr("État courant")
+                                                   : QString::fromStdString(mode->second.name));
+  dialog.resize(650, 500);
+  auto *layout = new QVBoxLayout(&dialog);
+  auto *search = new QLineEdit(&dialog);
+  search->setObjectName("modeDetailsSearch");
+  search->setPlaceholderText(tr("Rechercher un élément…"));
+  search->setClearButtonEnabled(true);
+  layout->addWidget(search);
+  auto *tree = new QTreeWidget(&dialog);
+  tree->setObjectName("modeDetailsTree");
+  tree->setHeaderLabels({tr("Élément"), tr("Commande"), tr("Alimentation")});
+  tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  layout->addWidget(tree, 1);
+
+  const auto &containers = project.schematic.containers();
+  const auto &components = project.schematic.components();
+  std::set<ComponentId> groupedComponents;
+  std::set<ContainerId> ownedContainers;
+  for (const auto &[containerId, container] : containers)
+    groupedComponents.insert(container.components.begin(), container.components.end());
+  for (const auto &[blockId, block] : project.blocks) {
+    groupedComponents.insert(block.components.begin(), block.components.end());
+    ownedContainers.insert(block.containers.begin(), block.containers.end());
+  }
+
+  // Aggregate command and electrical states separately. OFF members do not
+  // contribute to the electrical status of a group.
+  enum State { Empty = 0, On = 1, Off = 2, Powered = 4, Unpowered = 8,
+               Error = 16, Unknown = 32 };
+  const auto setState = [&](QTreeWidgetItem *item, int state) {
+    const auto command = state & (On | Off);
+    item->setText(1, command == On ? tr("ON") : command == Off ? tr("OFF")
+                    : command == (On | Off) ? tr("Mixte") : QStringLiteral("—"));
+    QStringList supply;
+    switch (state & (Powered | Unpowered)) {
+    case Powered: supply << tr("Alimenté"); break;
+    case Unpowered: supply << tr("Non alimenté"); break;
+    case Powered | Unpowered: supply << tr("Partiellement alimenté"); break;
+    }
+    if (state & Error)
+      supply << tr("Erreur de calcul");
+    if (state & Unknown)
+      supply << tr("Indisponible");
+    item->setText(2, supply.isEmpty() ? QStringLiteral("—") : supply.join(QStringLiteral(" · ")));
+    return state;
+  };
+  const auto addComponent = [&](QTreeWidgetItem *parent, const ComponentId &componentId) {
+    const auto &component = components.at(componentId);
+    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(component.name)});
+    const bool enabled = mode == project.modes.end() ? component.enabled
+                                                    : mode->second.states.at(componentId);
+    if (!enabled)
+      return setState(item, Off);
+    const auto result = analysis.components.find(componentId);
+    int supply = Unknown;
+    if (result != analysis.components.end()) {
+      switch (result->second.state) {
+      case EntityState::Powered: supply = Powered; break;
+      case EntityState::Unpowered: supply = Unpowered; break;
+      case EntityState::Error: supply = Error; break;
+      case EntityState::Off: break;
+      }
+    }
+    return setState(item, On | supply);
+  };
+  std::function<int(QTreeWidgetItem *, const BlockId &)> addBlock;
+  const auto addContainer = [&](auto &&recurse, QTreeWidgetItem *parent,
+                                const ContainerId &containerId) -> int {
+    const auto &container = containers.at(containerId);
+    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(container.name)});
+    item->setIcon(0, themedIcon(":/icons/resources/container.svg", palette()));
+    int state = Empty;
+    for (const auto &component : container.components)
+      state |= addComponent(item, component);
+    for (const auto &[childId, child] : containers)
+      if (child.parent == containerId)
+        state |= recurse(recurse, item, childId);
+    for (const auto &block : container.blocks)
+      state |= addBlock(item, block);
+    return setState(item, state);
+  };
+  addBlock = [&](QTreeWidgetItem *parent, const BlockId &blockId) {
+    const auto &block = project.blocks.at(blockId);
+    auto *item = new QTreeWidgetItem(parent, {QString::fromStdString(block.name)});
+    item->setIcon(0, themedIcon(":/icons/resources/block.svg", palette()));
+    int state = Empty;
+    for (const auto &component : block.components)
+      state |= addComponent(item, component);
+    for (const auto &container : block.containers)
+      state |= addContainer(addContainer, item, container);
+    for (const auto &[childId, child] : project.blocks)
+      if (child.parent == blockId)
+        state |= addBlock(item, childId);
+    return setState(item, state);
+  };
+
+  auto *root = tree->invisibleRootItem();
+  for (const auto &[blockId, block] : project.blocks)
+    if (!block.parent)
+      addBlock(root, blockId);
+  for (const auto &[containerId, container] : containers)
+    if (!container.parent && !ownedContainers.contains(containerId))
+      addContainer(addContainer, root, containerId);
+  for (const auto &[componentId, component] : components)
+    if (!groupedComponents.contains(componentId))
+      addComponent(root, componentId);
+
+  connect(search, &QLineEdit::textChanged, tree, [root](const QString &text) {
+    const auto query = text.trimmed();
+    const auto filter = [&](auto &&recurse, QTreeWidgetItem *item, bool inherited) -> bool {
+      const bool match = inherited || item->text(0).contains(query, Qt::CaseInsensitive);
+      bool visible = match;
+      for (int i = 0; i < item->childCount(); ++i)
+        visible |= recurse(recurse, item->child(i), match);
+      item->setHidden(!visible);
+      if (visible && !query.isEmpty())
+        item->setExpanded(true);
+      return visible;
+    };
+    for (int i = 0; i < root->childCount(); ++i)
+      filter(filter, root->child(i), false);
+  });
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  layout->addWidget(buttons);
+  dialog.exec();
+}
+
+void MainWindow::loadSelectedMode() {
+  if (!selectedMode_)
+    return;
+  const auto result = service_.loadModeIntoCurrentState(*selectedMode_);
+  if (!result.accepted)
+    QMessageBox::warning(this, tr("Modes"), firstDiagnostic(result));
+  else
+    notifyProjectChanged();
+}
+
+void MainWindow::saveSelectedMode() {
+  if (!selectedMode_)
+    return;
+  const auto id = *selectedMode_;
+  const auto &project = service_.project();
+  const auto found = project.modes.find(id);
+  if (found == project.modes.end())
+    return;
+  const auto &mode = found->second;
+  const auto changed = std::ranges::count_if(project.schematic.components(), [&](const auto &entry) {
+    return mode.states.at(entry.first) != entry.second.enabled;
+  });
+  if (changed == 0) {
+    QMessageBox::information(this, tr("Modes"), tr("Le mode correspond déjà à l’état courant."));
+    return;
+  }
+
+  auto message = tr("Enregistrer l’état courant dans « %1 » ?")
+                     .arg(QString::fromStdString(mode.name));
+  message += tr("\n%1 état(s) ON/OFF seront mis à jour.").arg(changed);
+  const auto scenarios = service_.scenariosUsingMode(id);
+  if (!scenarios.empty()) {
+    QStringList names;
+    for (const auto &scenario : scenarios)
+      names << QString::fromStdString(project.scenarios.at(scenario).name);
+    message += tr("\n\nScénarios concernés\n• %1").arg(names.join("\n• "));
+  }
+
+  QMessageBox confirm(QMessageBox::Question, tr("Enregistrer dans le mode"),
+                      message, QMessageBox::Save | QMessageBox::Cancel, this);
+  confirm.setTextFormat(Qt::PlainText);
+  confirm.setDefaultButton(QMessageBox::Cancel);
+  if (confirm.exec() != QMessageBox::Save)
+    return;
+  const auto result = service_.saveCurrentStateIntoMode(id);
+  if (!result.accepted)
+    QMessageBox::warning(this, tr("Modes"), firstDiagnostic(result));
+  else
+    notifyProjectChanged();
 }
 
 void MainWindow::createMode() {
@@ -2374,35 +2556,37 @@ void MainWindow::createMode() {
   if (!accepted)
     return;
   const auto id = newId<ModeTag>();
-  const auto result = service_.createMode(id, name.toStdString(), activeMode_);
+  const auto result = service_.createMode(id, name.toStdString());
   if (!result.accepted) {
     QMessageBox::warning(this, "Modes", firstDiagnostic(result));
     return;
   }
-  activeMode_ = id;
-  refreshScene();
+  selectedMode_ = id;
+  notifyProjectChanged();
 }
 
 void MainWindow::renameMode() {
-  if (!activeMode_)
+  if (!selectedMode_)
     return;
-  const auto &current = service_.project().modes.at(*activeMode_);
+  const auto current = service_.project().modes.find(*selectedMode_);
+  if (current == service_.project().modes.end())
+    return;
   bool accepted = false;
   const auto name =
       QInputDialog::getText(this, "Renommer le mode", "Nom", QLineEdit::Normal,
-                            QString::fromStdString(current.name), &accepted);
+                            QString::fromStdString(current->second.name), &accepted);
   if (!accepted)
     return;
-  const auto result = service_.renameMode(*activeMode_, name.toStdString());
+  const auto result = service_.renameMode(*selectedMode_, name.toStdString());
   if (!result.accepted)
     QMessageBox::warning(this, "Modes", firstDiagnostic(result));
   refreshScene();
 }
 
 void MainWindow::deleteMode() {
-  if (!activeMode_)
+  if (!selectedMode_)
     return;
-  const auto id = *activeMode_;
+  const auto id = *selectedMode_;
   auto result = service_.deleteMode(id, false);
   if (!result.accepted && !result.diagnostics.empty() &&
       result.diagnostics.front().code == "mode.referenced") {
@@ -2419,16 +2603,13 @@ void MainWindow::deleteMode() {
     QMessageBox::warning(this, "Modes", firstDiagnostic(result));
     return;
   }
-  activeMode_.reset();
+  selectedMode_.reset();
   refreshScene();
 }
 
 void MainWindow::toggleComponent(const ComponentId &id) {
   const auto &component = service_.project().schematic.components().at(id);
-  const bool current =
-      activeMode_ ? service_.project().modes.at(*activeMode_).states.at(id)
-                  : component.enabled;
-  const auto result = service_.setComponentEnabled(id, !current, activeMode_);
+  const auto result = service_.setComponentEnabled(id, !component.enabled, std::nullopt);
   if (!result.accepted)
     QMessageBox::warning(this, "Modes", firstDiagnostic(result));
   refreshScene();
@@ -2803,8 +2984,7 @@ void MainWindow::showContainerInInspector(const ContainerId &id) {
   int onCount = 0;
   for (auto id : descendants) {
     const auto &component = service_.project().schematic.components().at(id);
-    if (activeMode_ ? service_.project().modes.at(*activeMode_).states.at(id)
-                    : component.enabled)
+    if (component.enabled)
       ++onCount;
   }
   containerEnabled_->setCheckState(
@@ -3231,7 +3411,7 @@ void MainWindow::newProject() {
   inspectedRail_.reset();
   selectedConnection_.reset();
   selectedRail_.reset();
-  activeMode_.reset();
+  selectedMode_.reset();
   activeProfile_.reset();
   inspectedContainer_.reset();
   activeBlock_.reset();
@@ -3300,7 +3480,7 @@ void MainWindow::saveUiState() {
                     scenarioEditorWindow_->isVisible());
   settings.setValue("ui/layout/v1/analysis/visible",
                     powerAnalysisWindow_->isVisible());
-  settings.setValue("ui/layout/v1/main/modesHeader",
+  settings.setValue("ui/layout/v2/main/savedModesHeader",
                     modeTable_->horizontalHeader()->saveState());
   settings.setValue("ui/layout/v1/main/efficiencyHeader",
                     efficiencyTable_->horizontalHeader()->saveState());
@@ -3331,7 +3511,7 @@ void MainWindow::restoreUiState() {
     if (!state.isEmpty())
       table->horizontalHeader()->restoreState(state);
   };
-  restoreHeader(modeTable_, "ui/layout/v1/main/modesHeader");
+  restoreHeader(modeTable_, "ui/layout/v2/main/savedModesHeader");
   restoreHeader(efficiencyTable_, "ui/layout/v1/main/efficiencyHeader");
   restoreHeader(profileTable_, "ui/layout/v1/main/profileHeader");
   restoreHeader(containerProfileTable_,
@@ -3497,7 +3677,7 @@ void MainWindow::finishProjectLoad(const QString& file, bool recovered,
   inspectedRail_.reset();
   selectedConnection_.reset();
   selectedRail_.reset();
-  activeMode_.reset();
+  selectedMode_.reset();
   activeProfile_.reset();
   inspectedContainer_.reset();
   activeBlock_.reset();

@@ -122,6 +122,10 @@ public:
                                             std::optional<bool> contextualEnabled = std::nullopt);
     domain::OperationResult createMode(domain::ModeId, std::string name,
                                        std::optional<domain::ModeId> sourceMode = std::nullopt);
+    // These copy commands preserve the destination identity and are each undoable.
+    domain::OperationResult loadModeIntoCurrentState(const domain::ModeId&);
+    domain::OperationResult saveCurrentStateIntoMode(const domain::ModeId&);
+    std::vector<domain::ScenarioId> scenariosUsingMode(const domain::ModeId&) const;
     domain::OperationResult renameMode(const domain::ModeId&, std::string name);
     domain::OperationResult setComponentEnabled(const domain::ComponentId&, bool,
                                                 std::optional<domain::ModeId> = std::nullopt);

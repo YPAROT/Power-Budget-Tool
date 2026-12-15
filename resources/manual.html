@@ -49,7 +49,14 @@ table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bf
 
 <h2 id="containers-modes">Conteneurs et modes</h2>
 <p>Un conteneur regroupe des composants ou d’autres conteneurs sans ajouter de comportement électrique. Sélectionnez les entités puis utilisez <b>Créer un conteneur</b>. Son cadre suit ses descendants et son en-tête affiche Pin, Pout et pertes. Sélectionnez ce cadre pour modifier le conteneur dans <b>Propriétés</b>.</p>
-<p>Basculer un conteneur ON ou OFF applique l’état à tous ses descendants. Un mode mémorise un état complet des composants commutables. Le double-clic sur une carte change son état dans le mode affiché, ou son état nominal si aucun mode n’est sélectionné.</p>
+<h3>État courant et modes enregistrés</h3>
+<p>Le schéma affiche l’<b>État courant</b>. Double-cliquez sur une carte pour changer son état ON/OFF. Sur un bloc ou un conteneur, le changement s’applique à ses membres. Ces changements laissent les modes enregistrés et les scénarios intacts.</p>
+<p>Le panneau <b>Modes</b> affiche la puissance fournie par les sources pour l’état courant et pour chaque mode enregistré. <b>Détails…</b> ouvre un arbre consultable et filtrable par nom. Dépliez les blocs ou les conteneurs pour voir leurs membres. La colonne <b>Commande</b> indique ON, OFF ou Mixte. La colonne <b>Alimentation</b> indique si les membres actifs sont alimentés, non alimentés ou partiellement alimentés. Un composant peut être ON et non alimenté.</p>
+<ul>
+<li><b>Créer depuis l’état courant…</b> crée un mode avec les réglages ON/OFF du schéma.</li>
+<li>Sélectionnez un mode, puis ouvrez <b>Actions du mode &gt; Charger dans l’état courant</b> pour copier ses réglages dans le schéma.</li>
+<li>Après vos essais, choisissez <b>Actions du mode &gt; Enregistrer l’état courant dans ce mode…</b>. Vérifiez le nombre d’états modifiés et les scénarios concernés dans la confirmation. Après validation, ces scénarios utilisent les nouveaux réglages du mode.</li>
+</ul>
 
 <h2 id="scenarios">Scénarios et blocs répétés</h2>
 <div class="figure"><img src="manual-scenarios.png" alt="Éditeur de scénarios"><div class="caption">Éditeur de scénarios et timeline compacte.</div></div>
@@ -86,6 +93,6 @@ table { border-collapse: collapse; width: 100%; } th, td { border: 1px solid #bf
 <ul><li><a href="../NOTICE.md">Déclaration complète et assistance IA</a></li><li><a href="../LICENSES/LGPL-3.0.txt">GNU LGPL 3.0</a></li><li><a href="../LICENSES/GPL-3.0.txt">GNU GPL 3.0 associée</a></li><li><a href="../THIRD_PARTY_NOTICES.md">Composants tiers et Qt</a></li></ul>
 
 <h2 id="glossary">Glossaire</h2>
-<dl><dt><b>Rail</b></dt><dd>Entité électrique globale issue d’une sortie productrice.</dd><dt><b>Connexion</b></dt><dd>Liaison autonome entre deux ports, appartenant à un rail.</dd><dt><b>Mode</b></dt><dd>Configuration ON/OFF complète.</dd><dt><b>Scénario</b></dt><dd>Chronologie opérationnelle de modes et de durées.</dd><dt><b>Profil</b></dt><dd>Jeu de limites utilisé pour qualifier les résultats.</dd><dt><b>Instantané</b></dt><dd>Référence nommée de résultats destinée aux comparaisons.</dd></dl>
+<dl><dt><b>Rail</b></dt><dd>Entité électrique globale issue d’une sortie productrice.</dd><dt><b>Connexion</b></dt><dd>Liaison autonome entre deux ports, appartenant à un rail.</dd><dt><b>État courant</b></dt><dd>Configuration ON/OFF utilisée dans le schéma.</dd><dt><b>Mode</b></dt><dd>Configuration ON/OFF enregistrée et réutilisable dans les scénarios.</dd><dt><b>Scénario</b></dt><dd>Chronologie opérationnelle de modes et de durées.</dd><dt><b>Profil</b></dt><dd>Jeu de limites utilisé pour qualifier les résultats.</dd><dt><b>Instantané</b></dt><dd>Référence nommée de résultats destinée aux comparaisons.</dd></dl>
 </body>
 </html>

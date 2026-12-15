@@ -86,7 +86,7 @@ Un port possède un identifiant, un propriétaire et une direction `Input` ou `O
 
 Un mode possède un identifiant, un nom et une table associant chaque composant du schéma à un état activé/désactivé. Cette table est complète : une référence absente ou supplémentaire invalide le mode.
 
-L'état nominal est porté par la propriété `enabled` des composants. L'application d'un mode remplace ces états pour le calcul sans altérer les paramètres nominaux. Un nouveau mode copie l'état actuellement affiché et un nouveau composant est ajouté actif dans tous les modes existants.
+L’état courant est porté par la propriété `enabled` des composants. Le schéma édite ces états directement. Le calcul d’un mode utilise sa propre table d’états et laisse l’état courant intact. La création d’un mode dans l’interface copie l’état courant. Une commande explicite permet de copier dans l’autre sens ou de remplacer la table du mode en conservant son identifiant. Un nouveau composant est ajouté actif dans tous les modes existants.
 
 Les conteneurs forment une hiérarchie à parent unique sans comportement électrique. Ils sont sélectionnables comme des entités de premier rang et plusieurs composants ou conteneurs peuvent être regroupés atomiquement sous un nouveau parent. Ils agrègent les flux à leur frontière et les dissipations internes.
 

@@ -33,6 +33,7 @@ private slots:
     void reusesRailThroughReferences();
     void reportsGroupedBlocksWithoutChangingHierarchy();
     void marksBlockPortFacesNoConnect();
+    void copiesCurrentStateAndSavedModesExplicitly();
     void createsParentFromComponentsAndContainers();
     void editsPowerEntityStyleWithUndo();
     void capturesAndDeletesDetailedSnapshots();
@@ -602,6 +603,42 @@ void ApplicationTests::reportsGroupedBlocksWithoutChangingHierarchy() {
     QVERIFY(service.deleteBlock(*second.blockId, ProjectService::BlockDeletion::DeleteContents).accepted);
     QCOMPARE(service.project().schematic.containers().at(group.id).blocks,
              std::vector<BlockId>{*first.blockId});
+}
+
+void ApplicationTests::copiesCurrentStateAndSavedModesExplicitly() {
+    ProjectService service;
+    const auto source = makeSource("Source", {12});
+    const auto load = makeLoad("Charge", {5});
+    QVERIFY(service.addComponent(source, {}).accepted);
+    QVERIFY(service.addComponent(load, {}).accepted);
+    QVERIFY(service.dropConnection(*source.output, *load.input, {}).accepted);
+    const auto mode = newId<ModeTag>();
+    const auto scenario = newId<ScenarioTag>();
+    QVERIFY(service.createMode(mode, "Service").accepted);
+    QVERIFY(service.createScenario(scenario, "Mission").accepted);
+    QVERIFY(service.addScenarioSegment(scenario, mode, {10}).accepted);
+    QVERIFY(service.createScenarioRepeatBlock(scenario, 0, 1, 2).accepted);
+    QCOMPARE(service.scenariosUsingMode(mode), std::vector<ScenarioId>{scenario});
+
+    QVERIFY(service.setComponentEnabled(load.id, false, std::nullopt).accepted);
+    QCOMPARE(service.analyze().totalSourcePower.value, 0.0);
+    QCOMPARE(service.analyze(mode).totalSourcePower.value, 5.0);
+    QCOMPARE(Calculator{}.calculateScenarios(service.project()).front().nominalEnergyJ, 100.0);
+
+    QVERIFY(service.saveCurrentStateIntoMode(mode).accepted);
+    QCOMPARE(service.project().modes.at(mode).name, std::string("Service"));
+    QCOMPARE(Calculator{}.calculateScenarios(service.project()).front().nominalEnergyJ, 0.0);
+    QVERIFY(service.undo());
+    QVERIFY(!service.project().schematic.components().at(load.id).enabled);
+    QCOMPARE(Calculator{}.calculateScenarios(service.project()).front().nominalEnergyJ, 100.0);
+
+    QVERIFY(service.loadModeIntoCurrentState(mode).accepted);
+    QCOMPARE(service.analyze().totalSourcePower.value, 5.0);
+    QCOMPARE(Calculator{}.calculateScenarios(service.project()).front().nominalEnergyJ, 100.0);
+    QVERIFY(service.undo());
+    QCOMPARE(service.analyze().totalSourcePower.value, 0.0);
+    QVERIFY(!service.loadModeIntoCurrentState(newId<ModeTag>()).accepted);
+    QVERIFY(!service.saveCurrentStateIntoMode(newId<ModeTag>()).accepted);
 }
 
 void ApplicationTests::marksBlockPortFacesNoConnect() {

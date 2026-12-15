@@ -72,6 +72,7 @@ private slots:
   void fileMenuExposesNewProjectAction();
   void schematicSelectionAndRailLabelVisibility();
   void rendersContainerBlocksAndMarksPortNc();
+  void browsesSavedModeWithoutChangingCurrentState();
   void projectNameIsSharedByRootTabAndBlockTree();
   void profileEditorExposesBlockLossLimits();
   void containerEditorLivesInPropertiesInspector();
@@ -889,6 +890,79 @@ void PresentationTests::analysisTreeMirrorsBlocksContainersAndSearches() {
   auto*blockItem=find("Carte FPGA");auto*parentItem=find("Alimentation");auto*childItem=find("Charges");auto*loadItem=find("Charge interne");QVERIFY(blockItem);QVERIFY(parentItem);QVERIFY(childItem);QVERIFY(loadItem);QCOMPARE(parentItem->parent(),blockItem);QCOMPARE(childItem->parent(),parentItem);QCOMPARE(loadItem->parent(),childItem);QVERIFY(!blockItem->isExpanded());
   auto*search=window.findChild<QLineEdit*>("analysisEntitySearch");QVERIFY(search);search->setText("Charge interne");QVERIFY(!loadItem->isHidden());QVERIFY(childItem->isExpanded());QCOMPARE(tree->findItems("Convertisseur",Qt::MatchExactly|Qt::MatchRecursive).size(),1);
   Q_UNUSED(sourceId);
+}
+
+void PresentationTests::browsesSavedModeWithoutChangingCurrentState() {
+  using namespace pbt::persistence;
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const auto path = directory.filePath("modes.pbt");
+  ProjectService service;
+  const auto source = makeSource("Source", {12});
+  const auto load = makeLoad("Charge de mission", {5});
+  const auto reserve = makeSource("Source de réserve", {12});
+  const auto spare = makeLoad("Charge libre", {1});
+  QVERIFY(service.addComponent(source, {0, 0}).accepted);
+  QVERIFY(service.addComponent(load, {300, 0}).accepted);
+  QVERIFY(service.dropConnection(*source.output, *load.input, {}).accepted);
+  QVERIFY(service.addComponent(spare, {600, 0}).accepted);
+  QVERIFY(service.addComponent(reserve, {0, 220}).accepted);
+  QVERIFY(service.dropConnection(*reserve.output, std::nullopt, {200, 220}).accepted);
+  QCOMPARE(service.analyze().status, AnalysisStatus::Incomplete);
+  const auto block = service.createBlockFromSelection("Acquisition", {}, {load.id, spare.id}, {}, {});
+  QVERIFY(block.operation.accepted);
+  const auto mode = newId<ModeTag>();
+  QVERIFY(service.createMode(mode, "Veille").accepted);
+  QVERIFY(service.setComponentEnabled(load.id, false, mode).accepted);
+  QString error;
+  QVERIFY2(ProjectBundle::save(service.project(), {}, path, &error), qPrintable(error));
+  QSettings{}.setValue("recentProjects", QStringList{path});
+
+  MainWindow window;
+  window.show();
+  auto *recent = window.findChild<QMenu *>("recentFilesMenu");
+  auto *table = window.findChild<QTableWidget *>("savedModesTable");
+  auto *current = window.findChild<QLabel *>("currentStatePower");
+  QVERIFY(recent && !recent->actions().isEmpty() && table && current);
+  recent->actions().front()->trigger();
+  QTRY_COMPARE(table->rowCount(), 1);
+  QCOMPARE(table->item(0, 0)->text(), QStringLiteral("Veille"));
+  QCOMPARE(table->item(0, 1)->text(), QStringLiteral("0 W"));
+  QCOMPARE(current->text(), QStringLiteral("État courant · 5 W"));
+  table->selectRow(0);
+
+  auto *details = qobject_cast<QPushButton *>(table->cellWidget(0, 2));
+  QVERIFY(details);
+  bool found = false;
+  QTimer::singleShot(0, &window, [&] {
+    auto *dialog = window.findChild<QDialog *>("modeStateDetails");
+    if (!dialog)
+      return;
+    auto *tree = dialog->findChild<QTreeWidget *>("modeDetailsTree");
+    auto *search = dialog->findChild<QLineEdit *>("modeDetailsSearch");
+    if (tree && search) {
+      search->setText("charge de mission");
+      const auto rows = tree->findItems("Charge de mission", Qt::MatchExactly | Qt::MatchRecursive);
+      if (rows.size() == 1) {
+        const auto *row = rows.front();
+        const auto unpowered = tree->findItems("Charge libre", Qt::MatchExactly | Qt::MatchRecursive);
+        found = row->text(1) == "OFF" && row->text(2) == QStringLiteral("—") &&
+                row->parent() && row->parent()->text(0) == "Acquisition" &&
+                row->parent()->text(1) == "Mixte" && row->parent()->text(2) == "Non alimenté" &&
+                row->parent()->isExpanded() && unpowered.size() == 1 &&
+                unpowered.front()->text(1) == "ON" && unpowered.front()->text(2) == "Non alimenté";
+      }
+    }
+    dialog->reject();
+  });
+  details->click();
+  QVERIFY(found);
+  QCOMPARE(current->text(), QStringLiteral("État courant · 5 W"));
+  auto *actions = window.findChild<QPushButton *>("savedModeActions");
+  QVERIFY(actions && actions->menu());
+  actions->menu()->actions().front()->trigger();
+  QTRY_COMPARE(current->text(), QStringLiteral("État courant · 0 W"));
+  QCOMPARE(table->item(0, 1)->text(), QStringLiteral("0 W"));
 }
 
 void PresentationTests::rendersContainerBlocksAndMarksPortNc() {

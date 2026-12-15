@@ -83,7 +83,7 @@ La V2 ne résout pas les boucles par itération numérique dans son premier mote
 
 ## Modes, scénarios opérationnels et chronologies
 
-Chaque mode est calculé indépendamment. Chaque scénario opérationnel est ensuite évalué séparément à partir de sa propre chronologie. Pour un segment de durée `t` :
+L’état courant et chaque mode enregistré sont calculés indépendamment. Le tableau des modes affiche la somme des puissances fournies par les sources pour chacune de ces configurations. Chaque scénario opérationnel est ensuite évalué séparément à partir de sa propre chronologie. Pour un segment de durée `t` :
 
 ```text
 E_nominal = P_source_total × t

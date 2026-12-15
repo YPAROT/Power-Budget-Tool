@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 
@@ -54,7 +55,9 @@ protected:
   bool eventFilter(QObject *, QEvent *) override;
 
 private:
+
   struct CalculationBundle {
+    std::map<domain::ModeId, domain::PowerW> modes;
     domain::AnalysisResult analysis;
   };
   void addSource();
@@ -118,8 +121,10 @@ private:
   std::optional<domain::RailId> pendingRailReference_;
   void updateRailLabelVisibility();
   void applyInspector();
-  void rebuildModesPanel();
-  void selectMode(int index);
+  void rebuildModesPanel(const std::map<domain::ModeId, domain::PowerW> &);
+  void showModeDetails(std::optional<domain::ModeId>);
+  void loadSelectedMode();
+  void saveSelectedMode();
   void createMode();
   void renameMode();
   void deleteMode();
@@ -190,10 +195,9 @@ private:
   QLineEdit *lawExpression_{};
   QPushButton *addEfficiencyPointButton_{};
   QPushButton *removeEfficiencyPointButton_{};
-  QComboBox *modeSelector_{};
+  QLabel *currentModePower_{};
+  QPushButton *modeActionsButton_{};
   QTableWidget *modeTable_{};
-  QPushButton *renameModeButton_{};
-  QPushButton *deleteModeButton_{};
   ScenarioEditorWindow *scenarioEditorWindow_{};
   PowerAnalysisWindow *powerAnalysisWindow_{};
   HelpWindow *helpWindow_{};
@@ -233,7 +237,7 @@ private:
   std::optional<domain::BlockId> inspectedBlock_;
   bool rebuildingBlockInspector_{};
   std::optional<domain::RailId> inspectedRail_;
-  std::optional<domain::ModeId> activeMode_;
+  std::optional<domain::ModeId> selectedMode_;
   std::optional<domain::ProfileId> activeProfile_;
   std::optional<domain::BlockId> activeBlock_;
   std::optional<domain::ConnectionId> selectedConnection_;
