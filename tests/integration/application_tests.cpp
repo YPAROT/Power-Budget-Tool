@@ -25,6 +25,7 @@ private slots:
     void rejectsIncompleteModes();
     void editsAndDeletesConnectionWithUndo();
     void createsAndMovesDanglingConnections();
+    void removingLastBlockPortEndpointIsUndoable();
     void editsScenarioTimelineWithUndoRedo();
     void editsAnalysisProfileWithUndo();
     void editsAndSwitchesOffNestedContainers();
@@ -707,6 +708,34 @@ void ApplicationTests::reusesRailThroughReferences() {
     const auto& local = service.project().schematic.nets().at(output.internalRail);
     QCOMPARE(local.connections.size(), previousCount);
     QVERIFY(service.project().presentation.connections.at(local.connections.front().id).referenceB);
+}
+
+void ApplicationTests::removingLastBlockPortEndpointIsUndoable() {
+    Project project;
+    HierarchicalBlock block{newId<BlockTag>(), "EP"};
+    auto rail = makeNet("5V");
+    rail.scope = block.id;
+    const BlockPort port{newId<BlockPortTag>(), "VIN", PortDirection::Input, rail.id};
+    block.ports.push_back(port);
+    project.blocks.emplace(block.id, block);
+    QVERIFY(project.schematic.addNet(rail).accepted);
+    Connection edge{newId<ConnectionTag>()};
+    edge.blockEndpointB = port.id;
+    QVERIFY(project.schematic.addConnection(rail.id, edge).accepted);
+    project.presentation.connections[edge.id].danglingA = Point{20, 30};
+
+    ProjectService service;
+    service.replaceProject(std::move(project), false);
+    QVERIFY(service.deleteBlockPort(block.id, port.id).accepted);
+    QVERIFY(service.project().blocks.at(block.id).ports.empty());
+    QVERIFY(!service.project().schematic.nets().contains(rail.id));
+    QVERIFY(!service.project().presentation.connections.contains(edge.id));
+    QVERIFY(service.undo());
+    QCOMPARE(service.project().blocks.at(block.id).ports.front().id, port.id);
+    QCOMPARE(service.project().schematic.nets().at(rail.id).connections.front().blockEndpointB, std::optional{port.id});
+    QCOMPARE(service.project().presentation.connections.at(edge.id).danglingA->x, 20.0);
+    QVERIFY(service.redo());
+    QVERIFY(!service.project().schematic.nets().contains(rail.id));
 }
 
 void ApplicationTests::editsRailLabelAndPositionWithUndo(){ProjectService service;auto source=makeSource("S",{12}),load=makeLoad("L",{6});QVERIFY(service.addComponent(source,{0,0}).accepted);QVERIFY(service.addComponent(load,{200,0}).accepted);QVERIFY(service.dropConnection(*source.output,*load.input,{200,0}).accepted);const auto railId=service.project().schematic.nets().begin()->first;QCOMPARE(service.project().schematic.nets().at(railId).name,std::string("12V"));QVERIFY(service.project().schematic.nets().at(railId).automaticName);QVERIFY(service.renameRail(railId,"12 V avionique").accepted);QCOMPARE(service.project().schematic.nets().at(railId).name,std::string("12 V avionique"));QVERIFY(!service.project().schematic.nets().at(railId).automaticName);QVERIFY(service.setRailLabelPosition(railId,{42,84}).accepted);QCOMPARE(service.project().presentation.rails.at(railId).labelPosition->x,42.0);QVERIFY(service.undo());QVERIFY(!service.project().presentation.rails.contains(railId));QVERIFY(service.undo());QCOMPARE(service.project().schematic.nets().at(railId).name,std::string("12V"));QVERIFY(service.redo());QCOMPARE(service.project().schematic.nets().at(railId).name,std::string("12 V avionique"));}

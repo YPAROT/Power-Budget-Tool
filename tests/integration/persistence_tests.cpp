@@ -37,6 +37,7 @@ class PersistenceTests : public QObject {
     Q_OBJECT
 private slots:
     void roundTrip();
+    void repairsOrphanConnectionsOnLoad();
     void roundTripsGroupedBlocksAndNc();
     void rejectsFutureMajor();
     void autosaveLifecycle();
@@ -288,5 +289,40 @@ void PersistenceTests::rejectsFormerMajor(){for(int major:{1,2,3}){QTemporaryDir
 void PersistenceTests::exportsNativeXlsx(){QTemporaryDir d;const auto path=d.filePath("analysis.xlsx");QString error;XlsxSheet summary{"Résumé",{{QString("Projet"),QString("Mission")},{QString("Énergie"),12.5}}};XlsxSheet data{"Données",{{QString("Début (s)"),QString("Puissance (W)")},{0.0,4.4444}}};QVERIFY2(XlsxExporter::save(path,{summary,data},&error),qPrintable(error));QFile file(path);QVERIFY(file.open(QIODevice::ReadOnly));const auto bytes=file.readAll();QVERIFY(bytes.startsWith("PK\x03\x04"));QVERIFY(bytes.contains("xl/worksheets/sheet1.xml"));QVERIFY(bytes.contains("Mission"));QVERIFY(bytes.contains("4.4444"));QVERIFY(bytes.contains(QString("Données").toUtf8()));}
 void PersistenceTests::importsGenericOdbReferencesAndReportsRealDuplicates(){QTemporaryDir d;const auto accepted=d.filePath("generic.zip");writeOdb(accepted,QByteArray("@0 .comp_mount_type\nCMP 0 10 10 0 N G*** Logo_First ;0=0\nCMP 0 20 10 0 N G*** Logo_Second ;0=0\nCMP 0 30 10 0 N FIX1 VIS_M2.5 ;0=2\n"));const auto imported=OdbImporter::readArchive(accepted);QVERIFY2(imported.board.has_value(),qPrintable(imported.error));QCOMPARE(imported.board->components.size(),size_t(3));QCOMPARE(imported.board->components[0].reference,std::string("G_UNASSIGNED_1"));QCOMPARE(imported.board->components[1].reference,std::string("G_UNASSIGNED_2"));QCOMPARE(imported.board->components[2].suggestedCategory,PhysicalComponentCategory::Mechanical);QVERIFY(!imported.warnings.filter("renommé").isEmpty());const auto geometry=d.filePath("geometry.zip");writeOdb(geometry,QByteArray("U MM\nCMP 0 10 10 90 N U1 QFN ;\n"),"KiCad",QByteArray("UNITS=MM\nPKG QFN X -2 -1 2 1\nRC -2 -1 4 2\nPIN 1\nSNT TOP T 0 X\nFID C 1 0\nSNT TRC\nFID C 1 1\n"),QByteArray("U MM\n$0 r1000\nP 10 10 0 1 0 0\nL 5 5 15 5 0 1 0\nS P 0\nOB 20 20\nOS 30 20\nOS 30 30\nOS 20 30\nOE\n"));const auto rendered=OdbImporter::readArchive(geometry);QVERIFY2(rendered.board.has_value(),qPrintable(rendered.error));QCOMPARE(rendered.board->components.front().packageName,std::string("QFN"));QCOMPARE(rendered.board->components.front().widthMm,4.0);QVERIFY(std::ranges::any_of(rendered.board->renderFeatures,[](const auto&f){return f.kind==BoardRenderKind::PackageOutline&&f.reference=="U1";}));const auto rejected=d.filePath("duplicate.zip");writeOdb(rejected,QByteArray("CMP 0 10 10 0 N R1 RES ;\nCMP 0 20 10 0 N r1 RES ;\n"));const auto duplicate=OdbImporter::readArchive(rejected);QVERIFY(!duplicate.board);QVERIFY(duplicate.error.contains("R1"));QVERIFY(duplicate.error.contains("TOP"));}
 void PersistenceTests::reportsOdbImportProgress(){QTemporaryDir d;const auto path=d.filePath("progress.zip");writeOdb(path,QByteArray("CMP 0 10 10 0 N U1 RES ;\n"),"KiCad",{},QByteArray("U MM\n$0 r1000\nP 10 10 0 1 0 0\n"),{},QByteArray("LAYER {\nROW=1\nCONTEXT=BOARD\nTYPE=SIGNAL\nNAME=top\n}\nLAYER {\nROW=2\nCONTEXT=BOARD\nTYPE=SIGNAL\nNAME=bottom\n}\n"));QStringList stages;std::vector<int>values;const auto result=OdbImporter::readArchive(path,[&](const QString&stage,int percent){stages<<stage;values.push_back(percent);});QVERIFY2(result.board.has_value(),qPrintable(result.error));QCOMPARE(result.board->layers.size(),size_t(3));QCOMPARE(result.board->layers[0].type,BoardLayerType::Signal);QCOMPARE(result.board->layers[1].type,BoardLayerType::Dielectric);QCOMPARE(result.board->layers[2].type,BoardLayerType::Signal);QVERIFY(!stages.filter("Import des composants").isEmpty());QVERIFY(!stages.filter("Finalisation de la carte").isEmpty());QCOMPARE(values.back(),100);for(std::size_t index=1;index<values.size();++index)QVERIFY(values[index]>=values[index-1]);}
+void PersistenceTests::repairsOrphanConnectionsOnLoad() {
+    Project project;
+    const auto source = makeSource("Source", {5});
+    QVERIFY(project.schematic.addComponent(source).accepted);
+    const auto unused = makeNet("Orphan");
+    const auto shared = makeNet("Shared");
+    auto published = makeNet("Published");
+    HierarchicalBlock block{newId<BlockTag>(), "EP"};
+    published.scope = block.id;
+    block.ports.push_back({newId<BlockPortTag>(), "VIN", PortDirection::Input, published.id});
+    project.blocks.emplace(block.id, block);
+    for (const auto& rail : {unused, shared, published}) {
+        QVERIFY(project.schematic.addNet(rail).accepted);
+        const auto id = newId<ConnectionTag>();
+        QVERIFY(project.schematic.addConnection(rail.id, Connection{id}).accepted);
+        project.presentation.connections[id].danglingA = Point{10, 20};
+        project.presentation.rails[rail.id].labelVisible = false;
+    }
+    const auto pending = newId<ConnectionTag>();
+    QVERIFY(project.schematic.addConnection(shared.id, {pending, source.output}).accepted);
+    project.presentation.connections[pending].danglingB = Point{30, 40};
+
+    const auto result = JsonProjectStore::decode(JsonProjectStore::encode(project));
+    QVERIFY2(result.project, qPrintable(result.error));
+    QCOMPARE(result.removedOrphanConnections, std::size_t(3));
+    const auto& repaired = *result.project;
+    QVERIFY(!repaired.schematic.nets().contains(unused.id));
+    QVERIFY(!repaired.presentation.rails.contains(unused.id));
+    QVERIFY(repaired.schematic.nets().at(published.id).connections.empty());
+    QCOMPARE(repaired.schematic.nets().at(shared.id).connections.front().id, pending);
+    QCOMPARE(repaired.presentation.connections.size(), std::size_t(1));
+    QCOMPARE(repaired.presentation.connections.at(pending).danglingB->x, 30.0);
+    QCOMPARE(JsonProjectStore::decode(JsonProjectStore::encode(repaired)).removedOrphanConnections, std::size_t(0));
+}
+
 QTEST_APPLESS_MAIN(PersistenceTests)
 #include "persistence_tests.moc"

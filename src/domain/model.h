@@ -85,6 +85,7 @@ struct PowerEntityKey{PowerSeriesEntity entity{PowerSeriesEntity::System};std::s
 struct RgbColor{int red{},green{},blue{};};struct PowerEntityStyle{bool visible{};RgbColor color;};struct ScenarioChartLayout{std::map<PowerEntityKey,PowerEntityStyle> entities;bool showInput{},showOutput{},showLoss{true},showPortPower{true},showPortCurrent{};};
 struct PresentationData{std::map<ComponentId,ComponentLayout> components;std::map<BlockId,BlockLayout> blocks;std::map<BlockPortId,BlockPortLayout> blockPorts;std::map<ContainerId,ContainerLayout> containers;std::map<ConnectionId,ConnectionLayout> connections;std::map<RailId,RailLayout> rails;std::map<ScenarioId,ScenarioChartLayout> scenarioCharts;};
 struct Project{std::string name;Schematic schematic;std::map<BlockId,HierarchicalBlock> blocks;std::map<ModeId,OperatingMode> modes;std::map<ScenarioId,OperationalScenario> scenarios;std::map<ProfileId,AnalysisProfile> profiles;std::vector<AnalysisSnapshot> snapshots;PresentationData presentation;};
+std::size_t removeOrphanConnections(Project&);
 OperationResult validateModes(const Project&);
 OperationResult validateScenarios(const Project&);
 OperationResult validateProfiles(const Project&);

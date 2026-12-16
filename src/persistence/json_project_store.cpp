@@ -507,7 +507,8 @@ LoadResult loadProject(const QJsonObject& root) {
         return {{}, QString::fromStdString(profileValidation.diagnostics.front().message)};
     }
 
-    return {std::move(project), {}};
+    const auto removedOrphans = removeOrphanConnections(project);
+    return {std::move(project), {}, removedOrphans};
 }
 
 } // namespace

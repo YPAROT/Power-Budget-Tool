@@ -45,6 +45,37 @@ OperationResult validateModes(const Project&p){OperationResult r;for(const auto&
 std::vector<TimelineSegment> expandedTimeline(const OperationalScenario& scenario){std::vector<TimelineSegment> result;for(const auto& item:scenario.timeline)std::visit([&](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>)result.push_back(value);else for(std::size_t repetition=0;repetition<value.repetitions;++repetition)result.insert(result.end(),value.segments.begin(),value.segments.end());},item);return result;}
 OperationResult validateScenarios(const Project&p){OperationResult r;for(const auto&[scenarioId,scenario]:p.scenarios){if(scenario.id.empty()||!fin(scenario.marginFactor)||scenario.marginFactor<1){r.accepted=false;r.diagnostics.push_back(err("scenario.margin","Facteur de marge invalide",scenarioId.value()));}std::size_t occurrences=0;auto validateSegment=[&](const TimelineSegment& segment){if(!p.modes.contains(segment.mode)){r.accepted=false;r.diagnostics.push_back(err("scenario.mode.missing","Mode référencé absent",scenarioId.value()));}if(!fin(segment.duration.value)||segment.duration.value<=0){r.accepted=false;r.diagnostics.push_back(err("scenario.duration","Durée de segment invalide",scenarioId.value()));}};for(const auto&item:scenario.timeline)std::visit([&](const auto& value){using T=std::decay_t<decltype(value)>;if constexpr(std::is_same_v<T,TimelineSegment>){++occurrences;validateSegment(value);}else{if(value.segments.empty()||value.repetitions==0||value.repetitions>maxTimelineOccurrences||value.segments.size()>maxTimelineOccurrences/value.repetitions){r.accepted=false;r.diagnostics.push_back(err("scenario.repeat.invalid","Bloc répété invalide",scenarioId.value()));}else occurrences+=value.segments.size()*value.repetitions;for(const auto& segment:value.segments)validateSegment(segment);}},item);if(occurrences>maxTimelineOccurrences){r.accepted=false;r.diagnostics.push_back(err("scenario.timeline.too_large","Chronologie développée trop grande",scenarioId.value()));}}return r;}
 OperationResult validateProfiles(const Project&p){OperationResult r;auto invalid=[&](double value){return!fin(value)||value<0;};for(const auto&[profileId,profile]:p.profiles){if(profile.id.empty()){r.accepted=false;r.diagnostics.push_back(err("profile.id","Identifiant de profil invalide",profileId.value()));}for(const auto&[id,value]:profile.sourceCurrentMax)if(!p.schematic.components().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.source.current","Seuil de courant source invalide",id.value()));}for(const auto&[id,value]:profile.sourcePowerMax)if(!p.schematic.components().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.source.power","Seuil de puissance source invalide",id.value()));}for(const auto&[id,value]:profile.componentLossMax)if(!p.schematic.components().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.component.loss","Seuil de dissipation composant invalide",id.value()));}for(const auto&[id,value]:profile.containerLossMax)if(!p.schematic.containers().contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.container.loss","Seuil de dissipation conteneur invalide",id.value()));}for(const auto&[id,value]:profile.blockLossMax)if(!p.blocks.contains(id)||invalid(value.value)){r.accepted=false;r.diagnostics.push_back(err("profile.block.loss","Seuil de dissipation bloc invalide",id.value()));}if(profile.globalLossMax&&invalid(profile.globalLossMax->value)){r.accepted=false;r.diagnostics.push_back(err("profile.global.loss","Seuil de dissipation globale invalide",profileId.value()));}}return r;}
+std::size_t removeOrphanConnections(Project& project) {
+    std::vector<std::pair<RailId, ConnectionId>> orphaned;
+    for (const auto& [railId, rail] : project.schematic.nets())
+        for (const auto& edge : rail.connections)
+            if (!edge.endpointA && !edge.blockEndpointA && !edge.endpointB && !edge.blockEndpointB)
+                orphaned.emplace_back(railId, edge.id);
+    if (orphaned.empty()) return 0;
+
+    std::set<RailId> published;
+    for (const auto& [id, block] : project.blocks)
+        for (const auto& port : block.ports)
+            published.insert(port.internalRail);
+
+    for (const auto& [railId, connectionId] : orphaned) {
+        project.schematic.removeConnection(railId, connectionId);
+        project.presentation.connections.erase(connectionId);
+        const bool removeRail = project.schematic.nets().at(railId).connections.empty() &&
+                                !published.contains(railId);
+        if (removeRail) {
+            project.schematic.removeNet(railId);
+            project.presentation.rails.erase(railId);
+        }
+        for (auto& [scenario, chart] : project.presentation.scenarioCharts) {
+            chart.entities.erase({PowerSeriesEntity::Connection, connectionId.value()});
+            if (removeRail)
+                chart.entities.erase({PowerSeriesEntity::Rail, railId.value()});
+        }
+    }
+    return orphaned.size();
+}
+
 bool hasBlockPort(const Project& project, BlockPortId id) {
     return std::ranges::any_of(project.blocks, [&](const auto& entry) {
         return std::ranges::any_of(entry.second.ports, [&](const auto& port) { return port.id == id; });

@@ -321,6 +321,7 @@ OperationResult ProjectService::mutate(const std::function<OperationResult(Proje
         if (!validation.accepted) return validation;
     }
     if (!result.accepted) return result;
+    removeOrphanConnections(next);
     return execute(std::make_unique<StateCommand>(project_, std::move(next)));
 }
 

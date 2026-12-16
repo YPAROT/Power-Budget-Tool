@@ -11,6 +11,7 @@ namespace pbt::persistence {
 struct LoadResult {
     std::optional<domain::Project> project;
     QString error;
+    std::size_t removedOrphanConnections{};
 };
 
 class JsonProjectStore {

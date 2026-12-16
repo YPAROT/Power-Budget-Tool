@@ -80,6 +80,8 @@ Au point de fonctionnement calculé, le résultat doit être fini, positif ou nu
 
 ## Ports et connexions
 
+Lorsque le dernier raccord d’une connexion est retiré, la commande supprime aussi la connexion, ses données graphiques et ses réglages de courbe. Un rail vidé par cette suppression est retiré si aucun port publié ne le référence. L’ouverture applique la même règle aux anciennes connexions sans raccord et signale la réparation.
+
 Un port possède un identifiant, un propriétaire et une direction `Input` ou `Output`. Une connexion complète doit relier des directions opposées, quel que soit l'ordre de ses extrémités A et B. Une extrémité peut être absente et porte alors une position graphique pendante. Le modèle V2 ne déduit aucune connexion de la position graphique des ports. La sortie d'une source ou d'un convertisseur impose la tension signée du rail ; les entrées ne déclarent pas de contrainte de tension.
 
 ## Modes

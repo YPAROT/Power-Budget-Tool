@@ -1737,6 +1737,11 @@ void MainWindow::renderScene(CalculationBundle bundle) {
         startPosition = QPointF{layout.referenceA->x, layout.referenceA->y};
       if (referenceB)
         endPosition = QPointF{layout.referenceB->x, layout.referenceB->y};
+      // Give a detached end a visible handle when no saved position exists.
+      if (!startPosition && endPosition && !connectionModel.endpointA && !connectionModel.blockEndpointA)
+        startPosition = *endPosition + QPointF(-60, -35);
+      if (!endPosition && startPosition && !connectionModel.endpointB && !connectionModel.blockEndpointB)
+        endPosition = *startPosition + QPointF(60, 35);
       if (!startPosition || !endPosition)
         continue;
       auto start = *startPosition, end = *endPosition;
@@ -3790,9 +3795,10 @@ void MainWindow::finishProjectLoad(const QString& file, bool recovered,
   placementSceneExtent_.reset();
   placementViewCenter_.reset();
   scene_->setSceneRect(QRectF{});
-  service_.replaceProject(std::move(*result.project), recovered);
+  const auto repaired = result.removedOrphanConnections;
+  service_.replaceProject(std::move(*result.project), recovered || repaired > 0);
   currentFile_ = file;
-  lastAutosaveSerial_ = recovered ? 0 : service_.changeSerial();
+  lastAutosaveSerial_ = (recovered || repaired > 0) ? 0 : service_.changeSerial();
   rememberRecentFile(file);
   inspectedComponent_.reset();
   railLabelVisibleEdit_->hide();
@@ -3808,9 +3814,18 @@ void MainWindow::finishProjectLoad(const QString& file, bool recovered,
   view_->resetZoom();
   scenarioEditorWindow_->refresh();
   refreshScene();
-  if (recovered)
+  if (repaired > 0) {
+    auto message = repaired == 1
+        ? QStringLiteral("Une connexion sans raccord a été supprimée.")
+        : QString("Connexions sans raccord supprimées (%1).").arg(repaired);
+    if (recovered)
+      message.prepend("Sauvegarde automatique récupérée. ");
+    message += " Enregistrez le projet pour conserver la réparation.";
+    statusBar()->showMessage(message, 15000);
+  } else if (recovered) {
     statusBar()->showMessage(
         "Sauvegarde automatique récupérée — sauvegardez pour la valider", 8000);
+  }
 }
 
 void MainWindow::recoverAutosaveAtStartup() {
