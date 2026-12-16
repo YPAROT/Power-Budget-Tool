@@ -36,6 +36,7 @@
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <cmath>
 #include <ranges>
 
 namespace pbt::presentation {
@@ -60,22 +61,19 @@ QPen cosmeticPen(const QColor &color, qreal width = 1,
   return pen;
 }
 QString timelineBlockText(const QString &name, const QString &duration,
-                          const QString &status, qreal pixelWidth,
-                          const QFont &font) {
-  constexpr qreal padding = 8;
-  const qreal available = pixelWidth - padding;
-  if (available < 48)
+                          const QString &status, const QString &loss,
+                          const QString &energy, qreal pixelWidth,
+                          const QFontMetricsF &metrics) {
+  const int available = static_cast<int>(pixelWidth - 16);
+  if (available < 24)
     return {};
-  const QFontMetricsF metrics(font);
-  const QString details = QStringLiteral("%1 — %2").arg(duration, status);
-  if (metrics.horizontalAdvance(name) <= available &&
-      metrics.horizontalAdvance(details) <= available)
-    return name + QLatin1Char('\n') + details;
-  if (metrics.horizontalAdvance(name) <= available &&
-      metrics.horizontalAdvance(duration) <= available)
-    return name + QLatin1Char('\n') + duration;
-  return metrics.elidedText(name, Qt::ElideRight,
-                            static_cast<int>(available));
+  const auto fit = [&](const QString &full, const QString &compact) {
+    return metrics.horizontalAdvance(full) <= available
+               ? full : metrics.elidedText(compact, Qt::ElideRight, available);
+  };
+  return QStringList{fit(name, name), fit(duration + " — " + status, duration),
+                     fit("Dissipation · " + loss, loss),
+                     fit("Énergie · " + energy, energy)}.join(QLatin1Char('\n'));
 }
 } // namespace
 
@@ -368,6 +366,8 @@ void ScenarioEditorWindow::rebuildTimeline() {
   const auto expanded = expandedTimeline(service_.project().scenarios.at(*scenario_));
   const auto calculated = std::ranges::find_if(
       results_, [this](const auto &value) { return value.scenario == *scenario_; });
+  const QFontMetricsF metrics(QApplication::font());
+  const qreal blockHeight = std::ceil(4 * metrics.lineSpacing()) + 15;
   double x = 0;
   std::size_t index = 0;
   for (const auto &segment : expanded) {
@@ -379,7 +379,10 @@ void ScenarioEditorWindow::rebuildTimeline() {
     value.mode = segment.mode;
     value.duration = segment.duration;
     value.analysis.status = AnalysisStatus::Incomplete;
-    if (calculated != results_.end() && index < calculated->segments.size())
+    const bool hasResult = calculated != results_.end() && index < calculated->segments.size() &&
+                           calculated->segments[index].mode == segment.mode &&
+                           calculated->segments[index].duration.value == segment.duration.value;
+    if (hasResult)
       value = calculated->segments[index];
     const double width = std::max(70.0, segment.duration.value * 4.0);
     const QColor fill = value.analysis.status == AnalysisStatus::Incomplete
@@ -388,33 +391,29 @@ void ScenarioEditorWindow::rebuildTimeline() {
                             ? QColor("#ffe082")
                             : QColor("#b7cfea");
     const QString status = statusName(value.analysis.status);
-    auto *block = timelineScene_->addRect(x, 5, width, 58,
-                                          cosmeticPen(Qt::darkBlue),
-                                          QBrush(fill));
-    block->setToolTip(
-        QString("%1\nDurée : %2 s\nPuissance système : %3 W\nÉnergie : %4 J\nStatut : %5")
-            .arg(modeName)
-            .arg(segment.duration.value, 0, 'g', 8)
-            .arg(value.analysis.totalSourcePower.value, 0, 'g', 8)
-            .arg(value.energyJ, 0, 'g', 8)
-            .arg(status));
+    timelineScene_->addRect(x, 5, width, blockHeight,
+                            cosmeticPen(Qt::darkBlue), QBrush(fill));
+    const auto loss = hasResult ? QString("%1 W").arg(value.analysis.globalLoss.value, 0, 'g', 6)
+                                : QStringLiteral("— W");
+    const auto energy = hasResult ? QString("%1 J").arg(value.energyJ, 0, 'g', 6)
+                                  : QStringLiteral("— J");
     const qreal scale = std::max(0.0001, timelineView_->transform().m11());
     const qreal pixelWidth = width * scale;
     const QString durationText =
         QStringLiteral("%1 s").arg(segment.duration.value, 0, 'g', 6);
     const QString display = timelineBlockText(
-        modeName, durationText, status, pixelWidth, QApplication::font());
+        modeName, durationText, status, loss, energy, pixelWidth, metrics);
     if (!display.isEmpty()) {
       auto *text = timelineScene_->addText(display);
       text->setFlag(QGraphicsItem::ItemIgnoresTransformations);
-      text->setTextWidth(std::max<qreal>(1, pixelWidth - 8));
+      text->setFont(QApplication::font());
       text->setPos(x + 4.0 / scale, 8);
       text->setAcceptedMouseButtons(Qt::NoButton);
     }
     x += width;
     ++index;
   }
-  timelineScene_->setSceneRect(0, 0, std::max(x, 800.0), 85);
+  timelineScene_->setSceneRect(0, 0, std::max(x, 800.0), blockHeight + 20);
 }
 
 void ScenarioEditorWindow::scheduleCalculation() {

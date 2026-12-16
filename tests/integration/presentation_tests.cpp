@@ -1899,8 +1899,11 @@ void PresentationTests::temporalLabelsAndPensStayInvariantDuringZoom() {
   QVERIFY(line->pen().isCosmetic());
 
   ProjectService service;
-  auto load = makeLoad("Charge", {1});
+  const auto load = makeLoad("Charge", {1});
+  const auto source = makeSource("Source", {5});
   QVERIFY(service.addComponent(load, {0, 0}).accepted);
+  QVERIFY(service.addComponent(source, {-100, 0}).accepted);
+  QVERIFY(service.dropConnection(*source.output, *load.input, {}).accepted);
   const auto mode = newId<ModeTag>();
   QVERIFY(service.createMode(mode, "Mode de fonctionnement long").accepted);
   const auto scenario = newId<ScenarioTag>();
@@ -1912,11 +1915,19 @@ void PresentationTests::temporalLabelsAndPensStayInvariantDuringZoom() {
   auto *timeline =
       editor.findChild<QGraphicsView *>("scenarioTimelineView");
   QVERIFY(timeline);
-  QTRY_VERIFY_WITH_TIMEOUT(!timeline->scene()->items().empty(), 5000);
-  for (auto *item : timeline->scene()->items())
+  const auto showsMeasurements = [&] {
+    return std::ranges::any_of(timeline->scene()->items(), [](auto *item) {
+      const auto *label = dynamic_cast<QGraphicsTextItem *>(item);
+      return label && label->toPlainText().contains("1 W") &&
+             label->toPlainText().contains("20 J");
+    });
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(showsMeasurements(), 5000);
+  for (auto *item : timeline->scene()->items()) {
+    QVERIFY(item->toolTip().isEmpty());
     if (auto *label = dynamic_cast<QGraphicsTextItem *>(item))
-      QVERIFY(label->flags().testFlag(
-          QGraphicsItem::ItemIgnoresTransformations));
+      QVERIFY(label->flags().testFlag(QGraphicsItem::ItemIgnoresTransformations));
+  }
 
   PowerAnalysisWindow analysis(service);
   analysis.refresh(scenario);
